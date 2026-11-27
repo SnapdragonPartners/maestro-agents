@@ -125,6 +125,53 @@ committed versions a `*ConflictError` reports as `Current` (never one only
 the commit's own earlier operations wrote, as the engine's
 `committedVersion`).
 
+**Records shared across instances: one class, one rule.** The instance
+lock serializes everything keyed by an instance or its runs. Exactly four
+tables can be written by transactions holding *different* instance locks
+(or none), and each is handled at one place, the commit's (or call's)
+lock phase, so no unique-key race ever surfaces as an unclassified error
+and no two transactions wait on each other in a cycle:
+
+| Table | Written by | Handling |
+|---|---|---|
+| `objects` | commits on any instance sharing a namespace | sorted lock phase above |
+| `artifacts` | commits on any instance storing one digest | sorted lock phase below |
+| `runs` (its `id` key) | `CreateRun` on any instance | insert `ON CONFLICT DO NOTHING`; zero rows then means the ID is in use (`ErrInvalid`) |
+| `events` | `AppendEvents`, unfenced, no lock | rows inserted in sorted `(run, seq)` order, `ON CONFLICT DO NOTHING` |
+
+The `instances` row itself is one row per transaction, so its first-need
+insert never waits in a cycle.
+
+- **Artifacts.** After the object locks, the commit inserts each distinct
+  digest its `put_artifact` operations name, in sorted digest order, with
+  the metadata and content of the first operation (in operation order)
+  naming it, `ON CONFLICT DO NOTHING`, so the first metadata stored, in
+  this commit or an earlier one, stands as in the engine. Each digest's
+  validity (lowercase hex, matching its content, a media type) is
+  computed before the transaction; an invalid one is skipped by the lock
+  phase and fails at its own operation in operation order, so the error
+  reported is the engine's. Two commits on different instances storing
+  new artifacts A and B in opposite operation order therefore both insert
+  A first: one waits for the other and then finds A present, never a
+  deadlock. The link rows are keyed by the committing instance, under its
+  lock. The insert is the same statement a re-store makes, so a digest
+  already stored costs a no-op insert, never a lock wait on a committed
+  row.
+- **Run IDs across instances.** `CreateRun` holds only its own instance's
+  lock, so two instances creating the same unused run ID both pass the
+  existence check. The insert is `ON CONFLICT DO NOTHING` (it waits for
+  the other inserter to commit or abort); zero rows inserted means a
+  unique key was taken: under the instance lock `(instance, trigger_id)`
+  and the one-active-run index cannot have been, so it is the run ID, and
+  `CreateRun` returns `ErrInvalid` (re-reading the row to confirm; if no
+  row explains it, the error is indeterminate). The same handling covers
+  a run ID taken by a committed run, so the earlier existence read is an
+  optimization only.
+- **Events.** `AppendEvents` validates every event, sorts the batch by
+  `(run, seq)` and inserts in that order, so two overlapping batches in
+  different orders cannot deadlock; the first event written with an
+  identity stays.
+
 **Operations** apply as SQL statements in the transaction, so each
 precondition sees the commit's earlier operations (ADR 0005 item 13), with
 the engine's exact rules and error classes: `put_object`/`delete_object`
@@ -214,12 +261,17 @@ it is already in the module graph through `maestro-llms`.
   down; up-down-up round trip; `CheckSchema`/`New` on an empty database
   (Found 0), an older version, a newer one (accepted), a non-UTF8 database
   if creatable (`TEMPLATE template0 ENCODING SQL_ASCII`).
-- Real concurrency beyond the pause hook: many goroutines claiming and
-  committing across instances that cross-write the same objects in
-  opposite operation order (no deadlock, every outcome definite or a
-  conflict), concurrent `CreateRun` on one instance (exactly one created),
-  concurrent creators of one absent key (one wins, the other conflicts
-  with `Current` = 1).
+- Real concurrency beyond the pause hook, one test per row of the shared
+  tables above: commits on two instances cross-writing the same objects
+  in opposite operation order, and storing the same two new artifacts in
+  opposite operation order (no deadlock; every outcome nil or an object
+  conflict; both instances linked to both artifacts); concurrent
+  creators of one absent key (one wins, the other conflicts with
+  `Current` = 1); concurrent `CreateRun` on one instance with different
+  triggers (exactly one created, the others `ErrInstanceBusy`) and on two
+  instances with the same run ID (exactly one created, the other
+  `ErrInvalid`); overlapping `AppendEvents` batches in opposite orders
+  (no error, each identity stored once).
 - Exactness: JSON bytes, empty versus null bytes, NUL refused, limits,
   `bigint` bounds, byte ordering of keys and instances with non-ASCII.
 
