@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/SnapdragonPartners/maestro-agents/store"
 )
@@ -291,7 +292,9 @@ func testCommitValidation(t testing.TB, h Harness) {
 		{Kind: store.OpPutObject, PutObject: &store.PutObject{Namespace: ns, Key: "k", JSON: json.RawMessage(`{`)}},
 		store.PutObjectJSON("", "k", 0, json.RawMessage(`1`)),
 		store.PutObjectJSON(ns, "", 0, json.RawMessage(`1`)),
-		store.PutObjectJSON(ns, strings.Repeat("K", 200), 0, json.RawMessage(`1`)),
+		// Oversized for any store: the reference stores refuse an
+		// identifier over 240 encoded bytes, a host store at its own limit.
+		store.PutObjectJSON(ns, strings.Repeat("K", 1<<16), 0, json.RawMessage(`1`)),
 		store.AppendEntryOp(store.Entry{Run: runID, Seq: 1}),
 		store.AppendEntryOp(store.Entry{Run: runID, Seq: 0, Kind: "turn"}),
 		store.PutCheckpointOp(store.Checkpoint{Instance: instance, Seq: 1}),
@@ -401,7 +404,7 @@ func testUpdateRun(t testing.TB, h Harness) {
 	if c.Kind != store.OpUpdateRun || c.IsObjectConflict() {
 		t.Fatalf("conflict = %+v", c)
 	}
-	e.clk.Advance(1)
+	e.clk.Advance(time.Microsecond)
 	commit(t, e.s, e.own.Fence(), store.UpdateRunOp(store.RunUpdate{
 		Run: runID, ExpectVersion: 2, Status: store.StatusSucceeded, Reason: store.Reason{Code: "changed"},
 	}))

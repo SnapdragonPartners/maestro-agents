@@ -1,0 +1,22 @@
+# sqlc generates the store's queries as database/sql code (ADR 0027), so
+# the package imports no driver. Regenerate with `make sqlc`; `make lint`
+# fails when the generated code drifts from these files.
+version: "2"
+sql:
+  - engine: postgresql
+    schema: migrations
+    queries: queries
+    gen:
+      go:
+        package: pgdb
+        out: internal/pgdb
+        sql_package: database/sql
+        emit_methods_with_db_argument: false
+        overrides:
+          - db_type: pg_catalog.json
+            nullable: true
+            go_type:
+              type: "[]byte"
+          - db_type: pg_catalog.json
+            go_type:
+              type: "[]byte"

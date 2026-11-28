@@ -17,6 +17,7 @@ permissions:
 env:
   GOLANGCI_VERSION: v1.64.8
   GOVULNCHECK_VERSION: v1.1.4
+  SQLC_VERSION: v1.31.1
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -25,6 +26,22 @@ concurrency:
 jobs:
   build-lint-test:
     runs-on: ubuntu-latest
+
+    # The Postgres store's tests (store/pgstore, ADR 0027) run against this
+    # server; MAESTRO_AGENTS_POSTGRES_REQUIRED makes a missing DSN fail
+    # them rather than skip.
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: agents
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
 
     steps:
       # actions/* are first-party GitHub-owned, pinned by major tag. Linting
@@ -47,13 +64,14 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/go/bin
-          key: go-tools-${{ runner.os }}-golangci-${{ env.GOLANGCI_VERSION }}-vuln-${{ env.GOVULNCHECK_VERSION }}
+          key: go-tools-${{ runner.os }}-golangci-${{ env.GOLANGCI_VERSION }}-vuln-${{ env.GOVULNCHECK_VERSION }}-sqlc-${{ env.SQLC_VERSION }}
 
       - name: Install Go tools
         if: steps.cache-go-tools.outputs.cache-hit != 'true'
         run: |
           go install github.com/golangci/golangci-lint/cmd/golangci-lint@${{ env.GOLANGCI_VERSION }}
           go install golang.org/x/vuln/cmd/govulncheck@${{ env.GOVULNCHECK_VERSION }}
+          go install github.com/sqlc-dev/sqlc/cmd/sqlc@${{ env.SQLC_VERSION }}
 
       - name: Download dependencies
         run: go mod download
@@ -71,6 +89,9 @@ jobs:
         run: make vuln
 
       - name: Test
+        env:
+          MAESTRO_AGENTS_POSTGRES_DSN: postgres://postgres:agents@127.0.0.1:5432/postgres?sslmode=disable
+          MAESTRO_AGENTS_POSTGRES_REQUIRED: "1"
         run: make test
 
       # The mcptools module (ADR 0025, item 8) requires a released root
