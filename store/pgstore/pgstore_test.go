@@ -467,3 +467,57 @@ func TestLockTimeout(t *testing.T) {
 		t.Fatalf("Claim waited %v", time.Since(start))
 	}
 }
+
+// A heartbeat that lands while Ownership reads never pairs the old lease
+// expiry with a later clock reading, which would show a live lease as
+// expired (ADR 0024, item 7). The test clock heartbeats when Ownership
+// reads it, just after the old lease's end; the ownership returned must
+// still be live by its own AsOf. (With the database clock, the record and
+// the clock are one statement.)
+func TestOwnershipHeartbeatBetweenReads(t *testing.T) {
+	needDB(t)
+	truncate(t, mainDB)
+	ctx := context.Background()
+	var (
+		mu    sync.Mutex
+		now   = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+		armed func()
+	)
+	clock := func() time.Time {
+		mu.Lock()
+		hook := armed
+		armed = nil
+		mu.Unlock()
+		if hook != nil {
+			hook()
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		return now
+	}
+	s, err := pgstore.New(ctx, mainDB, pgstore.WithClock(clock))
+	if err != nil {
+		t.Fatal(err)
+	}
+	own, err := s.Claim(ctx, "inst", "o", lease)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	armed = func() {
+		mu.Lock()
+		now = now.Add(lease + time.Second) // just past the old lease
+		mu.Unlock()
+		if _, _, hbErr := s.Heartbeat(ctx, own.Fence(), lease); hbErr != nil {
+			t.Errorf("Heartbeat: %v", hbErr)
+		}
+	}
+	mu.Unlock()
+	read, err := s.Ownership(ctx, "inst")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !read.Live(read.AsOf) {
+		t.Fatalf("Ownership = %+v: expired by its own AsOf though a heartbeat kept the lease live", read)
+	}
+}

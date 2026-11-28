@@ -6,9 +6,15 @@ ON CONFLICT DO NOTHING;
 SELECT owner, epoch, lease_expiry FROM maestro_agents.instances
 WHERE instance = $1 FOR UPDATE;
 
--- name: GetInstance :one
-SELECT owner, epoch, lease_expiry FROM maestro_agents.instances
-WHERE instance = $1;
+-- name: GetOwnership :one
+-- The record and the clock in one statement, so a heartbeat can never land
+-- between them (an instance with no row reads as no owner, epoch 0).
+SELECT clock_timestamp()::timestamptz AS as_of,
+       coalesce(i.owner, '')::text AS owner,
+       coalesce(i.epoch, 0)::bigint AS epoch,
+       i.lease_expiry
+FROM (SELECT 1) AS one
+LEFT JOIN maestro_agents.instances i ON i.instance = sqlc.arg(instance)::text;
 
 -- name: SetOwner :exec
 UPDATE maestro_agents.instances SET owner = $2, epoch = $3, lease_expiry = $4

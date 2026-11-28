@@ -68,21 +68,33 @@ func (q *Queries) EnsureInstance(ctx context.Context, instance string) error {
 	return err
 }
 
-const getInstance = `-- name: GetInstance :one
-SELECT owner, epoch, lease_expiry FROM maestro_agents.instances
-WHERE instance = $1
+const getOwnership = `-- name: GetOwnership :one
+SELECT clock_timestamp()::timestamptz AS as_of,
+       coalesce(i.owner, '')::text AS owner,
+       coalesce(i.epoch, 0)::bigint AS epoch,
+       i.lease_expiry
+FROM (SELECT 1) AS one
+LEFT JOIN maestro_agents.instances i ON i.instance = $1::text
 `
 
-type GetInstanceRow struct {
+type GetOwnershipRow struct {
+	AsOf        time.Time
 	Owner       string
 	Epoch       int64
 	LeaseExpiry sql.NullTime
 }
 
-func (q *Queries) GetInstance(ctx context.Context, instance string) (GetInstanceRow, error) {
-	row := q.db.QueryRowContext(ctx, getInstance, instance)
-	var i GetInstanceRow
-	err := row.Scan(&i.Owner, &i.Epoch, &i.LeaseExpiry)
+// The record and the clock in one statement, so a heartbeat can never land
+// between them (an instance with no row reads as no owner, epoch 0).
+func (q *Queries) GetOwnership(ctx context.Context, instance string) (GetOwnershipRow, error) {
+	row := q.db.QueryRowContext(ctx, getOwnership, instance)
+	var i GetOwnershipRow
+	err := row.Scan(
+		&i.AsOf,
+		&i.Owner,
+		&i.Epoch,
+		&i.LeaseExpiry,
+	)
 	return i, err
 }
 

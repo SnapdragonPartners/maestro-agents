@@ -8,6 +8,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/SnapdragonPartners/maestro-agents/store"
 	"github.com/SnapdragonPartners/maestro-agents/store/pgstore/internal/pgdb"
@@ -42,7 +43,11 @@ func convert[R, T any](rows []R, conv func(R) T) []T {
 // database serves every read and write, so an owner's reads after its
 // claim reflect every earlier commit (ADR 0005, item 5).
 
-// Ownership implements store.Reader.
+// Ownership implements store.Reader. The record and its AsOf are read so
+// that no heartbeat can fall between them and pair an old lease expiry
+// with a later clock (ADR 0024, item 7): the database clock in the same
+// statement, or a test clock before the record, so an intervening
+// heartbeat can only make the lease look newer.
 func (s *Store) Ownership(ctx context.Context, instance string) (store.Ownership, error) {
 	if err := s.begin(ctx, "read"); err != nil {
 		return store.Ownership{}, err
@@ -50,18 +55,23 @@ func (s *Store) Ownership(ctx context.Context, instance string) (store.Ownership
 	if err := ident("instance", instance); err != nil {
 		return store.Ownership{}, err
 	}
-	row, err := s.q.GetInstance(ctx, instance)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	var before time.Time
+	if s.clock != nil {
+		before = s.clock().UTC().Truncate(time.Microsecond)
+	}
+	row, err := s.q.GetOwnership(ctx, instance)
+	if err != nil {
 		return store.Ownership{}, dbErr("read ownership", err)
 	}
-	now, err := s.now(ctx, s.q)
-	if err != nil {
-		return store.Ownership{}, err
+	asOf := row.AsOf.UTC().Truncate(time.Microsecond)
+	if s.clock != nil {
+		asOf = before
 	}
-	return ownership(instance, row.Owner, row.Epoch, row.LeaseExpiry, now), nil
+	return ownership(instance, row.Owner, row.Epoch, row.LeaseExpiry, asOf), nil
 }
 
-// Claimable implements store.Reader.
+// Claimable implements store.Reader. The clock is read before the runs,
+// so a lease renewed meanwhile is never taken for expired.
 func (s *Store) Claimable(ctx context.Context) ([]store.Claimable, error) {
 	if err := s.begin(ctx, "read"); err != nil {
 		return nil, err
