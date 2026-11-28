@@ -1,6 +1,6 @@
 # 0016. Telemetry, logging and credentials
 
-- **Status:** Amended by ADR-0025
+- **Status:** Amended by ADR-0025, ADR-0027
 - **Date:** 2026-11-13
 
 ## Context

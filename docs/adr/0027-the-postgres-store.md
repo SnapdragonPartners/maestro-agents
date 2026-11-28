@@ -187,11 +187,17 @@ The human operator decided, on #28:
   `store.kind` of `postgres` (a driver and applying migrations) is
   future work with its own issue.
 - **ADR 0006 and the `store` package's documentation:** a store may
-  keep its timestamps at microsecond precision. `storetest`'s two 1 ns
+  keep its timestamps at microsecond precision. `storetest`'s 1 ns
   clock advances become 1 µs, so a store that keeps microseconds passes;
   its oversized-identifier case uses a 64 KiB key, which is oversized
   for any store, where it used a key oversized only by the reference
   stores' limit (the contract sets no limit of its own).
+- **ADR 0006, items 1 and 11, and ADR 0016, item 8:** the reference
+  stores are three, and all three implement `store.Telemetry`:
+  `store/pgstore` joins `store/memstore` and `store/filestore`, without
+  the shared engine (`internal/storecore`), which stays the memory and
+  file stores'. It accepts the pause hook, and its TEST-6 pass is
+  evidence of fencing, as the file store's is.
 
 ## Consequences
 

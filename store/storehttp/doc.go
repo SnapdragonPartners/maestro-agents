@@ -2,7 +2,7 @@
 // [NewHandler] serves any [store.Store] over HTTP under /v1/, and
 // [NewClient] returns a [Client] that is itself a store.Store (and a
 // [store.Telemetry]) over that handler. The conformance suite
-// (store/storetest) runs against the client over each reference store, so
+// (store/storetest) runs against the client over the memory and file stores, so
 // the wire proves the same contract as the store behind it.
 //
 // A host serves the handler behind its own authentication, all but

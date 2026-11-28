@@ -371,7 +371,7 @@ and file stores.
 a `store.Store` (and a `store.Telemetry`). Morris runs the handler in
 its web service over the Postgres store, behind its internal API's
 authentication, and its worker uses the client. `storetest` runs
-against the client over both reference stores.
+against the client over the memory and file stores.
 
 - **Routes** are under `/v1/`, one per `store.Store` method, plus
   `GET /v1/runs/{id}/status`, `GET /v1/instances/{id}/status` (also

@@ -154,15 +154,15 @@ wait:
 | DEL-2 | Deferred | Telemetry delivery guarantees by kind |
 | REC-1 to 4 | Build | |
 | TEST-1, 2, 3, 4, 5 | Build | TEST-5 against the file store |
-| TEST-6 | Build | Both pause points against the file store, through its test-only pause hook. Against the Postgres store when that store is built |
+| TEST-6 | Build | Both pause points against the file store, through its test-only pause hook. Against the Postgres store too, which is built after the MVP (ADR 0027) |
 
 ### Storage and run modes
 
 | ID | Class | MVP |
 |---|---|---|
 | STORE-1, 2, 3 | Build | |
-| STORE-4 | Build | Memory and file stores; Postgres deferred |
-| STORE-5 | Deferred | With the Postgres store |
+| STORE-4 | Build | Memory and file stores; the Postgres store built after the MVP (ADR 0027) |
+| STORE-5 | Deferred | Migrations built with the Postgres store (ADR 0027); the standalone host applying them deferred |
 | MODE-1 | Build | The standalone host is itself a compiled-mode host |
 | MODE-2, 3, 5, 6 | Build | |
 | MODE-4 | Build | One-shot and folder-watch triggers, with queued triggers; schedule triggers deferred |
@@ -247,8 +247,10 @@ an operator requirement ([ADR 0005](adr/0005-storage-one-fenced-commit.md)).
 
 Every part deferred above, in no fixed order:
 
-- the Postgres store, with STORE-5, the Postgres token bucket (LLM-4), the
-  shared limiter's degradation (MODE-7) and TEST-6 against it;
+- Postgres: the store and TEST-6 against it are built (ADR 0027); its
+  blob backend for artifact content (#28), the standalone host on it
+  (STORE-5's applying the migrations), the Postgres token bucket (LLM-4)
+  and the shared limiter's degradation (MODE-7) remain;
 - approval: STM-8, TOOL-4's two modes, HOST-4's input delivery, and the
   `waiting` status in use (RUN-1, RUN-3);
 - resolving an *unknown* write outcome by probe or person (STM-6,
