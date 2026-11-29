@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/SnapdragonPartners/maestro-agents/internal/digestio"
@@ -489,5 +490,40 @@ func TestCommitDoesNotHideInvalidContent(t *testing.T) {
 				t.Fatalf("Artifact = %v, want ErrNotFound", err)
 			}
 		})
+	}
+}
+
+// Upload refuses a reader longer or shorter than its size, as the store
+// does, and the server records nothing (round 4).
+func TestUploadExactSize(t *testing.T) {
+	content := []byte("exact content")
+	for name, c := range map[string]struct {
+		r    io.Reader
+		size int64
+		d    string
+	}{
+		"valid prefix, then more": {io.MultiReader(bytes.NewReader(content), strings.NewReader("extra")), int64(len(content)), digest(content)},
+		"one byte more":           {bytes.NewReader(append(append([]byte{}, content...), '!')), int64(len(content)), digest(content)},
+		"shorter":                 {bytes.NewReader(content[:5]), int64(len(content)), digest(content)},
+		"size zero, not empty":    {strings.NewReader("x"), 0, digest(nil)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newUploadEnv(t, 1, storehttp.HandlerOptions{})
+			if err := e.c.Upload(t.Context(), e.fence, c.d, c.size, c.r); !errors.Is(err, store.ErrInvalid) || !store.IsDefinite(err) {
+				t.Fatalf("Upload = %v, want definite ErrInvalid", err)
+			}
+			if up, _ := e.inner.counts(); up != 0 {
+				t.Fatalf("%d uploads reached the store, want 0", up)
+			}
+		})
+	}
+	e := newUploadEnv(t, 1, storehttp.HandlerOptions{})
+	for _, r := range []io.Reader{bytes.NewReader(content), iotest.OneByteReader(bytes.NewReader(content))} {
+		if err := e.c.Upload(t.Context(), e.fence, digest(content), int64(len(content)), r); err != nil {
+			t.Fatalf("Upload of exact content: %v", err)
+		}
+	}
+	if err := e.c.Upload(t.Context(), e.fence, digest(nil), 0, strings.NewReader("")); err != nil {
+		t.Fatalf("Upload of empty content: %v", err)
 	}
 }

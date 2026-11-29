@@ -491,7 +491,10 @@ func (c *Client) Uploads() bool {
 }
 
 // Upload implements store.Uploader: it streams size bytes of r to the
-// server's upload route (ADR 0028), fenced on f.
+// server's upload route (ADR 0028), fenced on f. A reader holding more or
+// fewer than size bytes is ErrInvalid, as the store answers: the client
+// holds back the last byte until it has seen that r has no more, and cuts
+// the request short otherwise, so the server records nothing.
 func (c *Client) Upload(ctx context.Context, f store.Fence, digest string, size int64, r io.Reader) error {
 	path, err := pathOf("instances", f.Instance, "artifacts", digest)
 	if err != nil {
@@ -503,15 +506,93 @@ func (c *Client) Upload(ctx context.Context, f store.Fence, digest string, size 
 	if err = checkStrings(reflect.ValueOf(f)); err != nil {
 		return err
 	}
+	body := &exactReader{r: r, remaining: size}
+	if size == 0 {
+		if body.probe() {
+			return fmt.Errorf("%w: upload of %s: the content is longer than its size 0", store.ErrInvalid, digest)
+		}
+	}
 	q := url.Values{"owner": {f.Owner}, "epoch": {strconv.FormatUint(f.Epoch, 10)}}
 	data, _, err := c.do(ctx, request{
-		method: http.MethodPut, path: path + "?" + q.Encode(), body: io.LimitReader(r, size),
+		method: http.MethodPut, path: path + "?" + q.Encode(), body: body,
 		contentType: "application/octet-stream", accept: contentJSON, length: size, sized: true,
 	})
+	if wrong := body.wrongSize(); wrong != "" {
+		return fmt.Errorf("%w: upload of %s: the content is %s than its size %d", store.ErrInvalid, digest, wrong, size)
+	}
 	if err != nil {
 		return err
 	}
 	return acknowledged(http.MethodPut, path, data)
+}
+
+// errWrongSize cuts an upload's request short.
+var errWrongSize = errors.New("storehttp: upload content does not match its size")
+
+// exactReader yields exactly remaining bytes of r, holding back the last
+// one until it has seen that r has no more; a reader that is longer or
+// shorter fails instead, recording which (wrongSize). The transport reads
+// it on its own goroutine, so the record is atomic.
+type exactReader struct {
+	r         io.Reader
+	remaining int64
+	wrong     atomic.Int32
+}
+
+const (
+	sizeLonger int32 = iota + 1
+	sizeShorter
+)
+
+// wrongSize returns "longer" or "shorter" for a reader that was, else "".
+func (e *exactReader) wrongSize() string {
+	switch e.wrong.Load() {
+	case sizeLonger:
+		return "longer"
+	case sizeShorter:
+		return "shorter"
+	}
+	return ""
+}
+
+func (e *exactReader) Read(p []byte) (int, error) {
+	if e.wrong.Load() != 0 {
+		return 0, errWrongSize
+	}
+	if e.remaining == 0 {
+		return 0, io.EOF
+	}
+	if int64(len(p)) > e.remaining {
+		p = p[:e.remaining]
+	}
+	n, err := e.r.Read(p)
+	e.remaining -= int64(n)
+	if e.remaining == 0 && n > 0 && e.probe() {
+		e.wrong.Store(sizeLonger)
+		return 0, errWrongSize
+	}
+	if errors.Is(err, io.EOF) && e.remaining > 0 {
+		e.wrong.Store(sizeShorter)
+		return 0, errWrongSize
+	}
+	if errors.Is(err, io.EOF) {
+		err = nil
+	}
+	return n, err //nolint:wrapcheck // a pass-through reader
+}
+
+// probe reports whether r holds another byte.
+func (e *exactReader) probe() bool {
+	var b [1]byte
+	for {
+		n, err := e.r.Read(b[:])
+		if n > 0 {
+			return true
+		}
+		if err != nil {
+			return false
+		}
+	}
 }
 
 // Claim takes ownership of an instance.
