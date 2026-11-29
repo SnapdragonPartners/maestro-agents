@@ -163,8 +163,9 @@ type Reader interface {
 // Telemetry is the optional telemetry storage a store may offer (STORE-1,
 // ADR 0016). It is not part of [Store]: telemetry is written by the host's
 // telemetry sink, not through Commit, and is never fenced, because it is an
-// observation, not state (HOST-1, REC-2). Both reference stores implement
-// it; a host finds it by type assertion.
+// observation, not state (HOST-1, REC-2). The reference stores
+// (memstore, filestore, pgstore) implement it; a host finds it by type
+// assertion.
 type Telemetry interface {
 	// AppendEvents stores events idempotently on (Run, Seq): an event
 	// already stored is kept as it was, and repeating it is not an

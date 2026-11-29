@@ -306,51 +306,64 @@ creation time and then run ID:
 | `Newest` | Newest first; oldest first otherwise. |
 
 It returns the page and whether more runs follow it. A host store
-answers it from an index on (instance, status, creation time, run ID).
+answers it from an index on (instance, creation time, run ID); the
+Postgres store has that index, and filters by status as it pages.
 
 A new phase or reason is a contract change and comes with an ADR.
 
 ## 3. Stores: Postgres and the wire form
 
-### The Postgres store (planned, #28)
+### The Postgres store (exists, `store/pgstore`, ADR 0027)
 
-An adapter package implements `store.Store` on Postgres (STORE-4,
-STORE-5). It follows `maestro-llms`' `bucket/postgres` exactly:
+`pgstore.New(ctx, db, opts...)` returns a `*Store` that is a
+`store.Store` and a `store.Telemetry` over PostgreSQL 13 or later
+(STORE-4, STORE-5). Its shape matches `maestro-llms`' `bucket/postgres`:
 
+- **You open the database.** It takes a `*sql.DB` and imports no driver
+  (pgx users: `stdlib.OpenDBFromPool`). `Close` does not close it. The
+  database must be UTF8.
 - `Migrations()` returns an embedded `fs.FS` of numbered files in
   golang-migrate's naming (`000001_init.up.sql` / `.down.sql`). **The
   store never runs DDL.** Apply the files with your own migration tool
   and credentials, before you deploy.
-- `SchemaVersion` is the version the release needs. The constructor and
-  `CheckSchema(ctx, db)` return a `*SchemaError` against an older
-  schema. A newer schema is accepted.
+- `SchemaVersion` is the version the release needs. `New` and
+  `CheckSchema(ctx, db)` return a `*SchemaError` against a missing or
+  older schema. A newer schema is accepted.
 - Migrations are expand-only. A release that raises `SchemaVersion`
   opens its notes with **"Database migration required"**.
-- The schema holds only `store.Store`'s fixed records (with ADR 0024's
-  additions, the cancel requests and the artifact-to-instance links),
-  and the telemetry events `store.Telemetry` keeps (so the `store`
-  telemetry sink works on it). Agents' data lands in those records:
-  object values (JSON or raw bytes), checkpoint state, record entries
-  and artifacts (manifests, configurations, transcripts), whose content
-  is in Postgres unless a blob backend holds it (below), so adding an
-  agent never changes the schema. The schema changes only with
-  `store.Store` or `store.Telemetry`, or if the blob backend's
-  bookkeeping (#28) needs a table, each by an ADR.
-- **Artifact content can live elsewhere.** Pass an optional blob
-  backend (your implementation of a small interface, such as Cloud
-  Storage) and artifact content is kept there by digest. The digest,
-  size, media type and instance links stay in Postgres. Without one,
-  content is kept in Postgres. The interface and how uploads are
-  coordinated with commits come with #28; it keeps content readable
-  only through a committed link, and never lets a committed link point
-  at missing content.
+- The schema, `maestro_agents`, holds only `store.Store`'s fixed records
+  (with ADR 0024's additions, the cancel requests and the
+  artifact-to-instance links), and the telemetry events
+  `store.Telemetry` keeps (so the `store` telemetry sink works on it).
+  Agents' data lands in those records: object values (JSON or raw
+  bytes), checkpoint state, record entries and artifacts (manifests,
+  configurations, transcripts), so adding an agent never changes the
+  schema. The schema changes only with `store.Store` or
+  `store.Telemetry`, or the blob backend's bookkeeping (below), each by
+  an ADR.
+- **Fencing** (HOST-6): every write to an instance's records locks the
+  instance's ownership row first, so a stale owner's commit can never
+  land after a newer claim. Any number of processes may share the
+  database.
+- Its clock is the database's, and its timestamps are microseconds.
+  Leases survive a restart. Identifiers are at most
+  `pgstore.MaxIdentifierBytes` (1024) bytes and hold no NUL; anything
+  the reference stores hold, it holds.
+- **Planned (#28, second part): artifact content elsewhere.** An
+  optional blob backend (your implementation of a small interface, such
+  as Cloud Storage) will keep artifact content by digest, with the
+  digest, size, media type and instance links in Postgres. Today content
+  is kept in Postgres. The backend keeps content readable only through a
+  committed link, and never lets a committed link point at missing
+  content.
 - The schema keeps purging an instance's records possible later; the
   store has no delete today (ADR 0024, "Not decided here"). Objects are
   keyed by namespace, which instances may share, so they are outside a
   per-instance purge: retiring a namespace is the host's.
 
-It has its own Postgres schema, beside `maestro-llms`' bucket schema in
-the same database.
+Its schema sits beside `maestro-llms`' bucket schema in the same
+database. The standalone host does not offer it: it runs on the memory
+and file stores.
 
 ### The store's wire form (exists, `store/storehttp`, ADR 0026)
 
@@ -359,7 +372,7 @@ the same database.
 a `store.Store` (and a `store.Telemetry`). Morris runs the handler in
 its web service over the Postgres store, behind its internal API's
 authentication, and its worker uses the client. `storetest` runs
-against the client over both reference stores.
+against the client over the memory and file stores.
 
 - **Routes** are under `/v1/`, one per `store.Store` method, plus
   `GET /v1/runs/{id}/status`, `GET /v1/instances/{id}/status` (also

@@ -48,7 +48,7 @@ func testCancelRequest(t testing.TB, h Harness) {
 	wantErr(t, err, store.ErrNotFound)
 	wantNoCancel(t, e.s, runID)
 
-	e.clk.Advance(1)
+	e.clk.Advance(time.Microsecond)
 	req := requestCancel(t, e.s, runID, store.CancelUnauthorized)
 	if req.Cause != store.CancelUnauthorized || !req.RequestedAt.Equal(e.clk.Now()) {
 		t.Fatalf("request = %+v; want cause unauthorized at %v", req, e.clk.Now())
@@ -58,7 +58,7 @@ func testCancelRequest(t testing.TB, h Harness) {
 		t.Fatalf("CancelRequest = %+v, %v, %v; want %+v", got, ok, err, req)
 	}
 	// The first cause stands.
-	e.clk.Advance(1)
+	e.clk.Advance(time.Microsecond)
 	again, recorded, err := e.s.RequestCancel(ctx, runID, store.CancelOperator)
 	if err != nil || !recorded || again != req {
 		t.Fatalf("second RequestCancel = %+v, recorded %v, %v; want the first, %+v", again, recorded, err, req)

@@ -24,7 +24,7 @@ func TestConformance(t *testing.T) {
 	})
 }
 
-// The reference stores' page sizes (ADR 0024, item 7): a zero limit is
+// The memory and file stores' page sizes (ADR 0024, item 7): a zero limit is
 // the default page, and a larger limit is capped, each with more set.
 func TestRunsPageSizes(t *testing.T) {
 	s := memstore.New()

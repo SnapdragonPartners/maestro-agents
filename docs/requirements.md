@@ -764,7 +764,10 @@ object store rather than in tables of its own.
   never runs DDL itself, and refuses to start against an older schema; the
   standalone host applies both sets of migrations. The stack is the one
   buggrit uses: golang-migrate for migrations, sqlc for queries, pgx as the
-  driver.
+  driver. ([ADR 0027](adr/0027-the-postgres-store.md) amends this: the
+  driver is the host's, the library importing none and pgx only in its
+  tests; the standalone host applying the migrations is deferred, as the
+  standalone host stays on its memory and file stores.)
 
 ## 5. Run modes (MODE)
 

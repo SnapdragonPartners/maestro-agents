@@ -1,6 +1,6 @@
 # 0024. The external contract
 
-- **Status:** Proposed; amended by ADR-0026
+- **Status:** Proposed; amended by ADR-0026, ADR-0027
 - **Date:** 2026-11-19
 
 ## Context
@@ -238,9 +238,10 @@ consumer-facing reference is [docs/contract.md](../contract.md).
      artifacts are empty lists until #31 and #30. A run's current state
      is shown only while it is not terminal, with its kind from the
      checkpoint, which now records it (`state_kind`, the manifest's
-     `code`, `model` or `terminal`). The reference
-     stores page in memory over their per-instance run index (default
-     page 100, cap 1000).
+     `code`, `model` or `terminal`). The memory and
+     file stores page in memory over their per-instance run index
+     (default page 100, cap 1000); the Postgres store pages in SQL with
+     the same sizes (ADR 0027).
 
 8. **This library builds the Postgres store** (STORE-4, STORE-5), in an
    adapter package, following `maestro-llms`' `bucket/postgres` (its
@@ -568,7 +569,8 @@ consumer-facing reference is [docs/contract.md](../contract.md).
 
 18. **Gaps, each its own issue:** check before start (item 5, #35, built);
     cancel requests (item 6, #26, built); status (item 7, #27, built); the Postgres
-    store (item 8, #28); instance-linked artifact reads (item 9, #29,
+    store (item 8, #28: the store built, ADR 0027; the blob backend
+    planned); instance-linked artifact reads (item 9, #29,
     built); the store's wire form (item 9, #29, built, ADR 0026); published artifacts (item 10, #30);
     requests, blocks and bundles (items 11 to 14, #31); the app host and
     process contract (items 15 and 16, #32); schedule triggers (MODE-4,

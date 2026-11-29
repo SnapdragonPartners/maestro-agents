@@ -37,9 +37,9 @@ func TestNamespaceRequired(t *testing.T) {
 	cases := map[string]string{
 		"missing":       "",
 		"invalid UTF-8": "ns\xff",
-		// The reference stores refuse a namespace this long (their limit
-		// is on its encoded length); the run's start finds out before
-		// agent code does.
+		// The memory and file stores refuse a namespace this long (their
+		// limit is on its encoded length; pgstore's is longer); the run's
+		// start finds out before agent code does.
 		"refused by the store": strings.Repeat("n", 300),
 	}
 	for name, namespace := range cases {

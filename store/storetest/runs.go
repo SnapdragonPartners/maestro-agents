@@ -84,7 +84,7 @@ func testRuns(t testing.TB, h Harness) {
 	slices.Reverse(newest)
 	// Any limit pages correctly, a store's cap included: a page it caps
 	// says more follow (the reference stores' default and cap are tested
-	// with them; a host store's are its own).
+	// in their own packages; a host store's are its own).
 	for _, limit := range []int{0, 1, 2, 5, 6, 1 << 30} {
 		if got := runIDs(t, s, instance, store.RunQuery{Limit: limit}); !slices.Equal(got, oldest) {
 			t.Fatalf("Runs oldest first, limit %d = %v, want %v", limit, got, oldest)

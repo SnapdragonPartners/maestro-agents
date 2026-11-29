@@ -4,7 +4,10 @@ go 1.26.6
 
 toolchain go1.26.11
 
-require github.com/SnapdragonPartners/maestro-llms v1.7.0
+require (
+	github.com/SnapdragonPartners/maestro-llms v1.7.0
+	github.com/jackc/pgx/v5 v5.13.0
+)
 
 require (
 	cloud.google.com/go v0.123.0 // indirect
@@ -25,6 +28,9 @@ require (
 	github.com/googleapis/gax-go/v2 v2.27.0 // indirect
 	github.com/gorilla/websocket v1.5.3 // indirect
 	github.com/invopop/jsonschema v0.14.0 // indirect
+	github.com/jackc/pgpassfile v1.0.0 // indirect
+	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect
+	github.com/jackc/puddle/v2 v2.2.3 // indirect
 	github.com/openai/openai-go/v3 v3.96.0 // indirect
 	github.com/pb33f/ordered-map/v2 v2.3.1 // indirect
 	github.com/standard-webhooks/standard-webhooks/libraries v0.0.1 // indirect

@@ -23,8 +23,14 @@
 // error is indeterminate: the commit may have landed, and the caller stops
 // and learns what happened by reading durable state.
 //
-// The reference implementations are [github.com/SnapdragonPartners/maestro-agents/store/memstore]
-// and [github.com/SnapdragonPartners/maestro-agents/store/filestore]. A host
+// Times a store sets (leases, record times, AsOf) are by its own clock,
+// and a store may keep them at microsecond precision, as Postgres does
+// (ADR 0027): a caller compares them with [time.Time.Equal], never
+// expecting nanoseconds back.
+//
+// The reference implementations are [github.com/SnapdragonPartners/maestro-agents/store/memstore],
+// [github.com/SnapdragonPartners/maestro-agents/store/filestore] and
+// [github.com/SnapdragonPartners/maestro-agents/store/pgstore]. A host
 // store proves its conformance with
 // [github.com/SnapdragonPartners/maestro-agents/store/storetest].
 package store
