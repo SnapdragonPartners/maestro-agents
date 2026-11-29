@@ -3,12 +3,14 @@ package pgstore_test
 import (
 	"context"
 	"errors"
+	"net/http/httptest"
 	"regexp"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/SnapdragonPartners/maestro-agents/store/pgstore"
+	"github.com/SnapdragonPartners/maestro-agents/store/storehttp"
 )
 
 var migrationName = regexp.MustCompile(`^(\d{6})_[a-z0-9_]+\.(up|down)\.sql$`)
@@ -164,5 +166,32 @@ func TestNonUTF8Database(t *testing.T) {
 	err := pgstore.CheckSchema(context.Background(), db)
 	if err == nil || !strings.Contains(err.Error(), "SQL_ASCII") {
 		t.Fatalf("CheckSchema on a SQL_ASCII database = %v; want an error naming the encoding", err)
+	}
+}
+
+// The store reports the schema version it requires, so the wire form's
+// health route serves it as schema_version (ADR 0026).
+func TestSchemaVersionOverTheWire(t *testing.T) {
+	if got := (*pgstore.Store)(nil).SchemaVersion(); got != pgstore.SchemaVersion {
+		t.Fatalf("SchemaVersion() = %d, want %d", got, pgstore.SchemaVersion)
+	}
+	needDB(t)
+	s, err := pgstore.New(context.Background(), mainDB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := storehttp.NewHandler(s, storehttp.HandlerOptions{Authorizer: storehttp.AllowAll{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	c, err := storehttp.NewClient(srv.URL, storehttp.ClientOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	health, err := c.Health(context.Background())
+	if err != nil || health.Store != "ok" || health.SchemaVersion == nil || *health.SchemaVersion != pgstore.SchemaVersion {
+		t.Fatalf("Health = %+v, %v; want schema_version %d", health, err, pgstore.SchemaVersion)
 	}
 }

@@ -306,7 +306,8 @@ creation time and then run ID:
 | `Newest` | Newest first; oldest first otherwise. |
 
 It returns the page and whether more runs follow it. A host store
-answers it from an index on (instance, status, creation time, run ID).
+answers it from an index on (instance, creation time, run ID); the
+Postgres store has that index, and filters by status as it pages.
 
 A new phase or reason is a contract change and comes with an ADR.
 

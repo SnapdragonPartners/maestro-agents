@@ -15,6 +15,11 @@ import (
 // highest migration file number.
 const SchemaVersion = 1
 
+// SchemaVersion returns [SchemaVersion], the schema version the store
+// requires ([New] has checked the database is at it or newer). The wire
+// form's health route reports it as schema_version (ADR 0026).
+func (*Store) SchemaVersion() int { return SchemaVersion }
+
 //go:embed migrations/*.sql
 var migrationFiles embed.FS
 

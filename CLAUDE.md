@@ -244,10 +244,9 @@ Load-bearing decisions so far:
   record fields (entries and the checkpoint envelope, never agent
   data) name it, an unclaimed one failing the open
   (`*filestore.UnclaimedArtifactsError`; `WithArtifactOwners` states
-  owners), which the standalone host passes; plus planned gaps, each its own issue: a Postgres store whose migrations follow `maestro-llms`'
-  `bucket/postgres` (files, no runner, expand-only, a static schema of
-  the records `store.Store` and `store.Telemetry` fix, and an optional
-  host blob backend for artifact content); run-linked published artifacts; a
+  owners), which the standalone host passes; plus planned gaps, each its own issue: the Postgres store's optional
+  host blob backend for artifact content (#28's second part; the store
+  itself is built, ADR 0027); run-linked published artifacts; a
   generic request/response model (kinds `approval`, `choice`, `input`,
   `review`; display blocks, versioned; the response schema the
   authority; answered once as a submitted run whose trigger ID is the
