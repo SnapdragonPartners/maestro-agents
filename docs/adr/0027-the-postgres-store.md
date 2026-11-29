@@ -177,6 +177,10 @@ The human operator decided, on #28:
 
 ### Amendments
 
+- **ADR 0005, item 17:** the Postgres store is built, no longer
+  deferred: its commit is the one transaction item 17 specifies, the
+  instance's ownership row locked `FOR UPDATE` before the epoch is
+  compared, with the second pause point after that select (item 4).
 - **ADR 0024, item 8:** "following `maestro-llms`' `bucket/postgres`
   (its ADR 0025) exactly" is read as item 1 states: the public shape and
   the migration discipline match, the queries are sqlc's (item 9).
