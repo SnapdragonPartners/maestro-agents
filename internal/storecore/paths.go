@@ -137,7 +137,7 @@ const linksMarkerPath = "format/artifact-links.json"
 
 func triggerDir(inst string) string { return "triggers/" + inst }
 
-// CheckID reports whether id can name a record in either reference store:
+// CheckID reports whether id can name a record in the memory or file store:
 // valid text whose encoded form fits one path component. A host that
 // derives an ID checks it before writing anything under it.
 func CheckID(what, id string) error {
@@ -145,8 +145,9 @@ func CheckID(what, id string) error {
 	return err
 }
 
-// CheckNamespace refuses a namespace the reference stores cannot hold:
+// CheckNamespace refuses a namespace the memory and file stores cannot hold:
 // empty, not valid UTF-8, or longer than a path component once encoded.
+// The limit is theirs, not the store contract's (pgstore holds longer).
 // A host validating its configuration calls it before any run (ADR 0017,
 // item 7).
 func CheckNamespace(ns string) error {

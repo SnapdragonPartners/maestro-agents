@@ -120,16 +120,16 @@ func (e *Engine) ActiveRun(ctx context.Context, instance string) (store.Run, boo
 	return e.activeRun(inst)
 }
 
-// Runs page sizes of the reference stores: the page a zero limit asks for,
+// Runs page sizes of the memory and file stores: the page a zero limit asks for,
 // and the cap on any page (ADR 0024, item 7).
 const (
 	DefaultRunsLimit = 100
 	MaxRunsLimit     = 1000
 )
 
-// Runs implements store.Reader. The reference stores read every run of
-// the instance through its run index and page in memory; a host store
-// answers from an index on (instance, status, created_at, id).
+// Runs implements store.Reader. The memory and file stores read every run
+// of the instance through its run index and page in memory; a database
+// store such as pgstore answers from an index on (instance, created_at, id).
 func (e *Engine) Runs(ctx context.Context, instance string, q store.RunQuery) ([]store.Run, bool, error) {
 	inst, err := component("instance", instance)
 	if err != nil {

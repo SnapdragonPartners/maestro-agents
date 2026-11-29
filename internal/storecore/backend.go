@@ -1,5 +1,5 @@
-// Package storecore is the engine behind the reference stores (memstore and
-// filestore): every semantic of the store interface (fencing, claims,
+// Package storecore is the engine behind the memory and file reference
+// stores (memstore and filestore; pgstore has its own): every semantic of the store interface (fencing, claims,
 // preconditions, object versions, run creation, queued triggers) over a
 // Backend that only reads, lists and atomically applies files. The two
 // stores differ only in their Backend, so they cannot drift apart in

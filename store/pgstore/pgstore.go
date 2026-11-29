@@ -42,12 +42,12 @@ import (
 )
 
 // MaxIdentifierBytes bounds an identifier, keeping every index key below
-// Postgres's index-row limit. The reference stores are tighter, so any
+// Postgres's index-row limit. The memory and file stores are tighter, so any
 // identifier they hold this store holds.
 const MaxIdentifierBytes = 1024
 
 // Runs page sizes: the page a zero limit asks for, and the cap on any page
-// (ADR 0024, item 7), the reference stores' values.
+// (ADR 0024, item 7), the memory and file stores' values.
 const (
 	DefaultRunsLimit = 100
 	MaxRunsLimit     = 1000

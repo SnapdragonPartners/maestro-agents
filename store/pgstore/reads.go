@@ -26,8 +26,8 @@ func optional[R, T any](row R, err error, what string, conv func(R) T) (T, bool,
 	return conv(row), true, nil
 }
 
-// convert converts a query's rows; none is nil, as the reference stores
-// return.
+// convert converts a query's rows; none is nil, as the memory and file
+// stores return.
 func convert[R, T any](rows []R, conv func(R) T) []T {
 	if len(rows) == 0 {
 		return nil

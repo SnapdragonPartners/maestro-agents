@@ -292,8 +292,8 @@ func testCommitValidation(t testing.TB, h Harness) {
 		{Kind: store.OpPutObject, PutObject: &store.PutObject{Namespace: ns, Key: "k", JSON: json.RawMessage(`{`)}},
 		store.PutObjectJSON("", "k", 0, json.RawMessage(`1`)),
 		store.PutObjectJSON(ns, "", 0, json.RawMessage(`1`)),
-		// Oversized for any store: the reference stores refuse an
-		// identifier over 240 encoded bytes, a host store at its own limit.
+		// Oversized for any store: the memory and file stores refuse
+		// an identifier over 240 encoded bytes, a host store at its own limit.
 		store.PutObjectJSON(ns, strings.Repeat("K", 1<<16), 0, json.RawMessage(`1`)),
 		store.AppendEntryOp(store.Entry{Run: runID, Seq: 1}),
 		store.AppendEntryOp(store.Entry{Run: runID, Seq: 0, Kind: "turn"}),
