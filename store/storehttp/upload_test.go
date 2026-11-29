@@ -460,3 +460,34 @@ func TestLargeUploadStreams(t *testing.T) {
 		t.Fatalf("uploading %d bytes allocated %d bytes", size, alloc)
 	}
 }
+
+// The client never judges content for the server (round 3): an operation
+// whose content does not match its digest is refused in operation order,
+// as in process, even when another operation uploaded the digest, and
+// nothing in the commit applies; so is an uploaded one carrying content.
+func TestCommitDoesNotHideInvalidContent(t *testing.T) {
+	content := bytes.Repeat([]byte("valid "), 100)
+	bad := store.PutArtifactOp(store.Artifact{Digest: digest(content), MediaType: "text/plain", Content: []byte("not the content")})
+	object := store.PutObjectJSON("ns", "k", 0, json.RawMessage(`1`))
+	for name, ops := range map[string][]store.Op{
+		"same digest, other content": {object, artifactOp(content), bad},
+		"bad content first":          {object, bad, artifactOp(content)},
+		"uploaded with content": {object, store.PutArtifactOp(store.Artifact{
+			Digest: digest(content), MediaType: "text/plain", Content: content, Uploaded: true,
+		})},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newUploadEnv(t, 1, storehttp.HandlerOptions{})
+			ctx := t.Context()
+			if err := e.c.Commit(ctx, e.fence, ops); !errors.Is(err, store.ErrInvalid) {
+				t.Fatalf("Commit = %v, want ErrInvalid", err)
+			}
+			if _, ok, _ := e.inner.Object(ctx, "ns", "k"); ok {
+				t.Fatal("a refused commit applied its object write")
+			}
+			if _, _, err := e.inner.Artifact(ctx, "inst", digest(content)); !errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("Artifact = %v, want ErrNotFound", err)
+			}
+		})
+	}
+}

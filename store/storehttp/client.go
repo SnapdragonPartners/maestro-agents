@@ -334,7 +334,7 @@ func (c *Client) uploadAhead(ctx context.Context, ops []store.Op) []int {
 	seen := map[string]bool{}
 	for i, op := range ops {
 		a := op.PutArtifact
-		if a == nil || a.Uploaded || int64(len(a.Content)) < c.threshold {
+		if a == nil || a.Uploaded || int64(len(a.Content)) < c.threshold || !contentMatches(a) {
 			continue
 		}
 		if len(ahead) == 0 && !c.serverUploads(ctx) {
@@ -389,8 +389,13 @@ func (c *Client) commitOnce(ctx context.Context, path string, f store.Fence, ops
 }
 
 // wireOps returns the operations as they travel: every artifact without
-// its content, those uploaded ahead marked uploaded, and the contents and
-// digests of the others, which travel in parts, in operation order.
+// its content, those whose digest was uploaded ahead, and whose own
+// content matches it, marked uploaded, and the contents and digests of the
+// others, which travel in parts, in operation order. The client never
+// judges content for the server: an operation whose content does not match
+// its digest travels with it, so the store refuses it in operation order
+// as it would in process, and one the caller marked uploaded keeps any
+// content it carries, which the handler refuses.
 func wireOps(ops []store.Op, ahead []int) (wire []store.Op, contents [][]byte, digests []string) {
 	uploaded := map[string]bool{}
 	for _, i := range ahead {
@@ -401,10 +406,13 @@ func wireOps(ops []store.Op, ahead []int) (wire []store.Op, contents [][]byte, d
 		wire[i] = op
 		if a := op.PutArtifact; a != nil {
 			stripped := *a
-			stripped.Content = nil
-			if uploaded[a.Digest] {
-				stripped.Uploaded = true
-			} else if !a.Uploaded {
+			switch {
+			case a.Uploaded:
+				// Sent as the caller made it.
+			case uploaded[a.Digest] && contentMatches(a):
+				stripped.Content, stripped.Uploaded = nil, true
+			default:
+				stripped.Content = nil
 				contents = append(contents, a.Content)
 				digests = append(digests, a.Digest)
 			}
@@ -412,6 +420,13 @@ func wireOps(ops []store.Op, ahead []int) (wire []store.Op, contents [][]byte, d
 		}
 	}
 	return wire, contents, digests
+}
+
+// contentMatches reports whether an artifact's content hashes to its
+// digest.
+func contentMatches(a *store.Artifact) bool {
+	sum := sha256.Sum256(a.Content)
+	return hex.EncodeToString(sum[:]) == a.Digest
 }
 
 // multipartCommit encodes a commit with artifact parts (ADR 0026, item 3):
