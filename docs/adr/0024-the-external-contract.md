@@ -238,9 +238,10 @@ consumer-facing reference is [docs/contract.md](../contract.md).
      artifacts are empty lists until #31 and #30. A run's current state
      is shown only while it is not terminal, with its kind from the
      checkpoint, which now records it (`state_kind`, the manifest's
-     `code`, `model` or `terminal`). The reference
-     stores page in memory over their per-instance run index (default
-     page 100, cap 1000).
+     `code`, `model` or `terminal`). The memory and
+     file stores page in memory over their per-instance run index
+     (default page 100, cap 1000); the Postgres store pages in SQL with
+     the same sizes (ADR 0027).
 
 8. **This library builds the Postgres store** (STORE-4, STORE-5), in an
    adapter package, following `maestro-llms`' `bucket/postgres` (its

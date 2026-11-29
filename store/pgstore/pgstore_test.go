@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/SnapdragonPartners/maestro-agents/internal/storecore"
 	"github.com/SnapdragonPartners/maestro-agents/store"
 	"github.com/SnapdragonPartners/maestro-agents/store/pgstore"
 )
@@ -519,5 +520,52 @@ func TestOwnershipHeartbeatBetweenReads(t *testing.T) {
 	}
 	if !read.Live(read.AsOf) {
 		t.Fatalf("Ownership = %+v: expired by its own AsOf though a heartbeat kept the lease live", read)
+	}
+}
+
+// The Runs page sizes (ADR 0024, item 7) equal the memory and file
+// stores': a zero limit is the default page and a larger limit is capped,
+// each with more set when runs follow, in both orders and under a status
+// filter; a page that holds the last run says none follow.
+func TestRunsPageSizes(t *testing.T) {
+	if pgstore.DefaultRunsLimit != storecore.DefaultRunsLimit || pgstore.MaxRunsLimit != storecore.MaxRunsLimit {
+		t.Fatalf("page sizes %d/%d, the memory and file stores' %d/%d",
+			pgstore.DefaultRunsLimit, pgstore.MaxRunsLimit, storecore.DefaultRunsLimit, storecore.MaxRunsLimit)
+	}
+	s := newStore(t)
+	ctx := context.Background()
+	const inst = "inst"
+	total := pgstore.MaxRunsLimit + 1
+	// Terminal runs straight into the table: the store would take a claim
+	// and a commit for each.
+	if _, err := mainDB.ExecContext(ctx, `
+		INSERT INTO maestro_agents.runs (id, instance, agent_type, agent_version, trigger_id, trigger_kind,
+			status, reason_code, reason_budget, trigger, version, created_at, updated_at)
+		SELECT 'r-' || lpad(n::text, 4, '0'), $1, 'a', '', 't-' || n, 'k', 'succeeded', '', '', '{}', 2,
+			timestamptz '2026-01-01' + n * interval '1 second', timestamptz '2026-01-01' + n * interval '1 second'
+		FROM generate_series(1, $2::int) AS n`, inst, total); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		q        store.RunQuery
+		want     int
+		wantMore bool
+		first    string
+	}{
+		{store.RunQuery{}, pgstore.DefaultRunsLimit, true, "r-0001"},
+		{store.RunQuery{Newest: true}, pgstore.DefaultRunsLimit, true, fmt.Sprintf("r-%04d", total)},
+		{store.RunQuery{Limit: pgstore.MaxRunsLimit + 1}, pgstore.MaxRunsLimit, true, "r-0001"},
+		{store.RunQuery{Limit: 1 << 30, Newest: true}, pgstore.MaxRunsLimit, true, fmt.Sprintf("r-%04d", total)},
+		{store.RunQuery{Limit: 1 << 30, Status: []store.Status{store.StatusSucceeded}}, pgstore.MaxRunsLimit, true, "r-0001"},
+		{store.RunQuery{Limit: 1 << 30, After: "r-0001"}, pgstore.MaxRunsLimit, false, "r-0002"},
+		{store.RunQuery{Status: []store.Status{store.StatusFailed}}, 0, false, ""},
+	} {
+		page, more, err := s.Runs(ctx, inst, c.q)
+		if err != nil || len(page) != c.want || more != c.wantMore {
+			t.Fatalf("Runs(%+v) = %d runs, more %v, %v; want %d, more %v", c.q, len(page), more, err, c.want, c.wantMore)
+		}
+		if len(page) > 0 && page[0].ID != c.first {
+			t.Fatalf("Runs(%+v) starts at %s, want %s", c.q, page[0].ID, c.first)
+		}
 	}
 }
