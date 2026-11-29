@@ -195,3 +195,40 @@ func TestSchemaVersionOverTheWire(t *testing.T) {
 		t.Fatalf("Health = %+v, %v; want schema_version %d", health, err, pgstore.SchemaVersion)
 	}
 }
+
+// A database at schema v1 is refused until migration 000002 is applied,
+// which keeps v1's artifacts, content in their rows, readable (ADR 0028).
+func TestUpgradeFromV1(t *testing.T) {
+	needDB(t)
+	ctx := context.Background()
+	db := freshDB(t, "")
+	if err := applyFile(db, "000001_init.up.sql"); err != nil {
+		t.Fatal(err)
+	}
+	var se *pgstore.SchemaError
+	if _, err := pgstore.New(ctx, db); !errors.As(err, &se) || se.Found != 1 || se.Required != 2 {
+		t.Fatalf("New on a v1 database = %v; want *SchemaError found 1, required 2", err)
+	}
+	digest := "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" // the empty content
+	if _, err := db.Exec(`INSERT INTO maestro_agents.artifacts (digest, media_type, size, content) VALUES ($1, 'text/plain', 0, '')`, digest); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO maestro_agents.artifact_links (instance, digest) VALUES ('inst-1', $1)`, digest); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyFile(db, "000002_artifact_blobs.up.sql"); err != nil {
+		t.Fatalf("migrating a v1 database with artifacts: %v", err)
+	}
+	s, err := pgstore.New(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta, content, err := s.Artifact(ctx, "inst-1", digest)
+	if err != nil || meta.Size != 0 || content == nil || len(content) != 0 {
+		t.Fatalf("v1 artifact after the upgrade = %+v, %q, %v", meta, content, err)
+	}
+	// The schema keeps content in exactly one place.
+	if _, err := db.Exec(`INSERT INTO maestro_agents.artifacts (digest, media_type, size) VALUES ($1, 'text/plain', 0)`, strings.Repeat("a", 64)); err == nil {
+		t.Fatal("an artifact with neither content nor blob key was accepted")
+	}
+}

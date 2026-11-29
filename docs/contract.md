@@ -313,7 +313,7 @@ A new phase or reason is a contract change and comes with an ADR.
 
 ## 3. Stores: Postgres and the wire form
 
-### The Postgres store (exists, `store/pgstore`, ADR 0027)
+### The Postgres store (exists, `store/pgstore`, ADRs 0027 and 0028)
 
 `pgstore.New(ctx, db, opts...)` returns a `*Store` that is a
 `store.Store` and a `store.Telemetry` over PostgreSQL 13 or later
@@ -349,13 +349,27 @@ A new phase or reason is a contract change and comes with an ADR.
   Leases survive a restart. Identifiers are at most
   `pgstore.MaxIdentifierBytes` (1024) bytes and hold no NUL; anything
   the reference stores hold, it holds.
-- **Planned (#28, second part): artifact content elsewhere.** An
-  optional blob backend (your implementation of a small interface, such
-  as Cloud Storage) will keep artifact content by digest, with the
-  digest, size, media type and instance links in Postgres. Today content
-  is kept in Postgres. The backend keeps content readable only through a
-  committed link, and never lets a committed link point at missing
-  content.
+- **Artifact content in your object store** (ADR 0028). Pass
+  `pgstore.WithBlobs(blobs, prefix)` a `pgstore.Blobs` (put, get, delete,
+  exists and list by prefix: maestro-cms's object-store shapes, so a
+  few lines over the store you have; check it with
+  `blobtest.Run`), and artifact content lives there, under keys the
+  store chooses, never reused, under `prefix`, which nothing else may
+  write under; the digest, size, media type and instance links stay in
+  Postgres. Without it, content is kept in Postgres. Content streams in
+  (`Store.Upload`, `store.Uploader`) and out (`Store.OpenArtifact`,
+  `store.ArtifactOpener`), checked against its digest as it passes, so
+  nothing needs a whole artifact in memory. Content is readable only
+  through a committed link, and no committed link points at missing
+  content. **Schedule `Store.Sweep(ctx, grace)`**: it removes uploads no
+  commit linked, `grace` longer than any upload's way to its commit.
+  Apply migration 000002 first (schema version 2).
+- **A put_artifact can conflict** in a store with uploads: a link made
+  without content needs the committing instance's own upload, even for
+  a digest another instance stored, so naming a digest never reads
+  another instance's artifact. The store and the wire client upload
+  again and retry for content they hold, so the runtime never sees the
+  conflict; a caller that sends `store.Artifact.Uploaded` itself does.
 - The schema keeps purging an instance's records possible later; the
   store has no delete today (ADR 0024, "Not decided here"). Objects are
   keyed by namespace, which instances may share, so they are outside a
@@ -431,8 +445,20 @@ against the client over the memory and file stores.
   the metadata in a header, which the client checks. Content over the
   host's maximum (64 MiB unless the host sets another) is refused with
   `ErrInvalid`, and so is a request body over its limit (128 MiB by
-  default). A streaming or signed-URL upload for large content is
-  reserved for the Postgres store's blob backend (#28).
+  default).
+- **Uploads** (ADR 0028): when the store accepts them, healthz says
+  `"artifact_upload": true` and `PUT
+  /v1/instances/{instance}/artifacts/{digest}?owner=&epoch=` streams
+  one artifact's content (`application/octet-stream`, exactly its
+  `Content-Length`, at most `HandlerOptions.MaxUploadBytes`, 1 GiB by
+  default, though a platform in front may cap a request lower: Cloud
+  Run's is 32 MiB), authorized as `OpUploadArtifact` with its fence. The
+  commit then carries that `put_artifact` with `"uploaded": true` and no
+  part. The client does this for every artifact at or above
+  `ClientOptions.UploadThreshold` (1 MiB by default), and its
+  `OpenArtifact` streams a read, which the handler streams from the
+  store. An `Authorizer` switching on `Call.Op` sees the new
+  `OpUploadArtifact`.
 
 This carries the store only. Running an agent across a process boundary
 is MODE-8, which is not built.

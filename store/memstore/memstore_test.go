@@ -3,6 +3,7 @@ package memstore_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
@@ -55,5 +56,24 @@ func TestRunsPageSizes(t *testing.T) {
 		if err != nil || len(page) != c.want || !more {
 			t.Fatalf("Runs, limit %d = %d runs, more %v, %v; want %d with more", c.limit, len(page), more, err, c.want)
 		}
+	}
+}
+
+// The memory store accepts no uploads (ADR 0028): an uploaded put_artifact
+// is refused, the empty content's digest included, and links nothing.
+func TestUploadedArtifactRefused(t *testing.T) {
+	s := memstore.New()
+	ctx := context.Background()
+	own, err := s.Claim(ctx, "inst-1", "owner", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const emptyDigest = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+	err = s.Commit(ctx, own.Fence(), []store.Op{store.PutArtifactOp(store.Artifact{Digest: emptyDigest, MediaType: "text/plain", Uploaded: true})})
+	if !errors.Is(err, store.ErrInvalid) {
+		t.Fatalf("Commit = %v, want ErrInvalid", err)
+	}
+	if _, _, err := s.Artifact(ctx, "inst-1", emptyDigest); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("Artifact = %v, want ErrNotFound", err)
 	}
 }

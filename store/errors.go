@@ -46,7 +46,11 @@ var (
 // 0005, items 3 and 10). For one, Current is the object's version when the
 // commit was checked, which is what a write must expect (for an absent key,
 // the version it would be created over). A read the same store serves after
-// the conflict observes at least that version. Any other conflict concerns
+// the conflict observes at least that version. The other conflict that can
+// arise is an uploaded put_artifact's ([Artifact.Uploaded]) when the
+// instance's upload is missing (ADR 0028): the wire client that sent it
+// uploads again and retries, and a store retries for a caller that gave it
+// the content, so neither reaches the runtime. Any other conflict concerns
 // a record only the owner writes, and means the runtime or the store has
 // broken its contract.
 type ConflictError struct {

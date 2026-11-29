@@ -14,11 +14,26 @@ type MaestroAgentsArtifact struct {
 	MediaType string
 	Size      int64
 	Content   []byte
+	BlobKey   sql.NullString
 }
 
 type MaestroAgentsArtifactLink struct {
 	Instance string
 	Digest   string
+}
+
+type MaestroAgentsArtifactPin struct {
+	Digest   string
+	Instance string
+	BlobKey  sql.NullString
+	Size     int64
+	PinnedAt time.Time
+}
+
+type MaestroAgentsBlobTombstone struct {
+	BlobKey string
+	Digest  string
+	At      time.Time
 }
 
 type MaestroAgentsCancelRequest struct {

@@ -1,6 +1,7 @@
 package pgstore
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -8,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -15,12 +17,24 @@ import (
 	"github.com/SnapdragonPartners/maestro-agents/store/pgstore/internal/pgdb"
 )
 
+// maxCommitAttempts bounds a commit's attempts when a sweep removes the
+// pin of content it uploaded for the caller (ADR 0028).
+const maxCommitAttempts = 3
+
 // Commit implements store.Committer (ADR 0005, item 1; ADR 0027).
 //
 // In one transaction: lock the instance's ownership row, check the fence,
 // lock every object the commit touches in sorted order, insert every new
 // artifact in sorted digest order, then apply the operations in order,
 // each precondition seeing the commit's earlier operations.
+//
+// With a blob backend (ADR 0028), content the commit carries for a digest
+// not yet stored is uploaded first ([Store.Upload]), and each new
+// artifact's row names the object its pin recorded, under the digest's
+// lock. A pin a sweep removed meanwhile is a put_artifact conflict, which
+// Commit answers by uploading again and retrying, so its caller sees it
+// only for an uploaded operation ([store.Artifact.Uploaded]), whose
+// content it does not hold.
 func (s *Store) Commit(ctx context.Context, f store.Fence, ops []store.Op) error {
 	if err := s.begin(ctx, "commit"); err != nil {
 		return err
@@ -28,6 +42,63 @@ func (s *Store) Commit(ctx context.Context, f store.Fence, ops []store.Op) error
 	if err := checkCommit(f, ops); err != nil {
 		return err
 	}
+	if s.blobs == nil {
+		return s.commitOnce(ctx, f, ops)
+	}
+	for attempt := 1; ; attempt++ {
+		if err := s.uploadContent(ctx, f, ops); err != nil {
+			return err
+		}
+		err := s.commitOnce(ctx, f, ops)
+		if attempt < maxCommitAttempts && heldContentConflict(err, ops) {
+			continue
+		}
+		return err
+	}
+}
+
+// uploadContent uploads the content of every valid put_artifact whose
+// digest is not stored yet, once per digest, in sorted order.
+func (s *Store) uploadContent(ctx context.Context, f store.Fence, ops []store.Op) error {
+	content := map[string][]byte{}
+	for _, op := range ops {
+		if a := op.PutArtifact; a != nil && !a.Uploaded && artifactProblem(a, true) == nil {
+			content[a.Digest] = a.Content
+		}
+	}
+	digests := slices.Sorted(maps.Keys(content))
+	for _, d := range digests {
+		stored, err := s.q.ArtifactStored(ctx, d)
+		if err != nil {
+			return dbErr("look up artifact", err)
+		}
+		if stored {
+			continue
+		}
+		if err := s.Upload(ctx, f, d, int64(len(content[d])), bytes.NewReader(content[d])); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// heldContentConflict reports a put_artifact conflict on a digest the
+// commit carries content for, which Commit can upload again.
+func heldContentConflict(err error, ops []store.Op) bool {
+	var ce *store.ConflictError
+	if !errors.As(err, &ce) || ce.Kind != store.OpPutArtifact || ce.Op < 0 || ce.Op >= len(ops) || ops[ce.Op].PutArtifact == nil {
+		return false
+	}
+	digest := ops[ce.Op].PutArtifact.Digest
+	for _, op := range ops {
+		if a := op.PutArtifact; a != nil && a.Digest == digest && !a.Uploaded {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Store) commitOnce(ctx context.Context, f store.Fence, ops []store.Op) error {
 	if s.pause != nil {
 		s.pause(ctx, store.PauseBeforeCommit, f)
 	}
@@ -46,7 +117,7 @@ func (s *Store) Commit(ctx context.Context, f store.Fence, ops []store.Op) error
 		if err != nil {
 			return err
 		}
-		c := &commitTx{q: q, f: f, now: now, epoch: own.Epoch,
+		c := &commitTx{q: q, f: f, now: now, epoch: own.Epoch, blobs: s.blobs != nil,
 			objects: map[objectKey]objectState{}, committed: map[objectKey]uint64{}, runVersions: map[string]uint64{}}
 		if err = c.lockObjects(ctx, ops); err != nil {
 			return err
@@ -151,6 +222,8 @@ type commitTx struct {
 	now   time.Time
 	f     store.Fence
 	epoch int64
+	// blobs is set when the store has a blob backend (ADR 0028).
+	blobs bool
 }
 
 // lockObjects locks every object the commit touches, in sorted (namespace,
@@ -184,13 +257,21 @@ func (c *commitTx) lockObjects(ctx context.Context, ops []store.Op) error {
 }
 
 // artifactProblem reports why a put_artifact cannot be stored, or nil.
-func artifactProblem(a *store.Artifact) error {
+// An uploaded one is valid only in a store that accepts uploads; its
+// content was checked when it was uploaded.
+func artifactProblem(a *store.Artifact, uploads bool) error {
 	if !validDigest(a.Digest) {
 		return fmt.Errorf("%w: artifact digest %q is not lowercase hex SHA-256", store.ErrInvalid, a.Digest)
 	}
-	sum := sha256.Sum256(a.Content)
-	if hex.EncodeToString(sum[:]) != a.Digest {
-		return fmt.Errorf("%w: artifact digest %s does not match its content", store.ErrInvalid, a.Digest)
+	if a.Uploaded {
+		if !uploads {
+			return fmt.Errorf("%w: artifact %s: this store has no blob backend and accepts no uploads", store.ErrInvalid, a.Digest)
+		}
+	} else {
+		sum := sha256.Sum256(a.Content)
+		if hex.EncodeToString(sum[:]) != a.Digest {
+			return fmt.Errorf("%w: artifact digest %s does not match its content", store.ErrInvalid, a.Digest)
+		}
 	}
 	if a.MediaType == "" {
 		return fmt.Errorf("%w: artifact %s has no media type", store.ErrInvalid, a.Digest)
@@ -198,42 +279,107 @@ func artifactProblem(a *store.Artifact) error {
 	return nil
 }
 
+// artifactGroup is a commit's valid put_artifact operations for one digest.
+type artifactGroup struct {
+	ops        []int
+	hasContent bool
+}
+
 // insertArtifacts stores every new artifact the commit names, in sorted
-// digest order, with the metadata and content of the first valid operation
-// naming it: the first metadata stored, in this commit or an earlier one,
-// stands. It returns each operation's problem, if any, for the operation
-// to report in operation order, as the reference engine does.
+// digest order, with the metadata of the first valid operation naming it:
+// the first metadata stored, in this commit or an earlier one, stands. It
+// returns each operation's problem, if any, for the operation to report in
+// operation order, as the reference engine does.
+//
+// Without a blob backend the content goes in the row. With one (ADR 0028),
+// each digest is handled under its lock: a link needs proof that the
+// instance holds the content, which is content in the commit or the
+// instance's pin, even when the digest is already stored for another
+// instance; a new row names its pin's object; the instance's pin is then
+// spent. A missing proof or object is a put_artifact conflict on every
+// operation for the digest.
 func (c *commitTx) insertArtifacts(ctx context.Context, ops []store.Op) ([]error, error) {
 	problems := make([]error, len(ops))
-	first := map[string]*store.Artifact{}
+	groups := map[string]*artifactGroup{}
 	for i, op := range ops {
+		a := op.PutArtifact
 		if op.Kind != store.OpPutArtifact {
 			continue
 		}
-		if problems[i] = artifactProblem(op.PutArtifact); problems[i] == nil {
-			if _, seen := first[op.PutArtifact.Digest]; !seen {
-				first[op.PutArtifact.Digest] = op.PutArtifact
+		if problems[i] = artifactProblem(a, c.blobs); problems[i] != nil {
+			continue
+		}
+		g := groups[a.Digest]
+		if g == nil {
+			g = &artifactGroup{}
+			groups[a.Digest] = g
+		}
+		g.ops = append(g.ops, i)
+		g.hasContent = g.hasContent || !a.Uploaded
+	}
+	for _, d := range slices.Sorted(maps.Keys(groups)) {
+		g := groups[d]
+		first := ops[g.ops[0]].PutArtifact
+		if !c.blobs {
+			content := first.Content
+			if content == nil {
+				content = []byte{}
+			}
+			if err := c.q.InsertArtifact(ctx, pgdb.InsertArtifactParams{
+				Digest: d, MediaType: first.MediaType, Size: int64(len(first.Content)), Content: content,
+			}); err != nil {
+				return nil, dbErr("store artifact", err)
+			}
+			continue
+		}
+		problem, err := c.storeBlobArtifact(ctx, d, first.MediaType, g)
+		if err != nil {
+			return nil, err
+		}
+		if problem != "" {
+			for _, i := range g.ops {
+				problems[i] = conflict(g.ops[0], store.OpPutArtifact, 0, "artifact %s: %s", d, problem)
 			}
 		}
 	}
-	digests := make([]string, 0, len(first))
-	for d := range first {
-		digests = append(digests, d)
-	}
-	slices.Sort(digests)
-	for _, d := range digests {
-		a := first[d]
-		content := a.Content
-		if content == nil {
-			content = []byte{}
-		}
-		if err := c.q.InsertArtifact(ctx, pgdb.InsertArtifactParams{
-			Digest: d, MediaType: a.MediaType, Size: int64(len(a.Content)), Content: content,
-		}); err != nil {
-			return nil, dbErr("store artifact", err)
-		}
-	}
 	return problems, nil
+}
+
+// storeBlobArtifact handles one digest in a store with a blob backend,
+// returning a conflict's detail when the instance's proof or object is
+// missing.
+func (c *commitTx) storeBlobArtifact(ctx context.Context, digest, mediaType string, g *artifactGroup) (string, error) {
+	if err := c.q.LockDigest(ctx, digestLockKey(digest)); err != nil {
+		return "", dbErr("lock digest", err)
+	}
+	stored, err := c.q.ArtifactStored(ctx, digest)
+	if err != nil {
+		return "", dbErr("look up artifact", err)
+	}
+	pin, err := c.q.GetPin(ctx, pgdb.GetPinParams{Digest: digest, Instance: c.f.Instance})
+	hasPin := err == nil
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return "", dbErr("read pin", err)
+	}
+	switch {
+	case !g.hasContent && !hasPin:
+		return "no upload by this instance; upload it again", nil
+	case !stored && (!hasPin || !pin.BlobKey.Valid):
+		return "its upload is gone; upload it again", nil
+	}
+	if !stored {
+		if err := c.q.InsertBlobArtifact(ctx, pgdb.InsertBlobArtifactParams{
+			Digest: digest, MediaType: mediaType, Size: pin.Size, BlobKey: pin.BlobKey,
+		}); err != nil {
+			return "", dbErr("store artifact", err)
+		}
+	}
+	if hasPin {
+		if err := c.q.DeletePin(ctx, pgdb.DeletePinParams{Digest: digest, Instance: c.f.Instance}); err != nil {
+			return "", dbErr("spend pin", err)
+		}
+	}
+	return "", nil
 }
 
 func (c *commitTx) apply(ctx context.Context, i int, op store.Op, problem error) error {

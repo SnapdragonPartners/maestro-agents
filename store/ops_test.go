@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/SnapdragonPartners/maestro-agents/store"
@@ -38,6 +39,29 @@ func TestOpJSONRoundTrip(t *testing.T) {
 		}
 		if p := back.PutObject; p != nil && op.PutObject.Bytes != nil && (p.Bytes == nil || len(p.Bytes) != len(op.PutObject.Bytes)) {
 			t.Fatalf("bytes value lost in round trip: %s", data)
+		}
+	}
+}
+
+// An uploaded put_artifact carries no content (ADR 0028), and survives a
+// JSON round trip with its flag.
+func TestUploadedArtifactValidate(t *testing.T) {
+	ok := store.PutArtifactOp(store.Artifact{Digest: "d", MediaType: "text/plain", Uploaded: true})
+	if err := ok.Validate(); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	data, err := json.Marshal(ok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back store.Op
+	if err := json.Unmarshal(data, &back); err != nil || !back.PutArtifact.Uploaded || back.PutArtifact.Content != nil {
+		t.Fatalf("round trip of %s: %+v, %v", data, back.PutArtifact, err)
+	}
+	for _, content := range [][]byte{{}, {1}} {
+		bad := store.PutArtifactOp(store.Artifact{Digest: "d", MediaType: "text/plain", Uploaded: true, Content: content})
+		if err := bad.Validate(); !errors.Is(err, store.ErrInvalid) {
+			t.Fatalf("content %v: Validate = %v, want ErrInvalid", content, err)
 		}
 	}
 }

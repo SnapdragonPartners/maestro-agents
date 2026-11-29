@@ -19,6 +19,14 @@
 // each other in a cycle. Timestamps come from the database clock, read
 // after the lock is granted, and are kept at microsecond precision.
 //
+// Artifact content is kept in Postgres unless the store has a blob backend
+// ([WithBlobs], ADR 0028): then it lives in the host's object store (Morris:
+// Cloud Storage), streamed in through [Store.Upload] and out through
+// [Store.OpenArtifact], so no caller needs a whole artifact in memory, and
+// the host runs [Store.Sweep] to remove uploads no commit linked. Each new
+// link needs proof that the instance holds the content: the content in the
+// commit, or the instance's own upload.
+//
 // Identifiers (instances, runs, triggers, owners, namespaces, object keys)
 // are non-empty valid UTF-8 without NUL, at most [MaxIdentifierBytes]
 // bytes; text fields are valid UTF-8 without NUL; sequence numbers fit a
@@ -31,6 +39,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"strings"
 	"sync/atomic"
@@ -72,10 +81,13 @@ func WithLockTimeout(d time.Duration) Option { return func(s *Store) { s.lockTim
 // Store is the Postgres store. It is safe for concurrent use, and any
 // number of Stores across processes may share one database.
 type Store struct {
+	blobs       Blobs
 	db          *sql.DB
 	q           *pgdb.Queries
 	clock       func() time.Time
 	pause       store.PauseHook
+	log         *slog.Logger
+	prefix      string
 	lockTimeout time.Duration
 	closed      atomic.Bool
 }
@@ -99,6 +111,9 @@ func New(ctx context.Context, db *sql.DB, opts ...Option) (*Store, error) {
 	}
 	if s.lockTimeout < 0 {
 		return nil, fmt.Errorf("pgstore: negative lock timeout %v", s.lockTimeout)
+	}
+	if s.blobs != nil && s.prefix == "" {
+		return nil, errors.New("pgstore: WithBlobs needs a non-empty prefix")
 	}
 	if err := CheckSchema(ctx, db); err != nil {
 		return nil, err

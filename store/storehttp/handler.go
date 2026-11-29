@@ -34,6 +34,11 @@ const (
 	// sets another: a JSON body, or a commit's JSON part and its artifact
 	// parts together.
 	DefaultMaxBodyBytes int64 = 128 << 20
+	// DefaultMaxUploadBytes is the largest artifact an upload may carry
+	// unless the host sets another (ADR 0028). An upload streams to the
+	// store, so the bound is a policy, not memory; a platform in front of
+	// the handler may cap a request lower (Cloud Run: 32 MiB).
+	DefaultMaxUploadBytes int64 = 1 << 30
 )
 
 // modulePath is this library's module, whose version healthz reports.
@@ -65,7 +70,12 @@ type HandlerOptions struct {
 	MaxArtifactBytes int64
 	// MaxBodyBytes bounds a request's whole body; zero means
 	// DefaultMaxBodyBytes. A larger body is refused with store.ErrInvalid.
+	// An upload is bounded by MaxUploadBytes instead.
 	MaxBodyBytes int64
+	// MaxUploadBytes is the largest artifact an upload may carry; zero
+	// means DefaultMaxUploadBytes. A larger one is refused with
+	// store.ErrInvalid (HTTP 413) before the store is called.
+	MaxUploadBytes int64
 }
 
 // handler serves a store.
@@ -77,6 +87,7 @@ type handler struct {
 	version     string
 	maxArtifact int64
 	maxBody     int64
+	maxUpload   int64
 }
 
 // NewHandler serves s under /v1/ (ADR 0026). It authenticates nothing: the
@@ -89,12 +100,12 @@ func NewHandler(s store.Store, o HandlerOptions) (http.Handler, error) {
 	if o.Authorizer == nil {
 		return nil, errors.New("storehttp: NewHandler needs an Authorizer (pass AllowAll{} to allow every call)")
 	}
-	if o.MaxArtifactBytes < 0 || o.MaxBodyBytes < 0 {
+	if o.MaxArtifactBytes < 0 || o.MaxBodyBytes < 0 || o.MaxUploadBytes < 0 {
 		return nil, errors.New("storehttp: negative size limit")
 	}
 	h := &handler{
 		s: s, auth: o.Authorizer, log: o.Logger, version: o.Version,
-		maxArtifact: o.MaxArtifactBytes, maxBody: o.MaxBodyBytes, mux: http.NewServeMux(),
+		maxArtifact: o.MaxArtifactBytes, maxBody: o.MaxBodyBytes, maxUpload: o.MaxUploadBytes, mux: http.NewServeMux(),
 	}
 	if h.log == nil {
 		h.log = slog.Default()
@@ -107,6 +118,9 @@ func NewHandler(s store.Store, o HandlerOptions) (http.Handler, error) {
 	}
 	if h.maxBody == 0 {
 		h.maxBody = DefaultMaxBodyBytes
+	}
+	if h.maxUpload == 0 {
+		h.maxUpload = DefaultMaxUploadBytes
 	}
 	routes := []struct {
 		fn      func(*http.Request) (any, error)
@@ -139,8 +153,9 @@ func NewHandler(s store.Store, o HandlerOptions) (http.Handler, error) {
 		{h.instanceStatus, "GET /v1/instances/{instance}/status", OpInstanceStatus},
 	}
 	for _, rt := range routes {
-		h.mux.Handle(rt.pattern, h.serve(rt.op, rt.fn))
+		h.mux.Handle(rt.pattern, h.serve(rt.op, h.maxBody, rt.fn))
 	}
+	h.mux.Handle("PUT /v1/instances/{instance}/artifacts/{digest}", h.serve(OpUploadArtifact, h.maxUpload, h.upload))
 	h.mux.HandleFunc("GET /v1/instances/{instance}/artifacts/{digest}", h.artifact)
 	h.mux.HandleFunc("GET /v1/healthz", h.health)
 	return h.mux, nil
@@ -176,11 +191,12 @@ func newRequestID() string {
 	return hex.EncodeToString(b[:])
 }
 
-// serve adapts a route that answers one JSON value.
-func (h *handler) serve(op Operation, fn func(*http.Request) (any, error)) http.Handler {
+// serve adapts a route that answers one JSON value, its body bounded by
+// limit.
+func (h *handler) serve(op Operation, limit int64, fn func(*http.Request) (any, error)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id := newRequestID()
-		r.Body = http.MaxBytesReader(w, r.Body, h.maxBody)
+		r.Body = http.MaxBytesReader(w, r.Body, limit)
 		v, err := fn(r)
 		if err != nil {
 			h.fail(w, r, id, op, err)
@@ -433,8 +449,8 @@ func (h *handler) commitJSONPart(parts *multipart.Reader, req *commitRequest) er
 // artifactParts fills each put_artifact operation's content from its part
 // (ADR 0026, item 3): one part per put_artifact operation, in operation
 // order, each naming its digest, within the artifact limit. Content never
-// travels in the JSON. A put_artifact with no part is the extension
-// reserved for #28 and is refused today.
+// travels in the JSON. An uploaded put_artifact (ADR 0028) has no part:
+// its content went to the store ahead, through the upload route.
 func (h *handler) artifactParts(parts *multipart.Reader, ops []store.Op) error {
 	for i, op := range ops {
 		a := op.PutArtifact
@@ -443,6 +459,11 @@ func (h *handler) artifactParts(parts *multipart.Reader, ops []store.Op) error {
 		}
 		if a.Content != nil {
 			return fmt.Errorf("%w: operation %d: artifact content travels in its own part, never in the JSON", store.ErrInvalid, i)
+		}
+		if a.Uploaded {
+			// An uploaded artifact's content is already with the store
+			// (ADR 0028): it has no part.
+			continue
 		}
 		if parts == nil {
 			return fmt.Errorf("%w: operation %d: a commit with artifacts is multipart/mixed, one part per artifact", store.ErrInvalid, i)
@@ -889,14 +910,18 @@ func (h *handler) instanceStatus(r *http.Request) (any, error) {
 	return answer(agent.InstanceStatus(r.Context(), h.s, inst))
 }
 
-// artifact serves an artifact's content raw, its metadata in a header.
+// artifact serves an artifact's content raw, its metadata in a header,
+// streamed from a store that is a store.ArtifactOpener (ADR 0028). A
+// failure found mid-stream (content that does not match its digest)
+// aborts the response, which the client sees as a broken body.
 func (h *handler) artifact(w http.ResponseWriter, r *http.Request) {
 	id := newRequestID()
-	meta, content, err := h.readArtifact(r)
+	meta, rc, err := h.openArtifact(r)
 	if err != nil {
 		h.fail(w, r, id, OpArtifact, err)
 		return
 	}
+	defer func() { _ = rc.Close() }()
 	m, err := json.Marshal(meta)
 	if err != nil {
 		h.fail(w, r, id, OpArtifact, err)
@@ -904,12 +929,16 @@ func (h *handler) artifact(w http.ResponseWriter, r *http.Request) {
 	}
 	header(w, id, "application/octet-stream")
 	w.Header().Set(headerArtifactMeta, base64.StdEncoding.EncodeToString(m))
-	w.Header().Set("Content-Length", strconv.Itoa(len(content)))
+	w.Header().Set("Content-Length", strconv.FormatInt(meta.Size, 10))
 	w.WriteHeader(http.StatusOK)
-	_, _ = io.Copy(w, bytes.NewReader(content))
+	if _, err := io.Copy(w, rc); err != nil {
+		h.log.Log(r.Context(), slog.LevelError, "storehttp: artifact response aborted",
+			"request_id", id, "op", string(OpArtifact), "error", err.Error())
+		panic(http.ErrAbortHandler)
+	}
 }
 
-func (h *handler) readArtifact(r *http.Request) (store.ArtifactMeta, []byte, error) {
+func (h *handler) openArtifact(r *http.Request) (store.ArtifactMeta, io.ReadCloser, error) {
 	if err := noQuery(r); err != nil {
 		return store.ArtifactMeta{}, nil, err
 	}
@@ -917,8 +946,57 @@ func (h *handler) readArtifact(r *http.Request) (store.ArtifactMeta, []byte, err
 	if err != nil {
 		return store.ArtifactMeta{}, nil, err
 	}
-	meta, content, err := h.s.Artifact(r.Context(), inst, r.PathValue("digest"))
-	return meta, content, wrapStore(err)
+	digest := r.PathValue("digest")
+	if o, ok := h.s.(store.ArtifactOpener); ok {
+		meta, rc, oerr := o.OpenArtifact(r.Context(), inst, digest)
+		return meta, rc, wrapStore(oerr)
+	}
+	meta, content, err := h.s.Artifact(r.Context(), inst, digest)
+	if err != nil {
+		return store.ArtifactMeta{}, nil, wrapStore(err)
+	}
+	return meta, io.NopCloser(bytes.NewReader(content)), nil
+}
+
+// upload streams an artifact's content to a store that accepts uploads
+// (ADR 0028): PUT .../artifacts/{digest}?owner=&epoch=, the body exactly
+// Content-Length bytes, at most MaxUploadBytes.
+func (h *handler) upload(r *http.Request) (any, error) {
+	q, err := query(r, []string{"owner", "epoch"})
+	if err != nil {
+		return nil, err
+	}
+	if !q.Has("owner") || !q.Has("epoch") {
+		return nil, fmt.Errorf("%w: an upload names its fence: owner and epoch", store.ErrInvalid)
+	}
+	epoch, err := uintParam(q, "epoch")
+	if err != nil {
+		return nil, err
+	}
+	if mt, _, perr := mime.ParseMediaType(r.Header.Get("Content-Type")); perr != nil || mt != "application/octet-stream" {
+		return nil, fmt.Errorf("%w: an upload is application/octet-stream", store.ErrInvalid)
+	}
+	if r.ContentLength < 0 {
+		return nil, fmt.Errorf("%w: an upload states its Content-Length", store.ErrInvalid)
+	}
+	if r.ContentLength > h.maxUpload {
+		return nil, fmt.Errorf("%w: upload of %d bytes is over %d", errTooLarge, r.ContentLength, h.maxUpload)
+	}
+	inst := r.PathValue("instance")
+	f := store.Fence{Instance: inst, Owner: q.Get("owner"), Epoch: epoch}
+	if err = h.authorize(r.Context(), Call{Op: OpUploadArtifact, Instance: inst, Fence: &f}); err != nil {
+		return nil, err
+	}
+	up, ok := h.s.(store.Uploader)
+	if !ok || !up.Uploads() {
+		return nil, fmt.Errorf("%w: the store accepts no uploads", store.ErrInvalid)
+	}
+	err = up.Upload(r.Context(), f, r.PathValue("digest"), r.ContentLength, r.Body)
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		return nil, errTooLarge
+	}
+	return ack{Applied: true}, wrapStore(err)
 }
 
 // health answers GET /v1/healthz, unauthorized: the module version, the
@@ -926,6 +1004,9 @@ func (h *handler) readArtifact(r *http.Request) (store.ArtifactMeta, []byte, err
 // It is 503 when the store does not.
 func (h *handler) health(w http.ResponseWriter, r *http.Request) {
 	out := Health{Version: h.version, Store: "ok"}
+	if up, ok := h.s.(store.Uploader); ok && up.Uploads() {
+		out.ArtifactUpload = true
+	}
 	if sv, ok := h.s.(interface{ SchemaVersion() int }); ok {
 		v := sv.SchemaVersion()
 		out.SchemaVersion = &v

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"slices"
 	"strings"
@@ -288,28 +289,42 @@ func (s *Store) Entries(ctx context.Context, run string, after uint64) ([]store.
 }
 
 // Artifact implements store.Reader. A digest not linked to the instance
-// answers exactly as one never stored (ADR 0024, item 9).
+// answers exactly as one never stored (ADR 0024, item 9). Content in a
+// blob backend is read through [Store.OpenArtifact] and checked against
+// its digest; to stream it instead, use OpenArtifact.
 func (s *Store) Artifact(ctx context.Context, instance, digest string) (store.ArtifactMeta, []byte, error) {
-	if err := s.begin(ctx, "read"); err != nil {
+	meta, rc, err := s.OpenArtifact(ctx, instance, digest)
+	if err != nil {
 		return store.ArtifactMeta{}, nil, err
+	}
+	defer func() { _ = rc.Close() }()
+	content, err := io.ReadAll(rc)
+	if err != nil {
+		return store.ArtifactMeta{}, nil, fmt.Errorf("pgstore: artifact %s: %w", digest, err)
+	}
+	return meta, content, nil
+}
+
+// linkedArtifact reads an artifact's row if its digest is linked to the
+// instance.
+func (s *Store) linkedArtifact(ctx context.Context, instance, digest string) (pgdb.MaestroAgentsArtifact, error) {
+	if err := s.begin(ctx, "read"); err != nil {
+		return pgdb.MaestroAgentsArtifact{}, err
 	}
 	if err := ident("instance", instance); err != nil {
-		return store.ArtifactMeta{}, nil, err
+		return pgdb.MaestroAgentsArtifact{}, err
 	}
 	if !validDigest(digest) {
-		return store.ArtifactMeta{}, nil, fmt.Errorf("%w: artifact digest %q is not lowercase hex SHA-256", store.ErrInvalid, digest)
+		return pgdb.MaestroAgentsArtifact{}, fmt.Errorf("%w: artifact digest %q is not lowercase hex SHA-256", store.ErrInvalid, digest)
 	}
 	a, err := s.q.LinkedArtifact(ctx, pgdb.LinkedArtifactParams{Instance: instance, Digest: digest})
 	if errors.Is(err, sql.ErrNoRows) {
-		return store.ArtifactMeta{}, nil, fmt.Errorf("%w: artifact %s", store.ErrNotFound, digest)
+		return pgdb.MaestroAgentsArtifact{}, fmt.Errorf("%w: artifact %s", store.ErrNotFound, digest)
 	}
 	if err != nil {
-		return store.ArtifactMeta{}, nil, dbErr("read artifact", err)
+		return pgdb.MaestroAgentsArtifact{}, dbErr("read artifact", err)
 	}
-	if a.Content == nil {
-		return store.ArtifactMeta{}, nil, fmt.Errorf("pgstore: artifact %s has no content", digest)
-	}
-	return store.ArtifactMeta{Digest: a.Digest, MediaType: a.MediaType, Size: a.Size}, a.Content, nil
+	return a, nil
 }
 
 // Object implements store.Reader.
