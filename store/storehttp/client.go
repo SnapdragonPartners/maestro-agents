@@ -508,7 +508,11 @@ func (c *Client) Upload(ctx context.Context, f store.Fence, digest string, size 
 	}
 	body := &exactReader{r: r, remaining: size}
 	if size == 0 {
-		if body.probe() {
+		more, perr := body.probe()
+		if perr != nil {
+			return fmt.Errorf("storehttp: upload of %s: reading the content: %w", digest, perr)
+		}
+		if more {
 			return fmt.Errorf("%w: upload of %s: the content is longer than its size 0", store.ErrInvalid, digest)
 		}
 	}
@@ -520,6 +524,9 @@ func (c *Client) Upload(ctx context.Context, f store.Fence, digest string, size 
 	if wrong := body.wrongSize(); wrong != "" {
 		return fmt.Errorf("%w: upload of %s: the content is %s than its size %d", store.ErrInvalid, digest, wrong, size)
 	}
+	if serr := body.sourceErr(); serr != nil {
+		return fmt.Errorf("storehttp: upload of %s: reading the content: %w", digest, serr)
+	}
 	if err != nil {
 		return err
 	}
@@ -530,13 +537,30 @@ func (c *Client) Upload(ctx context.Context, f store.Fence, digest string, size 
 var errWrongSize = errors.New("storehttp: upload content does not match its size")
 
 // exactReader yields exactly remaining bytes of r, holding back the last
-// one until it has seen that r has no more; a reader that is longer or
-// shorter fails instead, recording which (wrongSize). The transport reads
-// it on its own goroutine, so the record is atomic.
+// one until it has seen that r ends cleanly; a reader that is longer or
+// shorter fails instead, recording which (wrongSize), and so does one
+// whose read fails, recording its error (sourceErr), as the store's own
+// check does. The transport reads it on its own goroutine, so the records
+// are atomic.
 type exactReader struct {
 	r         io.Reader
+	srcErr    atomic.Pointer[error]
 	remaining int64
 	wrong     atomic.Int32
+}
+
+// sourceErr returns the reader's own error, if a read of it failed.
+func (e *exactReader) sourceErr() error {
+	if p := e.srcErr.Load(); p != nil {
+		return *p
+	}
+	return nil
+}
+
+// fail records the reader's error and returns it to the transport.
+func (e *exactReader) fail(err error) (int, error) {
+	e.srcErr.CompareAndSwap(nil, &err)
+	return 0, err
 }
 
 const (
@@ -566,31 +590,41 @@ func (e *exactReader) Read(p []byte) (int, error) {
 		p = p[:e.remaining]
 	}
 	n, err := e.r.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return e.fail(err)
+	}
 	e.remaining -= int64(n)
-	if e.remaining == 0 && n > 0 && e.probe() {
-		e.wrong.Store(sizeLonger)
-		return 0, errWrongSize
+	if e.remaining == 0 && n > 0 {
+		more, perr := e.probe()
+		if perr != nil {
+			return e.fail(perr)
+		}
+		if more {
+			e.wrong.Store(sizeLonger)
+			return 0, errWrongSize
+		}
 	}
 	if errors.Is(err, io.EOF) && e.remaining > 0 {
 		e.wrong.Store(sizeShorter)
 		return 0, errWrongSize
 	}
-	if errors.Is(err, io.EOF) {
-		err = nil
-	}
-	return n, err //nolint:wrapcheck // a pass-through reader
+	return n, nil
 }
 
-// probe reports whether r holds another byte.
-func (e *exactReader) probe() bool {
+// probe reports whether r holds another byte, or the error that ends it,
+// io.EOF being a clean end.
+func (e *exactReader) probe() (bool, error) {
 	var b [1]byte
 	for {
 		n, err := e.r.Read(b[:])
 		if n > 0 {
-			return true
+			return true, nil
+		}
+		if errors.Is(err, io.EOF) {
+			return false, nil
 		}
 		if err != nil {
-			return false
+			return false, err //nolint:wrapcheck // the caller's reader's own error, wrapped by Upload
 		}
 	}
 }

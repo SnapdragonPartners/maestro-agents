@@ -527,3 +527,32 @@ func TestUploadExactSize(t *testing.T) {
 		t.Fatalf("Upload of empty content: %v", err)
 	}
 }
+
+// A reader that fails, even after its declared bytes, fails the upload
+// with its error, as the store's own check does, and nothing is recorded
+// (round 5).
+func TestUploadSourceErrors(t *testing.T) {
+	boom := errors.New("boom")
+	content := []byte("declared bytes")
+	for name, c := range map[string]struct {
+		r    io.Reader
+		size int64
+		d    string
+	}{
+		"after the declared bytes": {io.MultiReader(bytes.NewReader(content), iotest.ErrReader(boom)), int64(len(content)), digest(content)},
+		"with the last byte":       {iotest.DataErrReader(io.MultiReader(bytes.NewReader(content), iotest.ErrReader(boom))), int64(len(content)), digest(content)},
+		"midway":                   {io.MultiReader(bytes.NewReader(content[:4]), iotest.ErrReader(boom)), int64(len(content)), digest(content)},
+		"size zero":                {iotest.ErrReader(boom), 0, digest(nil)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newUploadEnv(t, 1, storehttp.HandlerOptions{})
+			err := e.c.Upload(t.Context(), e.fence, c.d, c.size, c.r)
+			if !errors.Is(err, boom) || store.IsDefinite(err) {
+				t.Fatalf("Upload = %v, want the reader's error, indeterminate", err)
+			}
+			if up, _ := e.inner.counts(); up != 0 {
+				t.Fatalf("%d uploads reached the store, want 0", up)
+			}
+		})
+	}
+}
