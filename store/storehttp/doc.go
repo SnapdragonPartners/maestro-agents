@@ -89,5 +89,8 @@
 // (indeterminate). A 200 is believed only with the handler's request ID
 // and media type, and a call that returns nothing only on the handler's
 // {"applied": true}. Anything else is indeterminate. The client never
-// retries: the host rereads before retrying (ADR 0003, item 14).
+// retries: the host rereads before retrying (ADR 0003, item 14). The one
+// exception is a commit's put_artifact conflict on content the client
+// uploaded (see Uploads), retried three attempts in all; every other
+// error is returned unretried.
 package storehttp

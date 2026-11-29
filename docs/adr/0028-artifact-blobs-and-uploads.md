@@ -209,6 +209,12 @@ The human operator decided, on #28's second part:
   artifact passes through the handler's memory" holds now only for
   artifacts that travel in a commit's parts, below the client's upload
   threshold.
+- **ADR 0026, item 6:** "The client never retries" gains one exception:
+  a commit whose `put_artifact` conflicts on content the client uploaded
+  itself is uploaded again and resent, three attempts in all (item 6).
+  Every other error, indeterminate ones included, still goes back to the
+  host unretried, and the host's reread-before-retry stays the one retry
+  logic for them.
 - **ADR 0027, "Not decided here":** the blob backend and the wire form's
   upload are decided here; `SchemaVersion` is 2.
 

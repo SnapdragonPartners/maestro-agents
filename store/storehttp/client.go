@@ -67,7 +67,10 @@ type ClientOptions struct {
 // arrives as the store returned it ([RemoteError] unwraps to it); anything
 // else, a dropped connection, an unparsable body or a status without a
 // class included, is indeterminate, and the host rereads before retrying
-// (ADR 0003, item 14). The client never retries.
+// (ADR 0003, item 14). The client never retries, with one exception
+// (ADR 0028, item 6): a commit's put_artifact conflict on content it
+// uploaded itself, which it uploads again and resends, three attempts in
+// all. Every other error is returned unretried.
 //
 // It is safe for concurrent use. Close only stops the client: it returns
 // [store.ErrUnusable] from every method afterwards, and leaves the server's

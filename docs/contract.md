@@ -410,7 +410,10 @@ against the client over the memory and file stores.
   `storehttp.ErrForbidden`, which wraps `ErrInvalid`: definite, nothing
   applied. A server whose store failed is `storehttp.ErrUnavailable`,
   indeterminate. Anything else is indeterminate, a dropped connection
-  included. Reread before retrying; the client never retries.
+  included. Reread before retrying; the client never retries, with one
+  exception: a commit's `put_artifact` conflict on content the client
+  uploaded itself, which it uploads again and retries, three attempts
+  in all (uploads, below). Every other error comes back unretried.
 - **The store's error text never crosses the wire.** An error body is
   `{"class", "message", "request_id"}` with a fixed message; the
   handler logs the real error with the request ID through your logger.
@@ -455,7 +458,10 @@ against the client over the memory and file stores.
   Run's is 32 MiB), authorized as `OpUploadArtifact` with its fence. The
   commit then carries that `put_artifact` with `"uploaded": true` and no
   part. The client does this for every artifact at or above
-  `ClientOptions.UploadThreshold` (1 MiB by default), and its
+  `ClientOptions.UploadThreshold` (1 MiB by default); if the server's
+  sweep removed an upload before the commit linked it, the commit
+  answers a `put_artifact` conflict and the client uploads again and
+  resends the commit, three attempts in all. Its
   `OpenArtifact` streams a read, which the handler streams from the
   store. An `Authorizer` switching on `Call.Op` sees the new
   `OpUploadArtifact`.

@@ -311,7 +311,8 @@ Load-bearing decisions so far:
   to the store's error (`*RemoteError`), treats anything unclassified as
   indeterminate, refuses invalid UTF-8 strings and empty IDs with
   `ErrInvalid`, verifies artifact content against its metadata, and
-  never retries
+  never retries, except a `put_artifact` conflict on content it uploaded
+  (ADR 0028: uploads again, three attempts)
 - The Postgres store (ADR 0027, Proposed) is the package
   `store/pgstore`, a `store.Store` and `store.Telemetry` shaped like
   `maestro-llms`' `bucket/postgres`: it takes the host's `*sql.DB`,
