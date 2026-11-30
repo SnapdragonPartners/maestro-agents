@@ -946,9 +946,16 @@ func (a *activation) codeFailed(ctx context.Context, err error) *ending {
 	case ctx.Err() != nil:
 		return a.endByCause(ctx)
 	case errors.As(err, &read):
-		return &ending{err: storeFailure(read.Err)}
+		return readEnding(read)
 	}
 	return a.fail(ctx, ReasonStateError, err.Error())
+}
+
+// readEnding ends the activation after a store call made through an Env
+// failed (ADR 0003 item 15): a store failure, or, for the fenced upload
+// Env.Publish makes (ADR 0029), a lost claim, as a commit's is.
+func readEnding(read *ReadError) *ending {
+	return commitErr(read.Err)
 }
 
 // guard runs agent-type code, turning a panic into an error.

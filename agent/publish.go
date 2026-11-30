@@ -103,7 +103,8 @@ func PublishBytes(name, mediaType string, content []byte) (Publication, error) {
 // ErrInvalidPublication. An error from open or its reader, or content that
 // differs between readings, is returned as is: the agent's. The store's
 // failure to take the upload is returned wrapped in a *ReadError, so it
-// ends the activation with a store failure (ADR 0003, item 15).
+// ends the activation with a store failure (ADR 0003, item 15), or with
+// ErrOwnershipLost when the store refused the activation's fence.
 func (e *Env) Publish(ctx context.Context, name, mediaType string, open func() (io.ReadCloser, error)) (Publication, error) {
 	if err := checkPublication(name, mediaType); err != nil {
 		return Publication{}, err

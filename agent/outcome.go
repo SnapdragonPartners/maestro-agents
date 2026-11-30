@@ -130,7 +130,9 @@ var (
 )
 
 // ReadError wraps a failure of a store read made through an Env, or of the
-// upload Env.Publish makes (ADR 0029). A code state that returns an error wrapping one ends the activation with a store
+// upload Env.Publish makes (ADR 0029). An upload refused for the fence
+// wraps store.ErrOwnership and ends the activation with ErrOwnershipLost.
+// A code state that returns an error wrapping one ends the activation with a store
 // failure rather than failing the run (ADR 0003, item 15).
 type ReadError struct {
 	Err error

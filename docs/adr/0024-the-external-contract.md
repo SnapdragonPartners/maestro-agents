@@ -234,8 +234,9 @@ consumer-facing reference is [docs/contract.md](../contract.md).
    - Phases and reasons are part of the contract: a new one is a
      contract change and gets an ADR.
    - **As built (#27):** `agent.Status` returns `agent.RunStatus`, and
-     `agent.InstanceStatus` returns `agent.InstanceReport`; requests and
-     artifacts are empty lists until #31 and #30. A run's current state
+     `agent.InstanceStatus` returns `agent.InstanceReport`; requests are
+     an empty list until #31, and artifacts are the run's publications
+     since #30 (ADR 0029). A run's current state
      is shown only while it is not terminal, with its kind from the
      checkpoint, which now records it (`state_kind`, the manifest's
      `code`, `model` or `terminal`). The memory and

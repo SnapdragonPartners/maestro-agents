@@ -61,7 +61,9 @@ name stays out of telemetry by default.
      returned as is: it is the agent's. An error from the store's
      upload is returned wrapped in a `*ReadError`, as a failed read is,
      so it ends the activation with a store failure rather than failing
-     the run (ADR 0003 item 15). The source's failure is taken when the
+     the run (ADR 0003 item 15), or with `ErrOwnershipLost` when the
+     store refused the activation's fence (`store.ErrOwnership`), as a
+     commit's lost claim does. The source's failure is taken when the
      upload returns, before the content is closed: a store may still be
      reading it then (an HTTP transport after an early error response),
      and a read that the close interrupts is cleanup, so it never turns

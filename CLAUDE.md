@@ -373,7 +373,8 @@ Load-bearing decisions so far:
   reading and, above `PublishInlineBytes` (1 MiB) with a store that
   takes uploads, opens again and uploads under the activation's fence
   (content changed between readings or `open`'s error is the agent's;
-  the upload's error a `*ReadError`); returned in `Transition.Publish`
+  the upload's error a `*ReadError`, a store failure, or
+  `ErrOwnershipLost` for a refused fence); returned in `Transition.Publish`
   or an atomic local transaction's `Result.Publish` (any other tool:
   `tool_error`); the runtime adds a `put_artifact` (content or
   `Uploaded`) and an `artifact_published` entry (name, media type,

@@ -718,3 +718,39 @@ func TestEnvPublishUploadFailsWhileReading(t *testing.T) {
 		t.Fatalf("activation = %v, run %s; want a store failure, the run runnable", err, runRecord(t, up, "r1").Status)
 	}
 }
+
+// An upload the store refuses for the activation's fence ends the
+// activation with ErrOwnershipLost, as a commit's lost claim does, from a
+// code state and from a tool alike (buggrit f-57e381).
+func TestEnvPublishOwnershipLost(t *testing.T) {
+	large := bytes.Repeat([]byte("L"), agent.PublishInlineBytes+1)
+	lost := fmt.Errorf("fence epoch 1 is stale: %w", store.ErrOwnership)
+	t.Run("code state", func(t *testing.T) {
+		up := newUploadingStore()
+		up.err = lost
+		createRun(t, up, "r1", pubTrigger("doc.pdf"))
+		_, err := activate(context.Background(), agent.NewController(up, registry(t, streamType(&opener{content: large}))), claim(t, up), "r1", 0)
+		if !errors.Is(err, agent.ErrOwnershipLost) || !errors.Is(err, store.ErrOwnership) || runRecord(t, up, "r1").Status != store.StatusRunnable {
+			t.Fatalf("activation = %v, run %s; want ErrOwnershipLost, the run runnable", err, runRecord(t, up, "r1").Status)
+		}
+	})
+	t.Run("tool", func(t *testing.T) {
+		up := newUploadingStore()
+		up.err = lost
+		createLedgerRun(t, up)
+		execs := &execLog{}
+		tools := ledgerTools(execs)
+		tools[1].Execute = func(ctx context.Context, c *agent.Call[ledgerData]) (agent.Result[ledgerData], error) {
+			o := &opener{content: large}
+			p, err := c.Env.Publish(ctx, "doc.pdf", "application/pdf", o.open)
+			if err != nil {
+				return agent.Result[ledgerData]{}, err
+			}
+			return agent.Result[ledgerData]{Content: "published", Publish: []agent.Publication{p}}, nil
+		}
+		_, err := activateWith(context.Background(), agent.NewController(up, registry(t, ledgerType(execs, tools...))), claim(t, up), scripted(ledgerScript), 0)
+		if !errors.Is(err, agent.ErrOwnershipLost) || runRecord(t, up, "r1").Status != store.StatusRunnable {
+			t.Fatalf("activation = %v, run %s; want ErrOwnershipLost, the run runnable", err, runRecord(t, up, "r1").Status)
+		}
+	})
+}

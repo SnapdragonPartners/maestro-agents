@@ -1203,8 +1203,9 @@ func (r *modelRun) execFailed(ctx context.Context, i int, err error) *ending {
 		return a.endByCause(ctx)
 	case errors.As(err, &read):
 		// A store read that failed is a store failure, not the run's
-		// (ADR 0003, item 15; ADR 0007, item 13).
-		return &ending{err: storeFailure(read.Err)}
+		// (ADR 0003, item 15; ADR 0007, item 13); an upload's lost claim
+		// is ErrOwnershipLost (ADR 0029).
+		return readEnding(read)
 	}
 	return a.fail(ctx, ReasonToolError, fmt.Sprintf("call %d (%s): %v", i, r.turn.calls[i].Name, err))
 }
