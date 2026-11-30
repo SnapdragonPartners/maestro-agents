@@ -651,3 +651,70 @@ func TestPublishTelemetry(t *testing.T) {
 		}
 	}
 }
+
+// earlyFailUploader fails an upload at once, as an HTTP store does on an
+// early error response, while its transport goroutine is still reading
+// the content.
+type earlyFailUploader struct {
+	*uploadingStore
+	reading chan struct{}
+}
+
+func (u *earlyFailUploader) Upload(_ context.Context, _ store.Fence, _ string, _ int64, r io.Reader) error {
+	go func() {
+		_, _ = io.Copy(io.Discard, r)
+	}()
+	<-u.reading // the goroutine is inside a read
+	return errors.New("HTTP 503")
+}
+
+// interruptedReader blocks its first read until it is closed, then fails
+// it, and its Close returns only after that read has returned: a source
+// whose cleanup interrupts a read in flight.
+type interruptedReader struct {
+	reading, closed, done chan struct{}
+}
+
+func (r *interruptedReader) Read([]byte) (int, error) {
+	close(r.reading)
+	<-r.closed
+	defer close(r.done)
+	return 0, errors.New("read on closed file")
+}
+
+func (r *interruptedReader) Close() error {
+	close(r.closed)
+	<-r.done
+	return nil
+}
+
+// A store's upload failure stays a store failure when closing the content
+// interrupts the store's read still in flight: the run is left to
+// continue, not failed with state_error (Codex round 1).
+func TestEnvPublishUploadFailsWhileReading(t *testing.T) {
+	large := bytes.Repeat([]byte("L"), agent.PublishInlineBytes+1)
+	up := &earlyFailUploader{uploadingStore: newUploadingStore(), reading: make(chan struct{})}
+	createRun(t, up, "r1", pubTrigger("doc.pdf"))
+	o := &opener{content: large}
+	open := func() (io.ReadCloser, error) {
+		if o.opens++; o.opens == 1 {
+			return io.NopCloser(bytes.NewReader(o.content)), nil
+		}
+		return &interruptedReader{reading: up.reading, closed: make(chan struct{}), done: make(chan struct{})}, o.err
+	}
+	typ := publisherType(func(ctx context.Context, env *agent.Env, name string) ([]agent.Publication, error) {
+		p, err := env.Publish(ctx, name, "application/pdf", open)
+		if err != nil {
+			return nil, err
+		}
+		return []agent.Publication{p}, nil
+	})
+	var s store.Store = struct {
+		store.Store
+		store.Uploader
+	}{up.uploadingStore, up}
+	_, err := activate(context.Background(), agent.NewController(s, registry(t, typ)), claim(t, up), "r1", 0)
+	if !errors.Is(err, agent.ErrStoreFailure) || runRecord(t, up, "r1").Status != store.StatusRunnable {
+		t.Fatalf("activation = %v, run %s; want a store failure, the run runnable", err, runRecord(t, up, "r1").Status)
+	}
+}

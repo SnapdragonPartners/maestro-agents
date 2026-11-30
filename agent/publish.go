@@ -152,25 +152,29 @@ func (e *Env) uploads() bool {
 }
 
 // upload opens p's content again and uploads it, checked against the
-// first reading as it streams.
+// first reading as it streams. The source's own failure is taken when
+// Upload returns, before the content is closed: a store may still be
+// reading it on another goroutine (an HTTP transport after an early
+// error response), and a read the close interrupts is cleanup, not the
+// content's failure, so it never turns the store's error into the agent's.
 func (e *Env) upload(ctx context.Context, open func() (io.ReadCloser, error), p *Publication) error {
-	var src *sourceReader
-	var uerr error
+	var srcErr, uerr error
 	err := readContent(open, func(rc io.Reader) error {
-		src = &sourceReader{r: digestio.NewReader(rc, p.digest, p.size)}
+		src := &sourceReader{r: digestio.NewReader(rc, p.digest, p.size)}
 		uerr = e.uploader.Upload(ctx, e.fence, p.digest, p.size, src)
+		srcErr = src.stop()
 		return nil
 	})
-	if err == nil && src != nil {
-		err = src.failure()
-	}
 	switch {
-	case errors.Is(err, digestio.ErrMismatch):
-		return fmt.Errorf("agent: publish %q: the content changed between readings: %w", p.name, err)
+	case errors.Is(srcErr, digestio.ErrMismatch):
+		return fmt.Errorf("agent: publish %q: the content changed between readings: %w", p.name, srcErr)
+	case srcErr != nil:
+		return fmt.Errorf("agent: publish %q: read content: %w", p.name, srcErr)
+	case uerr != nil:
+		// The store's failure, whatever closing the content then returned.
+		return &ReadError{Err: fmt.Errorf("upload of %q (%s): %w", p.name, p.digest, uerr)}
 	case err != nil:
 		return fmt.Errorf("agent: publish %q: %w", p.name, err)
-	case uerr != nil:
-		return &ReadError{Err: fmt.Errorf("upload of %q (%s): %w", p.name, p.digest, uerr)}
 	}
 	return nil
 }
@@ -197,19 +201,30 @@ func readContent(open func() (io.ReadCloser, error), read func(io.Reader) error)
 }
 
 // sourceReader records the first error its source returns other than
-// io.EOF. A store may read it on another goroutine (an HTTP transport),
-// so the record is guarded.
+// io.EOF, until stopped. A store may read it on another goroutine (an
+// HTTP transport), even after Upload returns, so the record is guarded,
+// and a read after stop records nothing and fails.
 type sourceReader struct {
-	r   io.Reader
-	err error
-	mu  sync.Mutex
+	r       io.Reader
+	err     error
+	mu      sync.Mutex
+	stopped bool
 }
 
+// errUploadReturned fails a read of the content after Upload returned.
+var errUploadReturned = errors.New("agent: the upload has returned")
+
 func (s *sourceReader) Read(p []byte) (int, error) {
+	s.mu.Lock()
+	stopped := s.stopped
+	s.mu.Unlock()
+	if stopped {
+		return 0, errUploadReturned
+	}
 	n, err := s.r.Read(p)
 	if err != nil && !errors.Is(err, io.EOF) {
 		s.mu.Lock()
-		if s.err == nil {
+		if s.err == nil && !s.stopped {
 			s.err = err
 		}
 		s.mu.Unlock()
@@ -217,9 +232,11 @@ func (s *sourceReader) Read(p []byte) (int, error) {
 	return n, err //nolint:wrapcheck // a pass-through reader
 }
 
-func (s *sourceReader) failure() error {
+// stop ends the record and returns the source's failure, if any.
+func (s *sourceReader) stop() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.stopped = true
 	return s.err
 }
 
