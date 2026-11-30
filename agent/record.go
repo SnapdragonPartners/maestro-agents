@@ -280,9 +280,12 @@ type checkpointState struct {
 	Principal string `json:"principal,omitempty"`
 	// Served is RunStarted.Served, the run's served tool definitions
 	// (ADR 0025, item 4).
-	Served string          `json:"served,omitempty"`
-	Data   json.RawMessage `json:"data"`
-	Step   uint64          `json:"step"`
+	Served string `json:"served,omitempty"`
+	// Published are the run's publications as of the entries the
+	// checkpoint covers (ADR 0029, item 4); older checkpoints have none.
+	Published []ArtifactStatus `json:"published,omitempty"`
+	Data      json.RawMessage  `json:"data"`
+	Step      uint64           `json:"step"`
 }
 
 // modelProgress is a model state's transcript at a step boundary (STM-6):

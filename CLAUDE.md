@@ -37,7 +37,9 @@ ADR 0024 item 9, with the file store's one-time link migration), and
 the store's wire form (`store/storehttp`, ADR 0026: an HTTP handler
 serving any store and a client that is one), and the Postgres store
 (`store/pgstore`, ADR 0027), with its optional blob backend for
-artifact content and the wire form's streamed uploads (ADR 0028).
+artifact content and the wire form's streamed uploads (ADR 0028),
+and run-linked published artifacts (`Transition.Publish`,
+`Result.Publish`, ADR 0029).
 Next are the external contract's gaps (ADR 0024) and a small example
 agent to exercise the standalone host end to end (#39). The
 requirements are in [docs/requirements.md](docs/requirements.md), and
@@ -49,8 +51,9 @@ runtime's API ADRs 0007 to 0014 and 0016, the standalone host ADR 0017
 external contract every consumer (Morris's worker, the macOS app, an
 agent's CLI) wires against ADR 0024, with its reference in
 [docs/contract.md](docs/contract.md), MCP-served tools ADR 0025,
-the store's wire form ADR 0026, the Postgres store ADR 0027, and
-its blob backend and streamed uploads ADR 0028;
+the store's wire form ADR 0026, the Postgres store ADR 0027,
+its blob backend and streamed uploads ADR 0028, and published
+artifacts ADR 0029;
 the intake agent's design (ADRs
 0015, 0018, 0019 and the agent's parts of 0020 to 0022) moved with it to
 morris-agents. Further design arrives with the code, each piece with its
@@ -228,8 +231,8 @@ Load-bearing decisions so far:
   `stopping` or terminal with RUN-3's reason, and progress (state and
   kind while not terminal, step, budgets used against limits, last
   activity from the store-stamped `store.Entry.At`, the lease judged
-  live by the store's clock, `store.Ownership.AsOf`, requests and
-  artifacts empty until #31/#30), and `agent.InstanceStatus` an
+  live by the store's clock, `store.Ownership.AsOf`, requests empty
+  until #31, artifacts the run's publications, ADR 0029), and `agent.InstanceStatus` an
   `InstanceReport`, both bounded by a run, not the instance's history,
   over `Reader.Runs(instance, RunQuery)`: paged by `After` run ID,
   `Newest` first or oldest, filtered by `Status`, `Limit` zero the
@@ -245,7 +248,7 @@ Load-bearing decisions so far:
   record fields (entries and the checkpoint envelope, never agent
   data) name it, an unclaimed one failing the open
   (`*filestore.UnclaimedArtifactsError`; `WithArtifactOwners` states
-  owners), which the standalone host passes; plus planned gaps, each its own issue: run-linked published artifacts; a
+  owners), which the standalone host passes; plus planned gaps, each its own issue: a
   generic request/response model (kinds `approval`, `choice`, `input`,
   `review`; display blocks, versioned; the response schema the
   authority; answered once as a submitted run whose trigger ID is the
@@ -364,6 +367,27 @@ Load-bearing decisions so far:
   client `UploadThreshold` (1 MiB); uploads in parts not built (how to
   add them is item 8); large object bytes (`Env.PutBytes`) still
   `[]byte`
+- Published artifacts (ADR 0029, Proposed; ADR 0024 item 10): an
+  `agent.Publication`, opaque, made only by `agent.PublishBytes` or
+  `Env.Publish(ctx, name, mediaType, open)`, which hashes on a first
+  reading and, above `PublishInlineBytes` (1 MiB) with a store that
+  takes uploads, opens again and uploads under the activation's fence
+  (content changed between readings or `open`'s error is the agent's;
+  the upload's error a `*ReadError`); returned in `Transition.Publish`
+  or an atomic local transaction's `Result.Publish` (any other tool:
+  `tool_error`); the runtime adds a `put_artifact` (content or
+  `Uploaded`) and an `artifact_published` entry (name, media type,
+  digest, size) after the transition or result entry, in the step's
+  commit; a name 1 to 255 bytes of UTF-8, no `/`, `\`, NUL or control,
+  not `.`/`..`, unique within the run, a media type `type/subtype`, at
+  most `MaxPublished` (1024) per run, else `state_error`/`tool_error`;
+  the checkpoint carries `published`, recovery adds the tail's, and
+  `RunStatus.artifacts` is the checkpoint's plus the tail's (the whole
+  record for a terminal run); the event carries `Digest`, `Size`,
+  `MediaType`, the name in `Detail`; `ArtifactReferences` names them;
+  an uploaded publication's `put_artifact` conflict ends the activation
+  with a store failure and the step re-runs; no store, wire or schema
+  change
 
 ### Related repositories
 
@@ -434,7 +458,7 @@ them and does not pin or bump them independently.
 
 ```
 doc.go               # Root package `agents`: package documentation
-agent/               # Agent types, registry, manifests, run controller, model states, budgets, wrap-up, namespaces, skills, templates, the model client, record entries, telemetry, logging, credentials, served tools, run status (ADR 0007-0014, 0016, 0024, 0025)
+agent/               # Agent types, registry, manifests, run controller, model states, budgets, wrap-up, namespaces, skills, templates, the model client, record entries, telemetry, logging, credentials, served tools, run status, published artifacts (ADR 0007-0014, 0016, 0024, 0025, 0029)
 standalone/          # The standalone host: config, triggers, scheduler, credentials, telemetry sinks, signals (ADR 0017); in process (ADR 0020); submitted runs (ADR 0021); in-process watch (ADR 0022)
 scoring/             # The scoring harness (TEST-4): run inputs, compare with an answer key, report (ADR 0020)
 agent/agenttest/     # Stand-ins for the runtime's host seams in tests: a scripted tool source (ADR 0025)

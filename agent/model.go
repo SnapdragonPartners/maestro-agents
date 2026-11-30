@@ -270,6 +270,12 @@ type Result[D any] struct {
 	// ReasonToolError. They commit with the call's result, and with its
 	// transition if it has one.
 	Ops []store.Op
+	// Publish are artifacts for people to download (ADR 0029), made by
+	// PublishBytes or Env.Publish, for a tool whose contract is
+	// ContractAtomicLocal only, committed with the call's result. A
+	// publication ADR 0029 item 3 refuses fails the run with
+	// ReasonToolError.
+	Publish []Publication
 	// IsError marks a result the model should correct.
 	IsError bool
 }
@@ -463,6 +469,7 @@ type erasedResult struct {
 	data    json.RawMessage
 	parts   []llms.ContentPart
 	ops     []store.Op
+	publish []Publication
 	isError bool
 }
 
@@ -525,7 +532,7 @@ func eraseModel[D any](ms *ModelState[D], typeVersion string, skills []*skill) *
 			if err != nil {
 				return erasedResult{}, err
 			}
-			out := erasedResult{content: res.Content, parts: res.Parts, to: res.To, ops: res.Ops, isError: res.IsError}
+			out := erasedResult{content: res.Content, parts: res.Parts, to: res.To, ops: res.Ops, publish: res.Publish, isError: res.IsError}
 			if res.To != "" {
 				if out.data, err = marshalData(res.Data); err != nil {
 					return erasedResult{}, err

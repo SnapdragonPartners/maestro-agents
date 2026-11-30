@@ -96,6 +96,10 @@ func entryReferences(ctx context.Context, r store.Reader, run string, add func(.
 			var p ResultEntry
 			err = decodeEntry(&e, &p)
 			ds = []string{p.Result}
+		case EntryArtifactPublished:
+			var p ArtifactPublished
+			err = decodeEntry(&e, &p)
+			ds = []string{p.Digest}
 		default:
 			continue
 		}
@@ -125,6 +129,9 @@ func checkpointReferences(c *store.Checkpoint, add func(...string)) error {
 		return fmt.Errorf("agent: artifact references: instance %q checkpoint %d: %w", c.Instance, c.Seq, err)
 	}
 	add(cs.Config, cs.Served)
+	for _, p := range cs.Published {
+		add(p.Digest)
+	}
 	if m := cs.Model; m != nil {
 		add(m.Params)
 		add(m.Transcript...)

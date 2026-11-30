@@ -1,6 +1,6 @@
 # 0024. The external contract
 
-- **Status:** Proposed; amended by ADR-0026, ADR-0027, ADR-0028
+- **Status:** Proposed; amended by ADR-0026, ADR-0027, ADR-0028, ADR-0029
 - **Date:** 2026-11-19
 
 ## Context
@@ -383,6 +383,12 @@ consumer-facing reference is [docs/contract.md](../contract.md).
     host's choice, not the agent's (a change to ADR 0021, item 11, now
     morris-agents' addepar ADR 0005, item 11, made when the intake agent
     adopts it).
+    - **As built (#30, [ADR 0029](0029-published-artifacts.md)):** an
+      agent returns an `agent.Publication` (made by `PublishBytes` or
+      the streaming `Env.Publish`) in `Transition.Publish` or an atomic
+      local transaction's `Result.Publish`; names are unique within the
+      run; the checkpoint carries the run's list, so a status stays
+      bounded by the run's latest step.
 
 ### Layer 2: agent module and host
 
@@ -571,7 +577,7 @@ consumer-facing reference is [docs/contract.md](../contract.md).
     cancel requests (item 6, #26, built); status (item 7, #27, built); the Postgres
     store (item 8, #28: the store built, ADR 0027; its blob backend
     and streamed uploads built, ADR 0028); instance-linked artifact reads (item 9, #29,
-    built); the store's wire form (item 9, #29, built, ADR 0026); published artifacts (item 10, #30);
+    built); the store's wire form (item 9, #29, built, ADR 0026); published artifacts (item 10, #30, built, ADR 0029);
     requests, blocks and bundles (items 11 to 14, #31); the app host and
     process contract (items 15 and 16, #32); schedule triggers (MODE-4,
     for continuously running agents, #33); and the in-run wait (STM-8,

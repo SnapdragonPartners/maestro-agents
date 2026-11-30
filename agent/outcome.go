@@ -129,8 +129,8 @@ var (
 	ErrInvalidType = errors.New("agent: invalid agent type")
 )
 
-// ReadError wraps a failure of a store read made through an Env. A code
-// state that returns an error wrapping one ends the activation with a store
+// ReadError wraps a failure of a store read made through an Env, or of the
+// upload Env.Publish makes (ADR 0029). A code state that returns an error wrapping one ends the activation with a store
 // failure rather than failing the run (ADR 0003, item 15).
 type ReadError struct {
 	Err error

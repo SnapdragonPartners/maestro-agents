@@ -41,6 +41,8 @@ type tailFold struct {
 	turn *tailTurn
 	// states are the states the tail's model attempts name.
 	states map[string]bool
+	// published are the tail's publications (ADR 0029, item 4).
+	published []ArtifactStatus
 	// wrapUp reports that a tail attempt was a wrap-up attempt.
 	wrapUp bool
 }
@@ -95,6 +97,8 @@ func (f *tailFold) add(e *store.Entry) error {
 		return nil
 	case EntryTurn:
 		return f.addTurn(e)
+	case EntryArtifactPublished:
+		return f.addPublished(e)
 	case EntryPermission, EntryAttempt, EntryResult:
 		if f.turn == nil {
 			return errors.New("a call entry with no turn")
@@ -105,6 +109,20 @@ func (f *tailFold) add(e *store.Entry) error {
 		return nil
 	}
 	return errors.New("a kind this version cannot recover")
+}
+
+// addPublished adds a publication. Past a checkpoint, one follows its
+// tool's result in the turn (ADR 0029, item 2).
+func (f *tailFold) addPublished(e *store.Entry) error {
+	if f.turn == nil || len(f.turn.results) == 0 {
+		return errors.New("a publication with no result before it")
+	}
+	var p ArtifactPublished
+	if err := decode(e, &p); err != nil {
+		return err
+	}
+	f.published = append(f.published, p.status())
+	return nil
 }
 
 func decode(e *store.Entry, v any) error {

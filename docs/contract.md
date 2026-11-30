@@ -158,25 +158,37 @@ Stopping is a request, and the run's own commit decides. If the run's
 final commit lands before the request, the run keeps that outcome, and
 its status never shows `stopping`.
 
-### Artifacts a person downloads (planned, #30)
+### Artifacts a person downloads (exists, ADR 0029)
 
-An artifact is content-addressed and write-once (`store.Artifact`, which
-exists). When an agent publishes one, it appends an `artifact_published`
-entry to the execution record, in the same commit:
+An artifact is content-addressed and write-once (`store.Artifact`). An
+agent publishes one by returning an `agent.Publication` in
+`Transition.Publish` (a code state) or `Result.Publish` (a tool whose
+contract is `atomic_local`), made by `agent.PublishBytes` for content in
+memory or `Env.Publish` for content it opens, which streams: content
+over `agent.PublishInlineBytes` (1 MiB) is uploaded ahead of the commit
+when the store takes uploads (ADR 0028), so it is never needed whole in
+memory. The runtime appends an `artifact_published` entry to the
+execution record, with the artifact, in the step's commit:
 
 ```json
 {"name": "statement-2026-q3.csv", "media_type": "text/csv",
- "digest": "<sha256 hex>", "size": 18234}
+ "digest": "<sha256 hex>", "size": 18234, "active": 0}
 ```
 
-A run's artifacts are those entries, and `RunStatus.artifacts` lists
-them. Fetch the content with `Reader.Artifact(instance, digest)`
+A name is a download's file name: valid UTF-8, 1 to 255 bytes, no `/`,
+`\`, NUL or control character, not `.` or `..`, and unique within the
+run; a media type is `type/subtype`, parameters allowed; a run publishes
+at most 1024. A publication that breaks a rule fails the run
+(`state_error` or `tool_error`). A run's artifacts are those entries,
+and `RunStatus.artifacts` lists them in publication order. A telemetry
+event for one carries `digest`, `size` and `media_type`, with the name
+in `detail`, which leaves only if the host's redactor keeps it. Fetch the content with `Reader.Artifact(instance, digest)`
 (exists): every store answers only for a digest linked to that
 instance, because each put links the digest to the instance that
 committed it, even when the content was already stored. A digest not
 linked to the instance answers `ErrNotFound`, exactly as one never
 stored, so knowing a digest is never enough to read another instance's
-content. The host decides
+content; `store.ArtifactOpener` (ADR 0028) streams it. The host decides
 where downloads appear: Morris on its runs page and in chat, the app
 host as links, and an optional copy in a local folder.
 
@@ -259,7 +271,9 @@ Key order carries no meaning. The fields:
   `title`). Always `[]` until #31; a run that succeeded may then still
   have open requests: that is the between-runs wait.
 - `artifacts`: the run's published artifacts (`name`, `media_type`,
-  `digest`, `size`). Always `[]` until #30.
+  `digest`, `size`), in publication order (section 1, ADR 0029); while
+  the run is not terminal, from its checkpoint and the entries after
+  it.
 
 **Phase** is a closed set:
 

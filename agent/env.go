@@ -18,7 +18,11 @@ import (
 // them in the run's namespace. Agent code never names a namespace: the host
 // assigns one per run, and the runtime refuses an operation outside it.
 type Env struct {
-	reader    store.Reader
+	reader store.Reader
+	// uploader is the run's store if it is a store.Uploader, and fence
+	// the activation's, for Publish (ADR 0029).
+	uploader  store.Uploader
+	fence     store.Fence
 	namespace string
 	state     string
 	config    json.RawMessage

@@ -63,8 +63,8 @@ type RunStatus struct {
 	// Requests are the run's open requests (ADR 0024, item 11); always
 	// empty until requests are built (#31).
 	Requests []RequestStatus `json:"requests"`
-	// Artifacts are the run's published artifacts (ADR 0024, item 10);
-	// always empty until publishing is built (#30).
+	// Artifacts are the run's published artifacts (ADR 0024 item 10, ADR
+	// 0029), in publication order.
 	Artifacts []ArtifactStatus `json:"artifacts"`
 	// Step is the step of the run's latest execution-record entry.
 	Step uint64 `json:"step"`
@@ -149,8 +149,9 @@ type RequestStatus struct {
 	Title string `json:"title"`
 }
 
-// ArtifactStatus is a published artifact as a status lists it (ADR 0024,
-// item 10). Publishing is not built yet (#30).
+// ArtifactStatus is a published artifact as a status lists it (ADR 0024
+// item 10, ADR 0029). Its content is read with the run's instance
+// (Reader.Artifact, or store.ArtifactOpener to stream it).
 type ArtifactStatus struct {
 	Name      string `json:"name"`
 	MediaType string `json:"media_type"`
@@ -231,6 +232,9 @@ func progress(ctx context.Context, r store.Reader, run *store.Run, st *RunStatus
 	if err != nil {
 		return err
 	}
+	if err := publishedStatus(cs, es, covered, st); err != nil {
+		return err
+	}
 	var used Consumption
 	limits := started
 	switch {
@@ -291,6 +295,27 @@ func foldEntries(es []store.Entry, st *RunStatus) (*budgetsAt, error) {
 		}
 	}
 	return started, nil
+}
+
+// publishedStatus lists the run's publications (ADR 0029, item 5): the
+// checkpoint's and the entries after the one it covers, or every entry's
+// when the status read the whole record.
+func publishedStatus(cs *checkpointState, es []store.Entry, covered uint64, st *RunStatus) error {
+	if cs != nil {
+		st.Artifacts = append(st.Artifacts, cs.Published...)
+	}
+	for i := range es {
+		e := &es[i]
+		if e.Kind != EntryArtifactPublished || (cs != nil && e.Seq <= covered) {
+			continue
+		}
+		var p ArtifactPublished
+		if err := decode(e, &p); err != nil {
+			return fmt.Errorf("entry %d: %w", e.Seq, err)
+		}
+		st.Artifacts = append(st.Artifacts, p.status())
+	}
+	return nil
 }
 
 // tailConsumption is the run's consumption as of its latest entry: the

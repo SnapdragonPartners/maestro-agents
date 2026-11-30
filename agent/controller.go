@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 	"unicode/utf8"
 
@@ -226,6 +227,9 @@ type activation struct {
 	served  map[string]llms.ToolDefinition
 	run     store.Run
 	cs      checkpointState
+	// published are the run's publications as of the entries committed
+	// (ADR 0029, item 4): the checkpoint's and the tail's.
+	published []ArtifactStatus
 	// budgets are the run's budgets; used is what it has consumed of them
 	// as of the entries committed, its active time as of the activation's
 	// start (activeBase; consumed adds the time since clockStart).
@@ -388,6 +392,7 @@ func (a *activation) readTail(ctx context.Context, after uint64) error {
 	// An attempt the tail leaves open was interrupted: it is charged its
 	// reservation before any new attempt is admitted (ADR 0004, item 13).
 	f.interrupt()
+	a.published = append(slices.Clone(a.cs.Published), f.published...)
 	if err := a.checkTail(&f); err != nil {
 		return refuse("run %q: %v", a.run.ID, err)
 	}
@@ -435,7 +440,9 @@ func (a *activation) env() *Env {
 	if a.model != nil {
 		point = &a.model.point
 	}
+	up, _ := a.c.store.(store.Uploader)
 	return &Env{
+		uploader: up, fence: a.fence,
 		reader: a.c.store, templates: a.m.templates, namespace: a.namespace, config: a.config, run: a.run, state: state,
 		step: a.step1(), budget: a.budgetStatus(point),
 		logger: a.c.logger.With("run", a.run.ID, "instance", a.run.Instance, "state", state),
@@ -454,6 +461,7 @@ func (a *activation) commit(ctx context.Context, ops []store.Op, next uint64) er
 		return err //nolint:wrapcheck // the caller classifies the store's error (ADR 0005, item 3)
 	}
 	a.nextEntry = next
+	a.published = a.publishedWith(ops)
 	a.emit(ctx, ops)
 	return nil
 }
@@ -499,6 +507,7 @@ func (b *entries) checkpoint(cs *checkpointState) {
 	used := b.a.consumed()
 	cs.Consumed = &used
 	cs.StateKind = b.a.m.states[cs.State].kind()
+	cs.Published = b.a.publishedWith(b.ops)
 	raw, err := json.Marshal(cs)
 	if err != nil {
 		b.err = storeFailure(fmt.Errorf("agent: encode checkpoint: %w", err))
@@ -747,6 +756,9 @@ func (a *activation) checkTransition(st *erasedState, tr *erasedTransition) (*er
 			return nil, fmt.Errorf("state %q operation %d: %w", st.name, i, err)
 		}
 	}
+	if err := a.checkPublished(tr.publish); err != nil {
+		return nil, fmt.Errorf("state %q %w", st.name, err)
+	}
 	return a.m.states[tr.to], nil
 }
 
@@ -792,6 +804,7 @@ func (a *activation) commitTransition(ctx context.Context, st, next *erasedState
 	b := a.entries()
 	b.ops = append(b.ops, tr.ops...)
 	b.add(step, EntryTransition, &TransitionEntry{From: st.name, To: next.name, Data: tr.data, Ops: tr.ops})
+	b.publish(step, tr.publish)
 	cs := a.cs
 	cs.State, cs.Data, cs.Step = next.name, tr.data, step+1
 	terminal := next.end != ""
@@ -821,7 +834,7 @@ func (a *activation) commitTransition(ctx context.Context, st, next *erasedState
 			return nil, true
 		}
 		return a.fail(ctx, ReasonObjectConflict, fmt.Sprintf("state %q: %v, after %d re-runs", st.name, err, attempt)), false
-	case errors.Is(err, store.ErrInvalid) && len(tr.ops) > 0:
+	case errors.Is(err, store.ErrInvalid) && (len(tr.ops) > 0 || len(tr.publish) > 0):
 		// The store refused the state's operations (a key it cannot hold,
 		// say); nothing landed.
 		return a.fail(ctx, ReasonStateError, fmt.Sprintf("state %q: %v", st.name, err)), false

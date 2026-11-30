@@ -95,8 +95,8 @@ type Artifact struct {
 	Content []byte `json:"content"`
 	// Uploaded says the content was uploaded for the committing instance
 	// ahead of the commit ([Uploader.Upload]) and is not in the operation.
-	// The runtime never sets it: a wire client does, for content it sent
-	// ahead. A store that does not accept uploads refuses it with
+	// A wire client sets it for content it sent ahead, and the runtime for
+	// a publication Env.Publish uploaded (ADR 0029). A store that does not accept uploads refuses it with
 	// [ErrInvalid].
 	Uploaded bool `json:"uploaded,omitempty"`
 }
