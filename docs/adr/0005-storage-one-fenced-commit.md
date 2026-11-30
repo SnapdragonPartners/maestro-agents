@@ -1,6 +1,6 @@
 # 0005. Storage: one fenced commit, and the reference stores
 
-- **Status:** Amended by ADR-0006, ADR-0012, ADR-0024, ADR-0027
+- **Status:** Amended by ADR-0006, ADR-0012, ADR-0024, ADR-0027, ADR-0028
 - **Date:** 2026-11-07
 
 ## Context

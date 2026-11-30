@@ -247,8 +247,8 @@ an operator requirement ([ADR 0005](adr/0005-storage-one-fenced-commit.md)).
 
 Every part deferred above, in no fixed order:
 
-- Postgres: the store and TEST-6 against it are built (ADR 0027); its
-  blob backend for artifact content (#28), the standalone host on it
+- Postgres: the store and TEST-6 against it are built (ADR 0027), and so
+  is its blob backend for artifact content (ADR 0028); the standalone host on it
   (STORE-5's applying the migrations), the Postgres token bucket (LLM-4)
   and the shared limiter's degradation (MODE-7) remain;
 - approval: STM-8, TOOL-4's two modes, HOST-4's input delivery, and the

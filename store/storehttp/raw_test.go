@@ -191,8 +191,11 @@ func TestMultipartCommit(t *testing.T) {
 		e := newRawEnv(t, storehttp.HandlerOptions{})
 		for _, op := range []any{
 			store.PutArtifactOp(store.Artifact{Digest: da, MediaType: "text/plain", Content: a}),
-			// The extension reserved for #28: a put_artifact with no part.
+			// A put_artifact with no part is uploaded only with the flag
+			// (ADR 0028)...
 			map[string]any{"kind": "put_artifact", "put_artifact": map[string]any{"digest": da, "media_type": "text/plain", "content": nil}},
+			// ...which a store that accepts no uploads refuses.
+			map[string]any{"kind": "put_artifact", "put_artifact": map[string]any{"digest": da, "media_type": "text/plain", "uploaded": true}},
 		} {
 			body, err := json.Marshal(map[string]any{"fence": e.fence, "ops": []any{op}})
 			must(t, err)

@@ -45,7 +45,8 @@
 //	GET    /v1/instances/{instance}/runs            Runs (?after=&status=&limit=&newest=)
 //	GET    /v1/instances/{instance}/checkpoints/latest   LatestCheckpoint
 //	GET    /v1/instances/{instance}/checkpoints/{seq}    Checkpoint
-//	GET    /v1/instances/{instance}/artifacts/{digest}   Artifact (raw bytes)
+//	GET    /v1/instances/{instance}/artifacts/{digest}   Artifact (raw bytes, streamed from a store.ArtifactOpener)
+//	PUT    /v1/instances/{instance}/artifacts/{digest}   Upload (?owner=&epoch=; raw bytes, streamed to a store.Uploader)
 //	GET    /v1/runs/{run}                           Run
 //	GET    /v1/runs/{run}/entries                   Entries (?after=)
 //	GET    /v1/namespaces/{namespace}/object        Object (?key=)
@@ -56,6 +57,19 @@
 //	GET    /v1/runs/{run}/status                    agent.Status
 //	GET    /v1/instances/{instance}/status          agent.InstanceStatus
 //	GET    /v1/healthz                              health, not authorized
+//
+// # Uploads
+//
+// A store that accepts uploads ([store.Uploader], such as the Postgres
+// store with a blob backend; ADR 0028) takes artifact content ahead of
+// the commit that links it, streamed, so neither side needs a whole
+// artifact in memory. healthz reports it as artifact_upload. The client
+// uploads every artifact at or above [ClientOptions].UploadThreshold
+// that way and sends it in the commit as uploaded, without a part; if
+// the server's sweep removed the upload first, the commit conflicts and
+// the client uploads again and retries. The upload is fenced and
+// authorized as [OpUploadArtifact] with the fence in its query, bounded by
+// [HandlerOptions].MaxUploadBytes rather than MaxBodyBytes.
 //
 // Bodies are the store's own JSON types, wrapped in an envelope only where a
 // method takes or returns more than one value. The handler decodes request
@@ -75,5 +89,8 @@
 // (indeterminate). A 200 is believed only with the handler's request ID
 // and media type, and a call that returns nothing only on the handler's
 // {"applied": true}. Anything else is indeterminate. The client never
-// retries: the host rereads before retrying (ADR 0003, item 14).
+// retries: the host rereads before retrying (ADR 0003, item 14). The one
+// exception is a commit's put_artifact conflict on content the client
+// uploaded (see Uploads), retried three attempts in all; every other
+// error is returned unretried.
 package storehttp

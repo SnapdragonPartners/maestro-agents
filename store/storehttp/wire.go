@@ -221,6 +221,9 @@ type (
 		// Store is "ok" when the store answered a read, else
 		// "unavailable".
 		Store string `json:"store"`
+		// ArtifactUpload is true when the store accepts uploads (ADR
+		// 0028): PUT /v1/instances/{instance}/artifacts/{digest}.
+		ArtifactUpload bool `json:"artifact_upload,omitempty"`
 	}
 )
 

@@ -77,13 +77,28 @@ type RunUpdate struct {
 // ([Reader.Artifact]; ADR 0024, item 9). Content is stored once: storing a
 // digest already stored keeps the first content and metadata, whatever
 // this metadata says, and only writes the instance's link if it has none.
-// The operation has no precondition and never conflicts.
+//
+// Without Uploaded the operation has no precondition and never conflicts.
+// With it (a store that accepts uploads, [Uploader]; ADR 0028), its one
+// precondition is the committing instance's upload of the digest, whether
+// or not the content is already stored for another instance: a missing one
+// is a [*ConflictError] of kind put_artifact, and the caller uploads again
+// and retries. A store holding the content itself, uploading on the
+// caller's behalf, retries for it, so a caller that sets no Uploaded never
+// sees that conflict.
 type Artifact struct {
-	// Digest is the lowercase hex SHA-256 of Content; the store verifies
-	// it.
+	// Digest is the lowercase hex SHA-256 of the content; the store
+	// verifies it.
 	Digest    string `json:"digest"`
 	MediaType string `json:"media_type"`
-	Content   []byte `json:"content"`
+	// Content is the content, nil when Uploaded is set.
+	Content []byte `json:"content"`
+	// Uploaded says the content was uploaded for the committing instance
+	// ahead of the commit ([Uploader.Upload]) and is not in the operation.
+	// The runtime never sets it: a wire client does, for content it sent
+	// ahead. A store that does not accept uploads refuses it with
+	// [ErrInvalid].
+	Uploaded bool `json:"uploaded,omitempty"`
 }
 
 // Release clears the fenced instance's owner and lease, keeping its epoch
@@ -169,6 +184,9 @@ func (op Op) Validate() error {
 	}
 	if p := op.PutObject; p != nil && (p.JSON == nil) == (p.Bytes == nil) {
 		return fmt.Errorf("%w: put_object must set exactly one of json and bytes", ErrInvalid)
+	}
+	if a := op.PutArtifact; a != nil && a.Uploaded && a.Content != nil {
+		return fmt.Errorf("%w: an uploaded put_artifact carries no content", ErrInvalid)
 	}
 	return nil
 }

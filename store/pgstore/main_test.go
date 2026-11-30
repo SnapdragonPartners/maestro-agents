@@ -157,7 +157,8 @@ func truncate(t testing.TB, db *sql.DB) {
 	t.Helper()
 	if _, err := db.Exec(`TRUNCATE maestro_agents.instances, maestro_agents.runs, maestro_agents.cancel_requests,
 		maestro_agents.triggers, maestro_agents.checkpoints, maestro_agents.entries, maestro_agents.artifacts,
-		maestro_agents.artifact_links, maestro_agents.objects, maestro_agents.events`); err != nil {
+		maestro_agents.artifact_links, maestro_agents.objects, maestro_agents.events,
+		maestro_agents.artifact_pins, maestro_agents.blob_tombstones`); err != nil {
 		t.Fatalf("truncate: %v", err)
 	}
 }

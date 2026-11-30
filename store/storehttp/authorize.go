@@ -36,6 +36,9 @@ const (
 	OpEvents           Operation = "Events"
 	OpStatus           Operation = "Status"
 	OpInstanceStatus   Operation = "InstanceStatus"
+	// OpUploadArtifact is an artifact upload ahead of its commit (ADR
+	// 0028), fenced like a commit.
+	OpUploadArtifact Operation = "UploadArtifact"
 )
 
 // Call is what an [Authorizer] sees of one call (ADR 0026, item 4): the
@@ -61,7 +64,7 @@ const (
 //     to an executing service's identity.
 type Call struct {
 	// Fence is the fence a fenced call carries (Commit, Heartbeat,
-	// Release), exactly as the request carries it.
+	// Release, UploadArtifact), exactly as the request carries it.
 	Fence *store.Fence
 	// Op is the operation.
 	Op Operation

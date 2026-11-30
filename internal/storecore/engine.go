@@ -489,6 +489,9 @@ func validDigest(d string) bool {
 // digest to the committing instance whether or not the content was already
 // stored (ADR 0024, item 9). The first metadata stands.
 func putArtifact(t *tx, inst string, a *store.Artifact) error {
+	if a.Uploaded {
+		return fmt.Errorf("%w: artifact %s: this store accepts no uploads", store.ErrInvalid, a.Digest)
+	}
 	if !validDigest(a.Digest) {
 		return fmt.Errorf("%w: artifact digest %q is not lowercase hex SHA-256", store.ErrInvalid, a.Digest)
 	}

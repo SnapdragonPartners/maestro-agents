@@ -13,7 +13,7 @@ import (
 // A release that raises it must open its release notes with "Database
 // migration required" (ADR 0024, item 8). A test keeps it equal to the
 // highest migration file number.
-const SchemaVersion = 1
+const SchemaVersion = 2
 
 // SchemaVersion returns [SchemaVersion], the schema version the store
 // requires ([New] has checked the database is at it or newer). The wire
