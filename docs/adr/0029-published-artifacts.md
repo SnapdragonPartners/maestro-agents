@@ -142,7 +142,9 @@ name stays out of telemetry by default.
    instance (ADR 0024 item 9).
 
 6. **Telemetry projects the entry.** `agent.Event` gains `Digest`,
-   `Size` and `MediaType`, set for an `artifact_published` event; the
+   `Size` and `MediaType`, set for an `artifact_published` event (a zero
+   `size`, an empty publication's, is omitted, as every count in an
+   event is); the
    name, which an agent derives from content (a statement's client and
    date, say), goes in `Detail`, cleared unless the host's `Redactor`
    keeps it (ADR 0016 item 3).

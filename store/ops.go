@@ -82,10 +82,11 @@ type RunUpdate struct {
 // With it (a store that accepts uploads, [Uploader]; ADR 0028), its one
 // precondition is the committing instance's upload of the digest, whether
 // or not the content is already stored for another instance: a missing one
-// is a [*ConflictError] of kind put_artifact, and the caller uploads again
-// and retries. A store holding the content itself, uploading on the
-// caller's behalf, retries for it, so a caller that sets no Uploaded never
-// sees that conflict.
+// is a [*ConflictError] of kind put_artifact. A wire client uploads again
+// and retries; the runtime ends the activation with a store failure, and
+// the step re-runs (ADR 0029, item 2). A store holding the content
+// itself, uploading on the caller's behalf, retries for it, so a caller
+// that sets no Uploaded never sees that conflict.
 type Artifact struct {
 	// Digest is the lowercase hex SHA-256 of the content; the store
 	// verifies it.
@@ -96,8 +97,8 @@ type Artifact struct {
 	// Uploaded says the content was uploaded for the committing instance
 	// ahead of the commit ([Uploader.Upload]) and is not in the operation.
 	// A wire client sets it for content it sent ahead, and the runtime for
-	// a publication Env.Publish uploaded (ADR 0029). A store that does not accept uploads refuses it with
-	// [ErrInvalid].
+	// a publication Env.Publish uploaded (ADR 0029). A store that does not
+	// accept uploads refuses it with [ErrInvalid].
 	Uploaded bool `json:"uploaded,omitempty"`
 }
 

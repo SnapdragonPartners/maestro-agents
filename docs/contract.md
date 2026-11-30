@@ -181,8 +181,9 @@ run; a media type is `type/subtype`, parameters allowed; a run publishes
 at most 1024. A publication that breaks a rule fails the run
 (`state_error` or `tool_error`). A run's artifacts are those entries,
 and `RunStatus.artifacts` lists them in publication order. A telemetry
-event for one carries `digest`, `size` and `media_type`, with the name
-in `detail`, which leaves only if the host's redactor keeps it. Fetch the content with `Reader.Artifact(instance, digest)`
+event for one carries `digest`, `size` (omitted when zero, as every
+count in an event is: an empty publication) and `media_type`, with the
+name in `detail`, which leaves only if the host's redactor keeps it. Fetch the content with `Reader.Artifact(instance, digest)`
 (exists): every store answers only for a digest linked to that
 instance, because each put links the digest to the instance that
 committed it, even when the content was already stored. A digest not
@@ -382,8 +383,10 @@ A new phase or reason is a contract change and comes with an ADR.
   without content needs the committing instance's own upload, even for
   a digest another instance stored, so naming a digest never reads
   another instance's artifact. The store and the wire client upload
-  again and retry for content they hold, so the runtime never sees the
-  conflict; a caller that sends `store.Artifact.Uploaded` itself does.
+  again and retry for content they hold. A caller that sends
+  `store.Artifact.Uploaded` itself sees the conflict: the runtime does,
+  for a publication `Env.Publish` uploaded, and ends the activation with
+  a store failure, so the step re-runs and uploads again (ADR 0029).
 - The schema keeps purging an instance's records possible later; the
   store has no delete today (ADR 0024, "Not decided here"). Objects are
   keyed by namespace, which instances may share, so they are outside a

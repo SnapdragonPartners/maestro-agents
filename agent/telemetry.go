@@ -79,7 +79,8 @@ type Event struct {
 
 	Seq  uint64 `json:"seq"`
 	Step uint64 `json:"step"`
-	// Size is an artifact_published's size.
+	// Size is an artifact_published's size, omitted when zero (an empty
+	// publication), as every count here is.
 	Size int64 `json:"size,omitempty"`
 	// Epoch is an activation_started's claim epoch.
 	Epoch uint64 `json:"epoch,omitempty"`
