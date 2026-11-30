@@ -272,7 +272,9 @@ func (s *Store) deleteQuietly(ctx context.Context, key string) {
 
 // OpenArtifact implements store.ArtifactOpener: the artifact's content
 // streamed from the blob backend, or from its row, checked against its
-// digest and size as it is read. A blob that is missing or does not match
+// digest and size as it is read, wherever it is kept, so a reader that
+// reaches io.EOF has read the artifact as stored. A blob that is missing
+// or does not match
 // is an error, never store.ErrNotFound: a linked digest's content cannot
 // be missing in a sound deployment.
 func (s *Store) OpenArtifact(ctx context.Context, instance, digest string) (store.ArtifactMeta, io.ReadCloser, error) {
@@ -285,7 +287,7 @@ func (s *Store) OpenArtifact(ctx context.Context, instance, digest string) (stor
 		if a.Content == nil {
 			return store.ArtifactMeta{}, nil, fmt.Errorf("pgstore: artifact %s has no content", digest)
 		}
-		return meta, io.NopCloser(bytes.NewReader(a.Content)), nil
+		return meta, digestio.NewReadCloser(io.NopCloser(bytes.NewReader(a.Content)), a.Digest, a.Size), nil
 	}
 	if s.blobs == nil {
 		return store.ArtifactMeta{}, nil, fmt.Errorf("pgstore: artifact %s is in a blob backend, and this store has none (WithBlobs)", digest)

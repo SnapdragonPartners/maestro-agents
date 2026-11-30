@@ -392,7 +392,8 @@ against the client over the memory and file stores.
   `GET /v1/runs/{id}/status`, `GET /v1/instances/{id}/status` (also
   `Client.Status` and `Client.InstanceStatus`) and an unauthenticated
   `GET /v1/healthz` (`{"version", "schema_version", "store": "ok" |
-  "unavailable"}`, 503 when the store does not answer). The full table
+  "unavailable", "artifact_upload": true}`, the last present only when
+  the store accepts uploads (below); 503 when the store does not answer). The full table
   is in the package documentation. IDs are path segments, every byte
   outside ALPHA, DIGIT, `-`, `_` and `~` percent-encoded (`.` too);
   object keys and the run query are query parameters. Bodies are the

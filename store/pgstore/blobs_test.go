@@ -334,6 +334,46 @@ func TestBrokenBlobIsNotNotFound(t *testing.T) {
 	}
 }
 
+// A row-backed artifact's content is checked as it is read, as a blob's
+// is: a row whose content no longer matches its digest is an error from
+// both reads, never content returned as the artifact.
+func TestCorruptRowIsAnError(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		corrupt string
+	}{
+		{"Changed", "will be CORRUPTED"},
+		{"Truncated", "will be"},
+		{"Longer", "will be corrupted, and more"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newStore(t)
+			ctx := t.Context()
+			f, _ := owned(t, s, "inst-1")
+			content := []byte("will be corrupted")
+			if err := s.Commit(ctx, f, []store.Op{artifactOp(content)}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := mainDB.ExecContext(ctx,
+				`UPDATE maestro_agents.artifacts SET content = $1 WHERE digest = $2`,
+				[]byte(tc.corrupt), digestOf(content)); err != nil {
+				t.Fatal(err)
+			}
+			if _, got, err := s.Artifact(ctx, "inst-1", digestOf(content)); err == nil || errors.Is(err, store.ErrNotFound) {
+				t.Fatalf("Artifact of a corrupt row = %q, %v; want an error, not ErrNotFound", got, err)
+			}
+			_, rc, err := s.OpenArtifact(ctx, "inst-1", digestOf(content))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = rc.Close() }()
+			if got, err := io.ReadAll(rc); err == nil {
+				t.Fatalf("reading a corrupt row to its end = %q, nil; want an error", got)
+			}
+		})
+	}
+}
+
 func TestSweep(t *testing.T) {
 	const grace = time.Hour
 

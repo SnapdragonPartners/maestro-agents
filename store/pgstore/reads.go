@@ -289,9 +289,10 @@ func (s *Store) Entries(ctx context.Context, run string, after uint64) ([]store.
 }
 
 // Artifact implements store.Reader. A digest not linked to the instance
-// answers exactly as one never stored (ADR 0024, item 9). Content in a
-// blob backend is read through [Store.OpenArtifact] and checked against
-// its digest; to stream it instead, use OpenArtifact.
+// answers exactly as one never stored (ADR 0024, item 9). The content,
+// in its row or a blob backend, is read through [Store.OpenArtifact] and
+// checked against its digest and size; to stream it instead, use
+// OpenArtifact.
 func (s *Store) Artifact(ctx context.Context, instance, digest string) (store.ArtifactMeta, []byte, error) {
 	meta, rc, err := s.OpenArtifact(ctx, instance, digest)
 	if err != nil {
