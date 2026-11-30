@@ -64,6 +64,10 @@ The human operator decided, on #28's second part:
    so the empty content's digest cannot pass their digest check with no
    content. The handler is generic over `store.Store`, so the flag has
    to be on the store's own type.
+   - **As built (#30, [ADR 0029](0029-published-artifacts.md)):** the
+     runtime sets `Uploaded` too, for a publication `Env.Publish`
+     uploaded under the activation's fence; the wire client still sets
+     it for content it uploaded.
 
 3. **An upload is proof of possession, needed for every new link made
    without content.** A commit links a digest to its instance only from
@@ -148,6 +152,11 @@ The human operator decided, on #28's second part:
    itself sees the conflict, and the runtime never does; if it ever
    does, it treats it as a store failure, as it treats any conflict that
    is not an object's.
+   - **As built (#30, [ADR 0029](0029-published-artifacts.md)):** the
+     runtime now sees this conflict, for a publication it uploaded whose
+     proof is gone by the commit. It does not retry: the activation ends
+     with a store failure, and the step re-runs on the next activation,
+     uploading again (ADR 0029 item 2).
 
 7. **The wire form (ADR 0026) gains the upload, a streamed download and
    a healthz flag.**

@@ -172,7 +172,7 @@ execution record, with the artifact, in the step's commit:
 
 ```json
 {"name": "statement-2026-q3.csv", "media_type": "text/csv",
- "digest": "<sha256 hex>", "size": 18234, "active": 0}
+ "digest": "<sha256 hex>", "size": 18234}
 ```
 
 A name is a download's file name: valid UTF-8, 1 to 255 bytes, no `/`,
