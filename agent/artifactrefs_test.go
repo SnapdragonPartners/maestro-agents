@@ -28,7 +28,7 @@ func TestArtifactReferencesTypedFieldsOnly(t *testing.T) {
 	ctx := context.Background()
 	s := memstore.New()
 	d := map[string]string{}
-	for _, n := range []string{"manifest", "config", "served", "params", "state-params", "message", "response", "turn-message", "result", "ck-params", "ck-transcript", "data", "unknown", "transition", "other"} {
+	for _, n := range []string{"manifest", "config", "served", "params", "state-params", "message", "response", "turn-message", "result", "ck-params", "ck-transcript", "data", "unknown", "transition", "other", "published", "ck-published"} {
 		d[n] = hexDigest(n)
 	}
 	setup := func(instance, run string) store.Fence {
@@ -55,6 +55,9 @@ func TestArtifactReferencesTypedFieldsOnly(t *testing.T) {
 		"config": d["config"], "served": d["served"],
 		"model": map[string]any{"params": d["ck-params"], "transcript": []string{d["ck-transcript"]}},
 		"data":  map[string]string{"looks_like_a_reference": d["data"]},
+		"published": []agent.ArtifactStatus{
+			{Name: "earlier.csv", MediaType: "text/csv", Digest: d["ck-published"], Size: 1},
+		},
 	})
 	ops := []store.Op{
 		store.AppendEntryOp(store.Entry{Run: "run-x", Seq: 1, Kind: agent.EntryRunStarted, Payload: payload(agent.RunStarted{Manifest: d["manifest"], Config: d["config"], Served: d["served"]})}),
@@ -63,7 +66,8 @@ func TestArtifactReferencesTypedFieldsOnly(t *testing.T) {
 		store.AppendEntryOp(store.Entry{Run: "run-x", Seq: 4, Kind: agent.EntryResult, Payload: payload(agent.ResultEntry{Result: d["result"]})}),
 		store.AppendEntryOp(store.Entry{Run: "run-x", Seq: 5, Kind: "subagent_started", Payload: payload(map[string]string{"artifact": d["unknown"]})}),
 		store.AppendEntryOp(store.Entry{Run: "run-x", Seq: 6, Kind: agent.EntryTransition, Payload: payload(map[string]any{"from": "s", "to": "t", "data": map[string]string{"x": d["transition"]}})}),
-		store.PutCheckpointOp(store.Checkpoint{Instance: "inst-x", Scope: store.Scope{Kind: store.ScopeRun, ID: "run-x"}, Seq: 1, RecordSeq: 6, Format: 1, State: state}),
+		store.AppendEntryOp(store.Entry{Run: "run-x", Seq: 7, Kind: agent.EntryArtifactPublished, Payload: payload(agent.ArtifactPublished{Name: "a.csv", MediaType: "text/csv", Digest: d["published"], Size: 1})}),
+		store.PutCheckpointOp(store.Checkpoint{Instance: "inst-x", Scope: store.Scope{Kind: store.ScopeRun, ID: "run-x"}, Seq: 1, RecordSeq: 7, Format: 1, State: state}),
 	}
 	if err := s.Commit(ctx, f, ops); err != nil {
 		t.Fatal(err)
@@ -77,7 +81,7 @@ func TestArtifactReferencesTypedFieldsOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	var want []string
-	for _, n := range []string{"manifest", "config", "served", "params", "state-params", "message", "response", "turn-message", "result", "ck-params", "ck-transcript"} {
+	for _, n := range []string{"manifest", "config", "served", "params", "state-params", "message", "response", "turn-message", "result", "ck-params", "ck-transcript", "published", "ck-published"} {
 		want = append(want, d[n])
 	}
 	slices.Sort(want)

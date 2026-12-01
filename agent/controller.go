@@ -836,7 +836,8 @@ func (a *activation) commitTransition(ctx context.Context, st, next *erasedState
 		return a.fail(ctx, ReasonObjectConflict, fmt.Sprintf("state %q: %v, after %d re-runs", st.name, err, attempt)), false
 	case errors.Is(err, store.ErrInvalid) && (len(tr.ops) > 0 || len(tr.publish) > 0):
 		// The store refused the state's operations (a key it cannot hold,
-		// say); nothing landed.
+		// say) or a publication's put_artifact (content over its limit;
+		// ADR 0029, item 2); nothing landed.
 		return a.fail(ctx, ReasonStateError, fmt.Sprintf("state %q: %v", st.name, err)), false
 	}
 	return commitErr(err), false
