@@ -183,9 +183,11 @@ name stays out of telemetry by default.
 - **ADR 0008, items 4 and 8:** an atomic local transaction's `Result`
   may carry publications, committed with its result, each with its
   `artifact_published` entry after the `result` entry (item 2).
-- **ADR 0016, items 2 and 3:** an event may carry an artifact's
-  digest, size and media type; its name joins the free text in
-  `Detail` (item 6).
+- **ADR 0016, items 1, 2 and 3:** an `artifact_published` entry, like
+  every kind, has its event; an event may carry a publication's
+  digest, size and media type (a digest of content a person
+  downloads, not of a prompt or transcript); its name joins the free
+  text in `Detail` (item 6).
 - **ADR 0028, item 2:** the runtime sets `store.Artifact.Uploaded` too,
   for a publication `Env.Publish` uploaded (item 1); before, only a wire
   client did.
