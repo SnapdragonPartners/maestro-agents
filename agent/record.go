@@ -10,7 +10,7 @@ import (
 )
 
 // Execution-record entry kinds this package writes (ADR 0004, item 2;
-// ADR 0008).
+// ADR 0008; ADR 0029).
 const (
 	EntryActivationStarted = "activation_started"
 	EntryRunStarted        = "run_started"
@@ -22,6 +22,9 @@ const (
 	EntryResult            = "result"
 	EntryTransition        = "transition"
 	EntryOutcome           = "outcome"
+	// EntryArtifactPublished is an artifact a run published for people
+	// to download (ADR 0024 item 10, ADR 0029).
+	EntryArtifactPublished = "artifact_published"
 )
 
 // Clock is the run's active time when an entry was committed (BUD-2, ADR

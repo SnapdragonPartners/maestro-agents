@@ -20,11 +20,6 @@ import (
 	"github.com/SnapdragonPartners/maestro-agents/store"
 )
 
-// EntryArtifactPublished is the kind of an artifact_published entry: an
-// artifact a run published for people to download (ADR 0024 item 10, ADR
-// 0029).
-const EntryArtifactPublished = "artifact_published"
-
 const (
 	// PublishInlineBytes is the most content Env.Publish keeps in memory
 	// for the commit when the store takes uploads; larger content is
