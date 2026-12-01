@@ -122,6 +122,8 @@ func (e *Env) Publish(ctx context.Context, name, mediaType string, open func() (
 		}
 		w := io.Writer(h)
 		if p.uploaded = e.uploads(); p.uploaded {
+			// Released now, not when Publish returns: the rest of a large
+			// content is still to be hashed, and then uploaded.
 			buf = bytes.Buffer{}
 		} else {
 			w = io.MultiWriter(h, &buf)
