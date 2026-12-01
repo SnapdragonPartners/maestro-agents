@@ -64,7 +64,7 @@ template.
 | [0023](0023-public-strictjson-and-regularfile.md) | Public `strictjson` and `regularfile` for agents in other modules | Accepted |
 | [0024](0024-the-external-contract.md) | The external contract | Proposed; amended by ADR-0026, ADR-0027, ADR-0028, ADR-0029 |
 | [0025](0025-mcp-served-tools.md) | MCP-served tools | Proposed |
-| [0026](0026-the-store-wire-form.md) | The store's wire form | Proposed; amended by ADR-0028 |
+| [0026](0026-the-store-wire-form.md) | The store's wire form | Proposed; amended by ADR-0028, ADR-0029 |
 | [0027](0027-the-postgres-store.md) | The Postgres store | Proposed; amended by ADR-0028 |
 | [0028](0028-artifact-blobs-and-uploads.md) | Artifact content in a blob backend, and streamed uploads | Proposed; amended by ADR-0029 |
 | [0029](0029-published-artifacts.md) | Published artifacts | Proposed |

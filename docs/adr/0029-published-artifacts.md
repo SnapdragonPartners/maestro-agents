@@ -181,6 +181,11 @@ name stays out of telemetry by default.
 - **ADR 0028, item 2:** the runtime sets `store.Artifact.Uploaded` too,
   for a publication `Env.Publish` uploaded (item 1); before, only a wire
   client did.
+- **ADR 0028, item 7; ADR 0026, item 7:** the wire client's `Uploads()`
+  answers true, uncached, while healthz fails, and caches only a healthy
+  server's answer; a handler whose store is a `storehttp.UploadsProber`
+  that cannot tell reports 503 `unavailable` without `artifact_upload`
+  (item 1).
 - **ADR 0024, item 10:** built as decided here; item 18's gap list:
   published artifacts are built. `docs/contract.md` section 1's
   "Artifacts a person downloads" is no longer planned.

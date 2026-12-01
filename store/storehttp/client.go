@@ -463,15 +463,16 @@ func multipartCommit(body []byte, contents [][]byte, digests []string) (io.Reade
 // commit's content in hand: a failed healthz read answers false, so the
 // content travels in the commit, and the next commit asks again.
 func (c *Client) serverUploads(ctx context.Context) bool {
-	up, _ := c.probeUploads(ctx)
+	up, _ := c.ProbeUploads(ctx)
 	return up
 }
 
-// probeUploads reports whether the server accepts uploads, read from
-// healthz once and cached. Only a healthy server's answer counts: a failed
-// read, or a server reporting its store unavailable (a proxy whose own
-// upstream did not answer, say), is returned as an error, never cached.
-func (c *Client) probeUploads(ctx context.Context) (bool, error) {
+// ProbeUploads implements [UploadsProber]: whether the server accepts
+// uploads, read from healthz once and cached. Only a healthy server's
+// answer counts: a failed read, or a server reporting its store
+// unavailable (a proxy whose own upstream did not answer, say), is
+// returned as an error, never cached.
+func (c *Client) ProbeUploads(ctx context.Context) (bool, error) {
 	switch c.uploads.Load() {
 	case uploadsYes:
 		return true, nil
@@ -506,7 +507,7 @@ const uploadsProbeTimeout = 10 * time.Second
 func (c *Client) Uploads() bool {
 	ctx, cancel := context.WithTimeout(context.Background(), uploadsProbeTimeout)
 	defer cancel()
-	up, err := c.probeUploads(ctx)
+	up, err := c.ProbeUploads(ctx)
 	return up || err != nil
 }
 

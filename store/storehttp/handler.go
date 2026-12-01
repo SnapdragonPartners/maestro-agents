@@ -999,10 +999,14 @@ func (h *handler) upload(r *http.Request) (any, error) {
 	return ack{Applied: true}, wrapStore(err)
 }
 
-// uploadsProber is a store that can say it does not know whether it
-// accepts uploads: a Client whose server did not answer.
-type uploadsProber interface {
-	probeUploads(ctx context.Context) (bool, error)
+// UploadsProber is an optional interface of a store that can say it does
+// not know whether it accepts uploads, as a [Client] whose server did not
+// answer does. A handler's healthz asks it, rather than
+// [store.Uploader.Uploads], and reports an error as an unavailable store
+// without artifact_upload, so no client behind the handler caches a
+// guess (ADR 0029). A host's store wrapping a Client forwards it.
+type UploadsProber interface {
+	ProbeUploads(ctx context.Context) (bool, error)
 }
 
 // health answers GET /v1/healthz, unauthorized: the module version, the
@@ -1013,8 +1017,8 @@ type uploadsProber interface {
 func (h *handler) health(w http.ResponseWriter, r *http.Request) {
 	out := Health{Version: h.version, Store: "ok"}
 	var probeErr error
-	if pr, ok := h.s.(uploadsProber); ok {
-		out.ArtifactUpload, probeErr = pr.probeUploads(r.Context())
+	if pr, ok := h.s.(UploadsProber); ok {
+		out.ArtifactUpload, probeErr = pr.ProbeUploads(r.Context())
 	} else if up, ok := h.s.(store.Uploader); ok && up.Uploads() {
 		out.ArtifactUpload = true
 	}

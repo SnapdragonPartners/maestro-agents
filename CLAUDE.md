@@ -377,7 +377,9 @@ Load-bearing decisions so far:
   `ErrOwnershipLost` for a refused fence; the first reading stops when
   the context ends, and the wire client's `Uploads()` answers true when
   its healthz read fails, so an unanswered probe never holds content
-  whole); returned in `Transition.Publish`
+  whole, and a handler over a `storehttp.UploadsProber` that cannot tell
+  answers healthz 503, so no client caches a guess); returned in
+  `Transition.Publish`
   or an atomic local transaction's `Result.Publish` (any other tool:
   `tool_error`); the runtime adds a `put_artifact` (content or
   `Uploaded`) and an `artifact_published` entry (name, media type,
