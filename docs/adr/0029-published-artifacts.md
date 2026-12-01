@@ -53,11 +53,16 @@ name stays out of telemetry by default.
      most `PublishInlineBytes` (1 MiB) or the store takes no uploads
      (not a `store.Uploader`, or `Uploads()` false: the memory and file
      stores, and Postgres without a blob backend, which hold the
-     content themselves). Otherwise it opens the content again and
+     content themselves; the wire client answers true when it cannot
+     read the server's healthz, so an unanswered probe never becomes a
+     whole artifact in memory). Otherwise it opens the content again and
      uploads it under the activation's fence (ADR 0028 item 3), checked
      against the first reading's digest and size as it streams, and
-     keeps only the fact that it was uploaded. Content that differs
-     between readings, or an error from `open` or the reader, is
+     keeps only the fact that it was uploaded. The first reading stops
+     at its next read once the activation's context ends, whether or not
+     the content watches it, and the upload takes the context. Content
+     that differs between readings, or an error from `open` or the
+     reader, is
      returned as is: it is the agent's. An error from the store's
      upload is returned wrapped in a `*ReadError`, as a failed read is,
      so it ends the activation with a store failure rather than failing

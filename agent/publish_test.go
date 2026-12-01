@@ -754,3 +754,50 @@ func TestEnvPublishOwnershipLost(t *testing.T) {
 		}
 	})
 }
+
+// cancellingReader serves up to limit bytes, cancelling its context at
+// its first read and counting its reads.
+type cancellingReader struct {
+	cancel context.CancelCauseFunc
+	limit  int
+	reads  int
+}
+
+func (r *cancellingReader) Read(b []byte) (int, error) {
+	r.reads++
+	r.cancel(nil)
+	if r.limit <= 0 {
+		return 0, io.EOF
+	}
+	n := min(len(b), r.limit)
+	clear(b[:n])
+	r.limit -= n
+	return n, nil
+}
+
+func (r *cancellingReader) Close() error { return nil }
+
+// Env.Publish's first reading stops when the activation ends, even for
+// content that ignores the context: with a store that takes no uploads it
+// would otherwise read, and hold, all of it.
+func TestEnvPublishStopsWhenCancelled(t *testing.T) {
+	s := memstore.New()
+	createRun(t, s, "r1", pubTrigger("doc.pdf"))
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	src := &cancellingReader{cancel: cancel, limit: 64 << 20}
+	typ := publisherType(func(ctx context.Context, env *agent.Env, name string) ([]agent.Publication, error) {
+		p, err := env.Publish(ctx, name, "application/pdf", func() (io.ReadCloser, error) { return src, nil })
+		if err != nil {
+			return nil, err
+		}
+		return []agent.Publication{p}, nil
+	})
+	out, err := activate(ctx, agent.NewController(s, registry(t, typ)), claim(t, s), "r1", 0)
+	if err != nil || out.Status != store.StatusRunnable || out.Reason.Code != agent.ReasonShutdown {
+		t.Fatalf("outcome = %+v, %v; want runnable, shutdown", out, err)
+	}
+	if src.reads > 1 {
+		t.Fatalf("%d reads after the context ended at the first, want 1", src.reads)
+	}
+}

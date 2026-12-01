@@ -13,10 +13,17 @@ import (
 // Env is what a state, Init and Migrate see of the run (RUN-1): its
 // identity, trigger and configuration, and read access to the run's
 // namespace of the object store (STORE-2, ADR 0012). A code state writes
-// only through the operations its transition carries, and an atomic local
-// transaction only through its result's; PutJSON, PutBytes and Delete build
-// them in the run's namespace. Agent code never names a namespace: the host
-// assigns one per run, and the runtime refuses an operation outside it.
+// only through the operations and publications its transition carries,
+// and an atomic local transaction only through its result's; PutJSON,
+// PutBytes and Delete build operations in the run's namespace, and Publish
+// and PublishBytes publications (ADR 0029). Publish alone may write ahead
+// of the commit: content it uploads goes to the store under the
+// activation's fence when Publish is called, its failure ending the
+// activation, and only the commit carrying the publication links it; a
+// publication no commit carries (one made in Init or a Prompt, say) is
+// never published, and the store's sweep removes its upload (ADR 0028). Agent code never
+// names a namespace: the host assigns one per run, and the runtime refuses
+// an operation outside it.
 type Env struct {
 	reader store.Reader
 	// uploader is the run's store if it is a store.Uploader, and fence

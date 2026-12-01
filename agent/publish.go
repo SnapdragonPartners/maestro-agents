@@ -112,10 +112,16 @@ func (e *Env) Publish(ctx context.Context, name, mediaType string, open func() (
 	if open == nil {
 		return Publication{}, fmt.Errorf("%w: %q has no content to open", ErrInvalidPublication, name)
 	}
+	if err := ctx.Err(); err != nil {
+		return Publication{}, fmt.Errorf("agent: publish %q: %w", name, err)
+	}
 	p := Publication{name: name, mediaType: mediaType}
 	h := sha256.New()
 	var buf bytes.Buffer
 	err := readContent(open, func(rc io.Reader) error {
+		// The first reading stops when the activation ends, whether or
+		// not the content watches the context itself.
+		rc = &ctxReader{done: ctx.Err, r: rc}
 		n, err := io.Copy(io.MultiWriter(h, &buf), io.LimitReader(rc, PublishInlineBytes+1))
 		if err != nil || n <= PublishInlineBytes {
 			return err //nolint:wrapcheck // readContent adds the context
@@ -201,6 +207,20 @@ func readContent(open func() (io.ReadCloser, error), read func(io.Reader) error)
 		return fmt.Errorf("read content: %w", err)
 	}
 	return nil
+}
+
+// ctxReader fails each read once done reports an error (a context's
+// Err), so a reading stops at the next read after its context ends.
+type ctxReader struct {
+	done func() error
+	r    io.Reader
+}
+
+func (c *ctxReader) Read(b []byte) (int, error) {
+	if err := c.done(); err != nil {
+		return 0, err
+	}
+	return c.r.Read(b) //nolint:wrapcheck // a reader passes its source's errors through
 }
 
 // sourceReader records the first error its source returns other than

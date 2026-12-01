@@ -459,26 +459,33 @@ func multipartCommit(body []byte, contents [][]byte, digests []string) (io.Reade
 	return &buf, "multipart/mixed; boundary=" + mw.Boundary(), nil
 }
 
-// serverUploads reports whether the server accepts uploads, read from
-// healthz once and cached; a failed read answers false without caching,
-// so the next commit asks again.
+// serverUploads reports whether the server accepts uploads, for a
+// commit's content in hand: a failed healthz read answers false, so the
+// content travels in the commit, and the next commit asks again.
 func (c *Client) serverUploads(ctx context.Context) bool {
+	up, _ := c.probeUploads(ctx)
+	return up
+}
+
+// probeUploads reports whether the server accepts uploads, read from
+// healthz once and cached; a failed read is returned, never cached.
+func (c *Client) probeUploads(ctx context.Context) (bool, error) {
 	switch c.uploads.Load() {
 	case uploadsYes:
-		return true
+		return true, nil
 	case uploadsNo:
-		return false
+		return false, nil
 	}
 	h, err := c.Health(ctx)
 	if err != nil {
-		return false
+		return false, err
 	}
 	if h.ArtifactUpload {
 		c.uploads.Store(uploadsYes)
-		return true
+		return true, nil
 	}
 	c.uploads.Store(uploadsNo)
-	return false
+	return false, nil
 }
 
 // uploadsProbeTimeout bounds the healthz read Uploads makes, which has no
@@ -486,11 +493,16 @@ func (c *Client) serverUploads(ctx context.Context) bool {
 const uploadsProbeTimeout = 10 * time.Second
 
 // Uploads implements store.Uploader: whether the server accepts uploads,
-// from its healthz (ADR 0028), read once and cached.
+// from its healthz (ADR 0028), read once and cached. A healthz read that
+// fails answers true, uncached: a caller that then uploads sees the
+// server's failure, rather than holding content in memory that a server
+// with uploads would have taken (ADR 0029, item 1). Only a server's
+// answer that it accepts none is false.
 func (c *Client) Uploads() bool {
 	ctx, cancel := context.WithTimeout(context.Background(), uploadsProbeTimeout)
 	defer cancel()
-	return c.serverUploads(ctx)
+	up, err := c.probeUploads(ctx)
+	return up || err != nil
 }
 
 // Upload implements store.Uploader: it streams size bytes of r to the

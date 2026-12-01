@@ -132,15 +132,21 @@ func (u *uploadStore) counts() (uploaded, opened int) {
 	return u.uploaded, u.opened
 }
 
-// countingHandler counts healthz requests.
+// countingHandler counts healthz requests, failing them while
+// failHealth is set.
 type countingHandler struct {
 	http.Handler
-	health atomic.Int32
+	health     atomic.Int32
+	failHealth atomic.Bool
 }
 
 func (c *countingHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/v1/healthz" {
 		c.health.Add(1)
+		if c.failHealth.Load() {
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			return
+		}
 	}
 	c.Handler.ServeHTTP(w, r)
 }
@@ -211,6 +217,38 @@ func TestCommitUploadsAboveThreshold(t *testing.T) {
 	}
 	if !e.c.Uploads() {
 		t.Fatal("Client.Uploads() = false against a store that uploads")
+	}
+}
+
+// Uploads answers true, uncached, while healthz fails, so a caller about
+// to hold content in memory instead uploads and sees the server's failure
+// (ADR 0029, item 1); only the server's answer that it accepts none is
+// false, and that answer is cached.
+func TestUploadsWhenHealthzFails(t *testing.T) {
+	h, err := storehttp.NewHandler(memstore.New(), storehttp.HandlerOptions{Authorizer: storehttp.AllowAll{}, Logger: quiet})
+	must(t, err)
+	ch := &countingHandler{Handler: h}
+	srv := httptest.NewServer(ch)
+	t.Cleanup(srv.Close)
+	c, err := storehttp.NewClient(srv.URL, storehttp.ClientOptions{HTTPClient: srv.Client()})
+	must(t, err)
+	ch.failHealth.Store(true)
+	for i := range 2 {
+		if !c.Uploads() {
+			t.Fatalf("Uploads() = false with healthz failing (read %d)", i+1)
+		}
+	}
+	if n := ch.health.Load(); n != 2 {
+		t.Fatalf("%d healthz reads, want 2: a failed read is not cached", n)
+	}
+	ch.failHealth.Store(false)
+	for range 2 {
+		if c.Uploads() {
+			t.Fatal("Uploads() = true against a store without uploads")
+		}
+	}
+	if n := ch.health.Load(); n != 3 {
+		t.Fatalf("%d healthz reads, want 3: the server's answer is cached", n)
 	}
 }
 

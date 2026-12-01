@@ -185,6 +185,13 @@ The human operator decided, on #28's second part:
      and cached; a failed read uploads nothing and asks again next
      commit), and sends them flagged; smaller artifacts travel in parts
      as before.
+     - **As built (#30, [ADR 0029](0029-published-artifacts.md)):** the
+       client's `Uploads()`, which the runtime asks before holding a
+       publication in memory, answers true, uncached, when the healthz
+       read fails, so `Env.Publish` uploads and the server's failure
+       ends the activation instead of the content being held whole;
+       only the server's answer that it takes none is false. `Commit`,
+       whose content is already in memory, keeps the rule above.
 
 8. **Parts can be added later without changing any of this.** An upload
    in several requests (for an artifact above a platform's request cap)
