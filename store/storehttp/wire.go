@@ -222,7 +222,10 @@ type (
 		// "unavailable".
 		Store string `json:"store"`
 		// ArtifactUpload is true when the store accepts uploads (ADR
-		// 0028): PUT /v1/instances/{instance}/artifacts/{digest}.
+		// 0028): PUT /v1/instances/{instance}/artifacts/{digest}. It
+		// is an answer only beside Store "ok": absent there, the store
+		// accepts none; absent beside "unavailable" (a handler over an
+		// [UploadsProber] that cannot tell, say), it is unknown.
 		ArtifactUpload bool `json:"artifact_upload,omitempty"`
 	}
 )
