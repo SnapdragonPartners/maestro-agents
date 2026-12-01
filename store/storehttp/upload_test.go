@@ -132,8 +132,9 @@ func (u *uploadStore) counts() (uploaded, opened int) {
 	return u.uploaded, u.opened
 }
 
-// countingHandler counts healthz requests, failing them while
-// failHealth is set.
+// countingHandler counts healthz requests, answering them while
+// failHealth is set as a server whose store is unavailable does: 503 with
+// a JSON body.
 type countingHandler struct {
 	http.Handler
 	health     atomic.Int32
@@ -144,7 +145,9 @@ func (c *countingHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/v1/healthz" {
 		c.health.Add(1)
 		if c.failHealth.Load() {
-			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"version":"test","store":"unavailable","artifact_upload":true}`))
 			return
 		}
 	}
@@ -249,6 +252,37 @@ func TestUploadsWhenHealthzFails(t *testing.T) {
 	}
 	if n := ch.health.Load(); n != 3 {
 		t.Fatalf("%d healthz reads, want 3: the server's answer is cached", n)
+	}
+}
+
+// A handler in front of another server passes on that it cannot tell
+// whether uploads are accepted, as an unavailable healthz, so the client
+// behind it never caches a guess: once the far server answers, the
+// client sees its answer (ADR 0029).
+func TestUploadsThroughProxy(t *testing.T) {
+	far, err := storehttp.NewHandler(memstore.New(), storehttp.HandlerOptions{Authorizer: storehttp.AllowAll{}, Logger: quiet})
+	must(t, err)
+	fch := &countingHandler{Handler: far}
+	fsrv := httptest.NewServer(fch)
+	t.Cleanup(fsrv.Close)
+	upstream, err := storehttp.NewClient(fsrv.URL, storehttp.ClientOptions{HTTPClient: fsrv.Client()})
+	must(t, err)
+	proxy, err := storehttp.NewHandler(upstream, storehttp.HandlerOptions{Authorizer: storehttp.AllowAll{}, Logger: quiet})
+	must(t, err)
+	psrv := httptest.NewServer(proxy)
+	t.Cleanup(psrv.Close)
+	c, err := storehttp.NewClient(psrv.URL, storehttp.ClientOptions{HTTPClient: psrv.Client()})
+	must(t, err)
+	fch.failHealth.Store(true)
+	if h, err := c.Health(context.Background()); err != nil || h.Store != "unavailable" || h.ArtifactUpload {
+		t.Fatalf("proxy Health = %+v, %v; want unavailable, no artifact_upload", h, err)
+	}
+	if !c.Uploads() {
+		t.Fatal("Uploads() = false while the far server's healthz fails")
+	}
+	fch.failHealth.Store(false)
+	if c.Uploads() {
+		t.Fatal("Uploads() = true after the far server answered that it takes none")
 	}
 }
 

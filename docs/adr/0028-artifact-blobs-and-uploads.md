@@ -191,7 +191,11 @@ The human operator decided, on #28's second part:
        read fails, so `Env.Publish` uploads and the server's failure
        ends the activation instead of the content being held whole;
        only the server's answer that it takes none is false. `Commit`,
-       whose content is already in memory, keeps the rule above.
+       whose content is already in memory, keeps the rule above. The
+       client caches only a healthy server's answer (`store: "ok"`),
+       and a handler in front of another server whose healthz did not
+       answer reports its store `unavailable` (503) without
+       `artifact_upload`, so no client behind it caches a guess.
 
 8. **Parts can be added later without changing any of this.** An upload
    in several requests (for an artifact above a platform's request cap)

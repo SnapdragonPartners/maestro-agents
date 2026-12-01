@@ -468,7 +468,9 @@ func (c *Client) serverUploads(ctx context.Context) bool {
 }
 
 // probeUploads reports whether the server accepts uploads, read from
-// healthz once and cached; a failed read is returned, never cached.
+// healthz once and cached. Only a healthy server's answer counts: a failed
+// read, or a server reporting its store unavailable (a proxy whose own
+// upstream did not answer, say), is returned as an error, never cached.
 func (c *Client) probeUploads(ctx context.Context) (bool, error) {
 	switch c.uploads.Load() {
 	case uploadsYes:
@@ -479,6 +481,9 @@ func (c *Client) probeUploads(ctx context.Context) (bool, error) {
 	h, err := c.Health(ctx)
 	if err != nil {
 		return false, err
+	}
+	if h.Store != "ok" {
+		return false, fmt.Errorf("storehttp: healthz: store %q", h.Store)
 	}
 	if h.ArtifactUpload {
 		c.uploads.Store(uploadsYes)

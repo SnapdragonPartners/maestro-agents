@@ -410,8 +410,11 @@ against the client over the memory and file stores.
   `Client.Status` and `Client.InstanceStatus`) and an unauthenticated
   `GET /v1/healthz` (`{"version", "schema_version", "store": "ok" |
   "unavailable", "artifact_upload": true}`, the last present only when
-  the store accepts uploads (below); 503 when the store does not answer). The full table
-  is in the package documentation. IDs are path segments, every byte
+  the store accepts uploads (below); 503 when the store does not
+  answer, or when a handler in front of another server cannot learn
+  whether that server accepts uploads; a client trusts
+  `artifact_upload` only beside `"ok"`). The full table is in the
+  package documentation. IDs are path segments, every byte
   outside ALPHA, DIGIT, `-`, `_` and `~` percent-encoded (`.` too);
   object keys and the run query are query parameters. Bodies are the
   store's own JSON types.

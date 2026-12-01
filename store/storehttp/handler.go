@@ -999,20 +999,34 @@ func (h *handler) upload(r *http.Request) (any, error) {
 	return ack{Applied: true}, wrapStore(err)
 }
 
+// uploadsProber is a store that can say it does not know whether it
+// accepts uploads: a Client whose server did not answer.
+type uploadsProber interface {
+	probeUploads(ctx context.Context) (bool, error)
+}
+
 // health answers GET /v1/healthz, unauthorized: the module version, the
 // store's schema version if it reports one, and whether it answers a read.
-// It is 503 when the store does not.
+// It is 503 when the store does not, or when a store in front of another
+// server cannot tell whether it accepts uploads, so a client never caches
+// a guess (ADR 0029).
 func (h *handler) health(w http.ResponseWriter, r *http.Request) {
 	out := Health{Version: h.version, Store: "ok"}
-	if up, ok := h.s.(store.Uploader); ok && up.Uploads() {
+	var probeErr error
+	if pr, ok := h.s.(uploadsProber); ok {
+		out.ArtifactUpload, probeErr = pr.probeUploads(r.Context())
+	} else if up, ok := h.s.(store.Uploader); ok && up.Uploads() {
 		out.ArtifactUpload = true
 	}
 	if sv, ok := h.s.(interface{ SchemaVersion() int }); ok {
 		v := sv.SchemaVersion()
 		out.SchemaVersion = &v
 	}
-	var err error
-	if p, ok := h.s.(interface{ Ping(context.Context) error }); ok {
+	err := probeErr
+	if err != nil {
+		// Unknown: nothing about uploads is reported.
+		out.ArtifactUpload = false
+	} else if p, ok := h.s.(interface{ Ping(context.Context) error }); ok {
 		err = p.Ping(r.Context())
 	} else {
 		_, err = h.s.Ownership(r.Context(), healthProbe)
