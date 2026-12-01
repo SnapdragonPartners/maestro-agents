@@ -255,6 +255,29 @@ func TestUploadsWhenHealthzFails(t *testing.T) {
 	}
 }
 
+// Upload sends nothing until healthz says the server accepts uploads:
+// while healthz fails it is ErrUnavailable, indeterminate, never
+// ErrInvalid, so a caller treats a server's ErrInvalid as final only when
+// it really refused the upload (ADR 0029).
+func TestUploadWaitsForHealthz(t *testing.T) {
+	e := newUploadEnv(t, 100, storehttp.HandlerOptions{})
+	ctx := context.Background()
+	content := []byte("uploaded once healthz answers")
+	e.h.failHealth.Store(true)
+	err := e.c.Upload(ctx, e.fence, digest(content), int64(len(content)), bytes.NewReader(content))
+	if !errors.Is(err, storehttp.ErrUnavailable) || errors.Is(err, store.ErrInvalid) || store.IsDefinite(err) {
+		t.Fatalf("Upload with healthz failing = %v; want indeterminate ErrUnavailable", err)
+	}
+	if up, _ := e.inner.counts(); up != 0 {
+		t.Fatalf("%d uploads reached the store, want none", up)
+	}
+	e.h.failHealth.Store(false)
+	must(t, e.c.Upload(ctx, e.fence, digest(content), int64(len(content)), bytes.NewReader(content)))
+	if up, _ := e.inner.counts(); up != 1 {
+		t.Fatalf("%d uploads, want 1", up)
+	}
+}
+
 // decorated is a host's store wrapping a Client, forwarding the uploads
 // probe (storehttp.UploadsProber) as well as store.Uploader.
 type decorated struct {

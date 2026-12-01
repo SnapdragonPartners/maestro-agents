@@ -417,13 +417,20 @@ type uploadingStore struct {
 	uploads int
 	mu      sync.Mutex
 	off     bool
+	// offOnRefusal turns uploads off when Upload returns err, as a wire
+	// client does once a server says it takes none.
+	offOnRefusal bool
 }
 
 func newUploadingStore() *uploadingStore {
 	return &uploadingStore{Store: memstore.New(), held: map[string][]byte{}}
 }
 
-func (u *uploadingStore) Uploads() bool { return !u.off }
+func (u *uploadingStore) Uploads() bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return !u.off
+}
 
 func (u *uploadingStore) Upload(_ context.Context, f store.Fence, d string, size int64, r io.Reader) error {
 	u.mu.Lock()
@@ -431,6 +438,7 @@ func (u *uploadingStore) Upload(_ context.Context, f store.Fence, d string, size
 	u.uploads++
 	u.fences = append(u.fences, f)
 	if u.err != nil {
+		u.off = u.off || u.offOnRefusal
 		return u.err
 	}
 	b, err := io.ReadAll(r)
@@ -800,4 +808,61 @@ func TestEnvPublishStopsWhenCancelled(t *testing.T) {
 	if src.reads > 1 {
 		t.Fatalf("%d reads after the context ended at the first, want 1", src.reads)
 	}
+}
+
+// An upload a store that takes uploads refuses as invalid (content over
+// its limit, say) fails the run, since uploading it again would be refused
+// again: state_error from a code state, tool_error from a tool. A refusal
+// after which the store says it takes no uploads is a store failure
+// instead, and the step re-runs with the content kept for the commit.
+func TestEnvPublishUploadRefused(t *testing.T) {
+	large := bytes.Repeat([]byte("L"), agent.PublishInlineBytes+1)
+	refused := fmt.Errorf("upload of 1048577 bytes is over 1024: %w", store.ErrInvalid)
+	t.Run("code state", func(t *testing.T) {
+		up := newUploadingStore()
+		up.err = refused
+		createRun(t, up, "r1", pubTrigger("doc.pdf"))
+		out, err := activate(context.Background(), agent.NewController(up, registry(t, streamType(&opener{content: large}))), claim(t, up), "r1", 0)
+		if err != nil || out.Status != store.StatusFailed || out.Reason.Code != agent.ReasonStateError || !strings.Contains(out.Detail, "refused its upload") {
+			t.Fatalf("outcome = %+v, %v; want failed, state_error", out, err)
+		}
+	})
+	t.Run("tool", func(t *testing.T) {
+		up := newUploadingStore()
+		up.err = refused
+		createLedgerRun(t, up)
+		execs := &execLog{}
+		tools := ledgerTools(execs)
+		tools[1].Execute = func(ctx context.Context, c *agent.Call[ledgerData]) (agent.Result[ledgerData], error) {
+			o := &opener{content: large}
+			p, err := c.Env.Publish(ctx, "doc.pdf", "application/pdf", o.open)
+			if err != nil {
+				return agent.Result[ledgerData]{}, err
+			}
+			return agent.Result[ledgerData]{Content: "published", Publish: []agent.Publication{p}}, nil
+		}
+		out, err := activateWith(context.Background(), agent.NewController(up, registry(t, ledgerType(execs, tools...))), claim(t, up), scripted(ledgerScript), 0)
+		if err != nil || out.Status != store.StatusFailed || out.Reason.Code != agent.ReasonToolError {
+			t.Fatalf("outcome = %+v, %v; want failed, tool_error", out, err)
+		}
+	})
+	t.Run("the store then takes no uploads", func(t *testing.T) {
+		up := newUploadingStore()
+		up.err = fmt.Errorf("the server accepts no uploads: %w", store.ErrInvalid)
+		up.offOnRefusal = true
+		createRun(t, up, "r1", pubTrigger("doc.pdf"))
+		o := &opener{content: large}
+		_, err := activate(context.Background(), agent.NewController(up, registry(t, streamType(o))), claim(t, up), "r1", 0)
+		if !errors.Is(err, agent.ErrStoreFailure) || runRecord(t, up, "r1").Status != store.StatusRunnable {
+			t.Fatalf("activation = %v, run %s; want a store failure, the run runnable", err, runRecord(t, up, "r1").Status)
+		}
+		// The step re-runs and keeps the content for the commit.
+		if rerr := up.Release(context.Background(), ownershipFence(t, up)); rerr != nil {
+			t.Fatal(rerr)
+		}
+		out, err := activate(context.Background(), agent.NewController(up, registry(t, streamType(o))), claim(t, up), "r1", 0)
+		if err != nil || out.Status != store.StatusSucceeded || len(status(t, up, "r1").Artifacts) != 1 || up.uploads != 1 {
+			t.Fatalf("continued = %+v, %v, %d uploads; want succeeded with one artifact, no second upload", out, err, up.uploads)
+		}
+	})
 }

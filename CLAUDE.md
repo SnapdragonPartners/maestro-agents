@@ -374,7 +374,9 @@ Load-bearing decisions so far:
   takes uploads, opens again and uploads under the activation's fence
   (content changed between readings or `open`'s error is the agent's;
   the upload's error a `*ReadError`, a store failure, or
-  `ErrOwnershipLost` for a refused fence; the first reading stops when
+  `ErrOwnershipLost` for a refused fence, except `ErrInvalid` from a
+  store that still takes uploads, which fails the run; the wire
+  client's `Upload` sends nothing until healthz says yes; the first reading stops when
   the context ends, and the wire client's `Uploads()` answers true when
   its healthz read fails, so an unanswered probe never holds content
   whole, and a handler over a `storehttp.UploadsProber` that cannot tell

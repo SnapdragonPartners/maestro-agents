@@ -195,7 +195,11 @@ The human operator decided, on #28's second part:
        client caches only a healthy server's answer (`store: "ok"`),
        and a handler in front of another server whose healthz did not
        answer reports its store `unavailable` (503) without
-       `artifact_upload`, so no client behind it caches a guess.
+       `artifact_upload`, so no client behind it caches a guess. The
+       client's `Upload` sends nothing until healthz has said the server
+       takes uploads (unanswered: `ErrUnavailable`, indeterminate), so
+       an `ErrInvalid` from the server always refuses that upload, and
+       the runtime fails the run on it rather than uploading again.
 
 8. **Parts can be added later without changing any of this.** An upload
    in several requests (for an artifact above a platform's request cap)

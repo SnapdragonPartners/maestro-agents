@@ -77,7 +77,10 @@
 // answers true, uncached, while healthz fails or reports its store
 // unavailable, so the caller uploads and sees the server's failure
 // instead of holding the content whole; Commit, whose content is
-// already in memory, sends it in the commit then. A handler whose store
+// already in memory, sends it in the commit then. [Client.Upload] sends
+// nothing until healthz has said the server accepts uploads (an
+// unanswered healthz is [ErrUnavailable]), so an ErrInvalid from the
+// server always refuses that upload. A handler whose store
 // is an [UploadsProber] that cannot tell (a Client whose server did not
 // answer, or a host's store forwarding one) answers healthz 503
 // unavailable without artifact_upload, so no client behind it caches a

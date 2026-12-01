@@ -96,10 +96,13 @@ func PublishBytes(name, mediaType string, content []byte) (Publication, error) {
 //
 // A name or media type ADR 0029 item 3 refuses returns an error wrapping
 // ErrInvalidPublication. An error from open or its reader, or content that
-// differs between readings, is returned as is: the agent's. The store's
-// failure to take the upload is returned wrapped in a *ReadError, so it
-// ends the activation with a store failure (ADR 0003, item 15), or with
-// ErrOwnershipLost when the store refused the activation's fence.
+// differs between readings, is returned as is: the agent's. So is the
+// upload's refusal as invalid (store.ErrInvalid: content over the store's
+// limit, say) by a store that still takes uploads, since uploading it
+// again would be refused again: it fails the run. The store's other
+// failures to take the upload are returned wrapped in a *ReadError, so
+// they end the activation with a store failure (ADR 0003, item 15), or
+// with ErrOwnershipLost when the store refused the activation's fence.
 func (e *Env) Publish(ctx context.Context, name, mediaType string, open func() (io.ReadCloser, error)) (Publication, error) {
 	if err := checkPublication(name, mediaType); err != nil {
 		return Publication{}, err
@@ -174,8 +177,16 @@ func (e *Env) upload(ctx context.Context, open func() (io.ReadCloser, error), p 
 		return fmt.Errorf("agent: publish %q: the content changed between readings: %w", p.name, srcErr)
 	case srcErr != nil:
 		return fmt.Errorf("agent: publish %q: read content: %w", p.name, srcErr)
+	case errors.Is(uerr, store.ErrInvalid) && e.uploads():
+		// A store that takes uploads refused this one (content over its
+		// limit, say): the agent's, failing the run, as an invalid read
+		// is (readErr), since uploading it again would be refused again.
+		return fmt.Errorf("agent: publish %q: the store refused its upload: %w", p.name, uerr)
 	case uerr != nil:
-		// The store's failure, whatever closing the content then returned.
+		// The store's failure, whatever closing the content then
+		// returned; and a refusal from a store that now says it takes no
+		// uploads, whose step re-runs and keeps the content for the
+		// commit instead.
 		return &ReadError{Err: fmt.Errorf("upload of %q (%s): %w", p.name, p.digest, uerr)}
 	case err != nil:
 		return fmt.Errorf("agent: publish %q: %w", p.name, err)

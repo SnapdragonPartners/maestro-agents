@@ -62,8 +62,16 @@ name stays out of telemetry by default.
      at its next read once the activation's context ends, whether or not
      the content watches it, and the upload takes the context. Content
      that differs between readings, or an error from `open` or the
-     reader, is
-     returned as is: it is the agent's. An error from the store's
+     reader, is returned as is: it is the agent's. So is an upload a
+     store that takes uploads refuses as invalid (`store.ErrInvalid`:
+     content over its upload limit, say), as an invalid read is: it
+     would be refused again, so it fails the run (`state_error` or
+     `tool_error`) rather than re-running the step forever; the wire
+     client sends no upload until healthz has said the server takes
+     them (an unanswered healthz is indeterminate), so its `ErrInvalid`
+     is always such a refusal. A refusal after which the store says it
+     takes none is a store failure, and the step re-runs, keeping the
+     content. Any other error from the store's
      upload is returned wrapped in a `*ReadError`, as a failed read is,
      so it ends the activation with a store failure rather than failing
      the run (ADR 0003 item 15), or with `ErrOwnershipLost` when the
@@ -184,8 +192,9 @@ name stays out of telemetry by default.
 - **ADR 0028, item 7; ADR 0026, item 7:** the wire client's `Uploads()`
   answers true, uncached, while healthz fails, and caches only a healthy
   server's answer; a handler whose store is a `storehttp.UploadsProber`
-  that cannot tell reports 503 `unavailable` without `artifact_upload`
-  (item 1).
+  that cannot tell reports 503 `unavailable` without `artifact_upload`;
+  the client's `Upload` sends nothing until healthz has said the server
+  takes uploads (item 1).
 - **ADR 0024, item 10:** built as decided here; item 18's gap list:
   published artifacts are built. `docs/contract.md` section 1's
   "Artifacts a person downloads" is no longer planned.

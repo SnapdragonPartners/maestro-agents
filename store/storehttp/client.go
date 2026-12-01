@@ -516,6 +516,13 @@ func (c *Client) Uploads() bool {
 // fewer than size bytes is ErrInvalid, as the store answers: the client
 // holds back the last byte until it has seen that r has no more, and cuts
 // the request short otherwise, so the server records nothing.
+//
+// It sends nothing until healthz has said the server accepts uploads
+// ([Client.ProbeUploads], cached): a server that has said it accepts none
+// is ErrInvalid, and one whose healthz does not answer is [ErrUnavailable],
+// indeterminate. So an ErrInvalid from the server itself always refuses
+// this upload (over its limit, say), never uploads as such, and a caller
+// may treat it as final (ADR 0029).
 func (c *Client) Upload(ctx context.Context, f store.Fence, digest string, size int64, r io.Reader) error {
 	path, err := pathOf("instances", f.Instance, "artifacts", digest)
 	if err != nil {
@@ -526,6 +533,13 @@ func (c *Client) Upload(ctx context.Context, f store.Fence, digest string, size 
 	}
 	if err = checkStrings(reflect.ValueOf(f)); err != nil {
 		return err
+	}
+	up, err := c.ProbeUploads(ctx)
+	if err != nil {
+		return fmt.Errorf("%w: upload of %s: whether the server accepts uploads is unknown: %w", ErrUnavailable, digest, err)
+	}
+	if !up {
+		return fmt.Errorf("%w: upload of %s: the server accepts no uploads", store.ErrInvalid, digest)
 	}
 	body := &exactReader{r: r, remaining: size}
 	if size == 0 {

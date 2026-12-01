@@ -117,6 +117,9 @@ func (f *tailFold) addPublished(e *store.Entry) error {
 	if f.turn == nil || len(f.turn.results) == 0 {
 		return errors.New("a publication with no result before it")
 	}
+	if e.Step != f.turn.step {
+		return fmt.Errorf("a publication at step %d, but the turn is step %d", e.Step, f.turn.step)
+	}
 	var p ArtifactPublished
 	if err := decode(e, &p); err != nil {
 		return err
