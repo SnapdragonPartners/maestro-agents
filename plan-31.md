@@ -20,7 +20,11 @@ pattern this follows), ADR 0011 (schema subset), ADR 0016 (telemetry).
    of the instance's newest page of runs (`Runs`, `Newest`, the store's
    default limit), plus `requests_truncated: true` when more runs
    follow. No request record or index in the store. A host that needs
-   every open request ever (Morris) indexes `request_opened` telemetry.
+   every open request ever (Morris) keeps its own index, built and
+   reconciled from the record with `agent.OpenRequests` (item 11a), never
+   from telemetry alone: telemetry is best-effort (ADR 0016: no retry,
+   no replay of an event lost to a crash or a failing sink), so a
+   `request_opened` event is only a hint to refresh.
 4. **The handler's trigger payload carries the full request**, not only
    its ID: `{"request": <Request>, "value", "by", "at", "operator"?}`.
    The handler needs no read of another run's record, and its own record
@@ -54,14 +58,21 @@ pattern this follows), ADR 0011 (schema subset), ADR 0016 (telemetry).
    are) and stable across recovery (only a committed step's entries
    exist). Read from the right, it names its run. The ID is also the
    handler run's trigger ID, so it must be a trigger ID every store
-   holds; a run ID too long for that makes a request ID the store
-   refuses at `CreateRun` (`ErrInvalid`), which the host reports. To
-   avoid that surprise, the runtime refuses at open (`state_error` /
-   `tool_error`) a request ID over `MaxRequestIDBytes` (200: below the
-   file store's 240 encoded bytes for IDs of `[a-z0-9._-]`; an ID with
-   other bytes is percent-encoded and checked encoded).
-   Open question for review: whether a hashed, fixed-length ID
-   (`req-<hex>`) is better, at the cost of needing the run beside it.
+   holds. The runtime checks every generated request ID, separators
+   included, at open with the file store's actual rule (ADR 0006 item
+   12: the identifier percent-encoded byte by byte, every byte outside
+   `[a-z0-9_-]` as `%xx`, `.` included, at most 240 encoded bytes),
+   exported from `internal/storecore` to `agent` as one function shared
+   with the store's own `component` check, so the two cannot drift. A
+   request whose ID fails it fails the run (`state_error` /
+   `tool_error`) rather than opening a request no store can answer. The
+   file store's limit is the strictest of the reference stores (pgstore
+   allows 1024 bytes raw, the wire form what its store allows); a host
+   store stricter still refuses at `CreateRun` with `ErrInvalid`, which
+   `Respond` reports. The readable ID is kept over a hashed fixed-length
+   one (`req-<hex>`) so a host can find the run from the ID alone; a run
+   ID long enough to fail the check (its encoded form within about 10
+   bytes of 240) is pathological.
 8. **Manifest:** `Type.Requests []RequestKind{Kind, Handler}`; at most
    one handler per kind. Kinds are the closed set `approval`, `choice`,
    `input`, `review` (others refused at registration). The manifest
@@ -91,6 +102,14 @@ pattern this follows), ADR 0011 (schema subset), ADR 0016 (telemetry).
     entries and returns the request with `OpenedAt` filled
     (`ErrNotFound` if none). `agent.RequestOpen(ctx, reader, req)`
     reports whether it is open: no run on (instance, request ID).
+11a. **Reconciling a host's index:** `agent.RunRequests(ctx, reader,
+    run) ([]Request, error)` returns every request a run opened, from
+    its whole record; `agent.OpenRequests(ctx, reader, instance,
+    store.RunQuery) (reqs []Request, more bool, err error)` pages the
+    instance's runs exactly as `Reader.Runs` does (same cursor, limit
+    and order) and returns the open requests of that page's runs, so a
+    host can walk an instance's whole history, at its own pace, and
+    rebuild or reconcile its index. Bounded per call by the page.
 12. **Answering:** `agent.CheckResponse(req, value) error` validates
     the value against the schema (and is the only path that should be
     used: the response schema is the authority). `agent.Response`
@@ -154,11 +173,21 @@ pattern this follows), ADR 0011 (schema subset), ADR 0016 (telemetry).
 ### Standalone host
 
 20. `Submission` gains `TriggerID` (caller-chosen; empty keeps
-    `submitted:<hex>`) and `Principal` (empty: the configured principal;
-    the standalone host itself never passes one). ADR 0021 items 1 and 2
-    amended as ADR 0024 says. With a `TriggerID`, an existing run for it
-    is returned as the report (no new run) and a refused one
-    (`ErrBusy`) leaves no trigger behind, as today.
+    `submitted:<hex>`; ADR 0021 item 2 amended as ADR 0024 says). With a
+    `TriggerID`, an existing run for it is returned as the report (no
+    new run) and a refused one (`ErrBusy`) leaves no trigger behind, as
+    today. **No `Submission.Principal`:** ADR 0024 says the standalone
+    and app hosts pass none, and a principal carried only in memory is
+    lost if the run is made but the host stops before `run_started`
+    (the scheduler and `drain` then activate it under the configured
+    principal). ADR 0021 item 1's amendment is stated in ADR 0030 as a
+    rule for hosts that authenticate responders (Morris): the
+    responder's principal must be durable with the run before its first
+    activation (in the host's own run index, or derived on every
+    activation from the run record's trigger, whose payload the host
+    built and whose `by` it authenticated), and every activation path
+    must restore it; the library adds a field when a host of its own
+    needs one (#32 if the app host does), with a shutdown/reopen test.
 21. `Host.Respond(ctx, requestID, value, operator) (Report, error)`:
     `FindRequest`, check the request belongs to an instance this host
     serves and that its handler is in `Program.Submitted`, open
@@ -182,6 +211,9 @@ pattern this follows), ADR 0011 (schema subset), ADR 0016 (telemetry).
   schema match and mismatch; unknown type/field.
 - store: storetest RunByTrigger over memory, file, wire (memory and
   file), pgstore (when the DSN is set).
+- agent: RunRequests and OpenRequests paging (cursor, more, answered
+  ones excluded); request ID encoded-length check with a dot-heavy run
+  ID (raw short, encoded over 240).
 - standalone: Respond end to end (open, answer, repeat answer finds the
   run, busy leaves open, invalid value refused, unknown request).
 
