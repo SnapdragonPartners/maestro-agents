@@ -42,8 +42,10 @@ and run-linked published artifacts (`Transition.Publish`,
 `Result.Publish`, ADR 0029), and generic requests and responses with
 display blocks (`Transition.Requests`, `Result.Requests`, the `blocks`
 package, `Host.Respond`, ADR 0030).
-Next are the external contract's last gap, the multi-agent host with
-bundles and the app process contract (#32), and a small example agent
+Next are the multi-agent host with bundles and the app process
+contract (#32), the external contract's remaining gaps after it being
+schedule triggers (#33) and the in-run wait with headless hosts (#34),
+and a small example agent
 to exercise the standalone host end to end (#39). The
 requirements are in [docs/requirements.md](docs/requirements.md), and
 what the MVP built of them in [docs/MVP.md](docs/MVP.md). The run model,
@@ -237,7 +239,9 @@ Load-bearing decisions so far:
   activity from the store-stamped `store.Entry.At`, the lease judged
   live by the store's clock, `store.Ownership.AsOf`, requests the
   run's open ones, ADR 0030, artifacts the run's publications, ADR 0029), and `agent.InstanceStatus` an
-  `InstanceReport`, both bounded by a run, not the instance's history,
+  `InstanceReport` (its `requests` those of the newest page of runs,
+  with `requests_truncated`), a run's status bounded by its run and an
+  instance's by one page of runs, never the instance's history,
   over `Reader.Runs(instance, RunQuery)`: paged by `After` run ID,
   `Newest` first or oldest, filtered by `Status`, `Limit` zero the
   store's default and capped, returning whether more follow); and
@@ -254,9 +258,10 @@ Load-bearing decisions so far:
   (`*filestore.UnclaimedArtifactsError`; `WithArtifactOwners` states
   owners), which the standalone host passes; and requests and
   responses (built, ADR 0030, below); plus planned gaps, each its own
-  issue: an agent module's `Bundle`; and the app process contract
+  issue: an agent module's `Bundle` and the app process contract
   (`MAESTRO_AGENTS_SESSION_TOKEN`, `-addr` with port 0, one JSON ready
-  line on stdout, `/healthz`, SIGTERM)
+  line on stdout, `/healthz`, SIGTERM), both #32; schedule triggers
+  (MODE-4, #33); and the in-run wait with headless hosts (STM-8, #34)
 - MCP-served tools (TOOL-6, ADR 0025, Proposed): an agent type grants a
   served tool with `agent.ServedTool[D](source, name, effect, contract)`
   beside its own (its effect and contract the type's, never the

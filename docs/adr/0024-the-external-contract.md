@@ -203,7 +203,8 @@ consumer-facing reference is [docs/contract.md](../contract.md).
      default page, a negative one is `ErrInvalid`, and a store may cap
      it, returning fewer runs with more still set. Checkpoints cannot
      stand in for it: a run refused at its start ends without one.
-   - Both are bounded by a run, never by an instance's history. The
+   - A run's status is bounded by its run, and an instance's by one
+     page of runs (ADR 0030, item 16), never by an instance's history. The
      last succeeded and last failed runs are each one newest-first,
      filtered page of one, which a host store answers from an index on
      (instance, status, creation time, run ID); nothing records them
@@ -236,7 +237,9 @@ consumer-facing reference is [docs/contract.md](../contract.md).
      contract change and gets an ADR.
    - **As built (#27):** `agent.Status` returns `agent.RunStatus`, and
      `agent.InstanceStatus` returns `agent.InstanceReport`; requests are
-     the run's open ones since #31 (ADR 0030), and artifacts are the run's publications
+     the run's open ones since #31 (ADR 0030), and an instance's those
+     of its newest page of runs, with `requests_truncated` when older
+     runs were not read; artifacts are the run's publications
      since #30 (ADR 0029). A run's current state
      is shown only while it is not terminal, with its kind from the
      checkpoint, which now records it (`state_kind`, the manifest's
