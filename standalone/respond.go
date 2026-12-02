@@ -54,6 +54,11 @@ func (h *host) respond(ctx context.Context, a Answer) (Report, error) {
 	case !h.submitted[req.Handler]:
 		return Report{}, fmt.Errorf("%w: request %q's handler %q is not one the program submits", ErrInvalid, req.ID, req.Handler)
 	}
+	// A request already answered reports its handler's run, whatever this
+	// answer holds (submit checks again under the lock before making one).
+	if rep, ok, aerr := h.answered(ctx, &req); aerr != nil || ok {
+		return rep, aerr
+	}
 	if err = agent.CheckResponse(&req, a.Value); err != nil {
 		return Report{}, fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
@@ -64,4 +69,14 @@ func (h *host) respond(ctx context.Context, a Answer) (Report, error) {
 		return Report{}, fmt.Errorf("%w: encode the response: %w", ErrInvalid, err)
 	}
 	return h.submit(ctx, Submission{AgentType: req.Handler, Instance: req.Instance, Payload: payload, TriggerID: req.ID})
+}
+
+// answered reports the run of a request's handler, if it exists, under the
+// request instance's lock.
+func (h *host) answered(ctx context.Context, req *agent.Request) (Report, bool, error) {
+	if err := h.locks.lock(ctx, req.Instance); err != nil {
+		return Report{}, false, fmt.Errorf("standalone: waiting for instance %s: %w", req.Instance, err)
+	}
+	defer h.locks.unlock(req.Instance)
+	return h.existingRun(ctx, &Submission{AgentType: req.Handler, Instance: req.Instance, TriggerID: req.ID})
 }

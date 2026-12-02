@@ -134,6 +134,14 @@ func TestRespond(t *testing.T) {
 	if err != nil || again.Activated || again.Run != rep.Run || again.Status != store.StatusSucceeded {
 		t.Fatalf("second response = %+v, %v; want the first one's run, not activated", again, err)
 	}
+	// Whatever a later answer holds, even one the schema refuses or none,
+	// it reports the first one's run.
+	for _, v := range []json.RawMessage{json.RawMessage(`{"ok":"yes"}`), nil} {
+		late, lerr := h.Respond(ctx, Answer{Request: id, Value: v})
+		if lerr != nil || late.Activated || late.Run != rep.Run {
+			t.Fatalf("late response %s = %+v, %v; want the first one's run", v, late, lerr)
+		}
+	}
 	if len(a.responses) != 1 {
 		t.Fatalf("the handler ran again: %+v", a.responses)
 	}

@@ -279,6 +279,8 @@ func TestRequestRefusedFromCodeState(t *testing.T) {
 		"per row: top level an array":      {build: one(perRow(`{"type":"array","properties":{"t":{"properties":{"r1":{},"r2":{}}}}}`)), want: "admits an object"},
 		"per row: top level enum":          {build: one(perRow(`{"enum":[1],"properties":{"t":{"properties":{"r1":{},"r2":{}}}}}`)), want: "admits an object"},
 		"per row: table property const":    {build: one(perRow(`{"properties":{"t":{"const":1,"properties":{"r1":{},"r2":{}}}}}`)), want: "not an object schema"},
+		"per row: required not a row":      {build: one(perRow(`{"properties":{"t":{"properties":{"r1":{},"r2":{}},"required":["r1","x"]}}}`)), want: `requires "x"`},
+		"schema repeated key":              {build: one(func(r *agent.Request) { r.ResponseSchema = json.RawMessage(`{"type":"string","type":"object"}`) }), want: "repeated"},
 		"too many": {build: func(_ *agent.Env, n int) ([]agent.Request, []agent.Publication, error) {
 			if n == 0 {
 				return []agent.Request{review(0)}, nil, nil
@@ -511,7 +513,7 @@ func TestCheckAndDecodeResponse(t *testing.T) {
 	if err := agent.CheckResponse(&req, json.RawMessage(`{"ok":true}`)); err != nil {
 		t.Fatal(err)
 	}
-	for _, v := range []string{`{}`, `{"ok":"yes"}`, `[]`, `not json`} {
+	for _, v := range []string{`{}`, `{"ok":"yes"}`, `[]`, `not json`, `{"ok":false,"ok":true}`, `{"ok":true,"x":{"a":1,"a":2}}`} {
 		if err := agent.CheckResponse(&req, json.RawMessage(v)); !errors.Is(err, agent.ErrInvalidResponse) {
 			t.Errorf("CheckResponse(%s) = %v, want ErrInvalidResponse", v, err)
 		}

@@ -584,7 +584,9 @@ carries the typed name in `operator`, as attribution only.
    - *Between runs*: the run finishes, and its requests stay open.
    - *In the run* (STM-8, planned, #34): the run is `waiting`.
 3. **Answer, once.** The host checks the value with
-   `agent.CheckResponse(&req, value)`, then submits a run of `handler`
+   `agent.CheckResponse(&req, value)` (the schema, and no key repeated
+   in any object, which the handler's strict decode would refuse), then
+   submits a run of `handler`
    on the request's instance, with the response as its payload and
    **the request's ID as its trigger ID**. `CreateRun` is conditional
    on (instance, trigger ID), so a second answer finds the first one's
@@ -664,7 +666,8 @@ Each block has a `type` and only that type's fields:
   schema has `properties.<table id>`, an object schema whose
   `properties` are exactly the table's row IDs, each with its own
   constraint; it and the schema's top level must admit an object (a
-  `type`, if given, including `object`, and no `enum` or `const`). That covers a pipeline's batch of unmatched accounts and a
+  `type`, if given, including `object`, and no `enum` or `const`), and
+  the table's `required`, if any, names only row IDs. That covers a pipeline's batch of unmatched accounts and a
   batch of records to review alike:
 
   ```json

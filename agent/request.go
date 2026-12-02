@@ -136,8 +136,39 @@ func CheckResponse(req *Request, value json.RawMessage) error {
 	if err != nil {
 		return fmt.Errorf("%w: request %q: schema: %w", ErrInvalidRequest, req.ID, err)
 	}
+	// The handler reads the value with DecodeResponse, which refuses a
+	// repeated key; a value it could not read is no answer.
+	if err := checkStrictJSON(value); err != nil {
+		return fmt.Errorf("%w: request %q: %w", ErrInvalidResponse, req.ID, err)
+	}
 	if err := s.Validate(value); err != nil {
 		return fmt.Errorf("%w: request %q: %w", ErrInvalidResponse, req.ID, err)
+	}
+	return nil
+}
+
+// checkResponseSchema checks a request's response schema: present,
+// within ADR 0011's subset, and readable by DecodeResponse, which refuses
+// a repeated key anywhere in the payload that embeds it.
+func checkResponseSchema(schema json.RawMessage) error {
+	if len(schema) == 0 {
+		return fmt.Errorf("%w: no response schema", ErrInvalidRequest)
+	}
+	if err := checkStrictJSON(schema); err != nil {
+		return fmt.Errorf("%w: response schema: %w", ErrInvalidRequest, err)
+	}
+	if _, err := jsonschema.Compile(schema); err != nil {
+		return fmt.Errorf("%w: response schema: %w", ErrInvalidRequest, err)
+	}
+	return nil
+}
+
+// checkStrictJSON refuses raw JSON that strictjson.Decode, and so
+// DecodeResponse, would refuse: a key repeated in any object.
+func checkStrictJSON(raw json.RawMessage) error {
+	var v json.RawMessage
+	if err := strictjson.Decode(raw, &v); err != nil {
+		return fmt.Errorf("%w", err)
 	}
 	return nil
 }
@@ -219,11 +250,8 @@ func (a *activation) checkRequest(r *Request, pubs []Publication) error {
 	if err := checkRequestText("prompt", r.Prompt, MaxRequestPrompt, true); err != nil {
 		return err
 	}
-	if len(r.ResponseSchema) == 0 {
-		return fmt.Errorf("%w: no response schema", ErrInvalidRequest)
-	}
-	if _, err := jsonschema.Compile(r.ResponseSchema); err != nil {
-		return fmt.Errorf("%w: response schema: %w", ErrInvalidRequest, err)
+	if err := checkResponseSchema(r.ResponseSchema); err != nil {
+		return err
 	}
 	r.ResponseSchema = compactJSON(r.ResponseSchema)
 	artifacts, perRow, err := blocks.Validate(r.Body)
@@ -305,6 +333,13 @@ func checkPerRow(schema json.RawMessage, perRow []blocks.PerRow) error {
 				return fmt.Errorf("%w: the response schema's property %q has no property for row %q", ErrInvalidRequest, pr.Table, row)
 			}
 		}
+		// The renderer's answer holds the row IDs and nothing else, so a
+		// required name outside them could never be met.
+		for _, name := range prop.Required {
+			if !slices.Contains(pr.Rows, name) {
+				return fmt.Errorf("%w: the response schema's property %q requires %q, which is not a row", ErrInvalidRequest, pr.Table, name)
+			}
+		}
 	}
 	return nil
 }
@@ -313,6 +348,7 @@ func checkPerRow(schema json.RawMessage, perRow []blocks.PerRow) error {
 type objectSchema struct {
 	Properties map[string]json.RawMessage `json:"properties"`
 	Type       json.RawMessage            `json:"type"`
+	Required   []string                   `json:"required"`
 	Enum       json.RawMessage            `json:"enum"`
 	Const      json.RawMessage            `json:"const"`
 }

@@ -73,7 +73,9 @@ items 6, 13 and 17 below.
    `state_error` from a code state, `tool_error` from a tool):
    - a title of 1 to 200 bytes, a prompt of at most 4 KiB, valid UTF-8,
      with no control characters except newline and tab in the prompt;
-   - a response schema, required, that compiles in ADR 0011's subset;
+   - a response schema, required, that compiles in ADR 0011's subset,
+     with no key repeated in any object (`DecodeResponse`, which reads
+     the payload that embeds it, refuses one);
    - a body that version 1 accepts (item 8);
    - every artifact the body names published by the run, in this step or
      before: that links it to the instance (ADR 0024 item 9), so the host
@@ -127,7 +129,8 @@ items 6, 13 and 17 below.
    schema** (the form ADR 0024 left open): `properties.<table id>` is an
    object schema whose `properties` are exactly the table's row IDs, and
    both it and the schema's top level admit an object (a `type`, if
-   given, including `object`, and no `enum` or `const`), so the answer a
+   given, including `object`, and no `enum` or `const`), and the table's
+   `required`, if any, names only row IDs, so the answer a
    renderer builds is one the schema can accept. A
    renderer offers an answer per row, and the schema still decides what
    each row accepts, so a pipeline's batch of unmatched accounts and a
@@ -147,7 +150,9 @@ items 6, 13 and 17 below.
 11. **A response is checked against its request's schema**,
     `agent.CheckResponse`, the authority on what may be answered. A
     host checks every response with it before submitting the handler's
-    run.
+    run. It also refuses a value with a key repeated in any object,
+    which the schema's validator would pass but the handler's
+    `DecodeResponse` could not read.
 12. **The handler's payload is `agent.Response`**: the whole request as
     opened, the value, `by` (the principal the host authenticated),
     `at`, and `operator`, a typed name kept as attribution only. The
@@ -175,7 +180,8 @@ items 6, 13 and 17 below.
     hold is `ErrInvalid` before anything is written; without one, the
     host draws `submitted:<hex>` as before. `Host.Respond(ctx, Answer)`
     finds the request (`ErrNoRequest` if none), refuses a handler the
-    program does not submit, checks the value (`ErrInvalid` wrapping
+    program does not submit, reports the handler's run if it already
+    exists, whatever the new answer holds, checks the value (`ErrInvalid` wrapping
     `agent.ErrInvalidResponse`), and submits the handler on the
     request's instance with the request's ID as its trigger ID, `by`
     the configured principal and `at` the host's clock. A second answer
