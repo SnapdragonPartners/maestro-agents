@@ -276,6 +276,12 @@ type Result[D any] struct {
 	// publication ADR 0029 item 3 refuses fails the run with
 	// ReasonToolError.
 	Publish []Publication
+	// Requests are requests the run opens (ADR 0030), for a tool whose
+	// contract is ContractAtomicLocal only, committed with the call's
+	// result, each a request_opened entry after the result's and its
+	// publications' entries. A request ADR 0030 refuses fails the run with
+	// ReasonToolError.
+	Requests []Request
 	// IsError marks a result the model should correct.
 	IsError bool
 }
@@ -463,14 +469,15 @@ func compactJSON(raw json.RawMessage) json.RawMessage {
 
 type erasedResult struct {
 	// failure classifies a served call's failure (ADR 0025, item 6).
-	failure Failure
-	content string
-	to      string
-	data    json.RawMessage
-	parts   []llms.ContentPart
-	ops     []store.Op
-	publish []Publication
-	isError bool
+	failure  Failure
+	content  string
+	to       string
+	data     json.RawMessage
+	parts    []llms.ContentPart
+	ops      []store.Op
+	publish  []Publication
+	requests []Request
+	isError  bool
 }
 
 func eraseModel[D any](ms *ModelState[D], typeVersion string, skills []*skill) *erasedModel {
@@ -532,7 +539,7 @@ func eraseModel[D any](ms *ModelState[D], typeVersion string, skills []*skill) *
 			if err != nil {
 				return erasedResult{}, err
 			}
-			out := erasedResult{content: res.Content, parts: res.Parts, to: res.To, ops: res.Ops, publish: res.Publish, isError: res.IsError}
+			out := erasedResult{content: res.Content, parts: res.Parts, to: res.To, ops: res.Ops, publish: res.Publish, requests: res.Requests, isError: res.IsError}
 			if res.To != "" {
 				if out.data, err = marshalData(res.Data); err != nil {
 					return erasedResult{}, err

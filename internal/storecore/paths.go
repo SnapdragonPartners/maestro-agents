@@ -138,8 +138,10 @@ const linksMarkerPath = "format/artifact-links.json"
 func triggerDir(inst string) string { return "triggers/" + inst }
 
 // CheckID reports whether id can name a record in the memory or file store:
-// valid text whose encoded form fits one path component. A host that
-// derives an ID checks it before writing anything under it.
+// valid text whose encoded form fits one path component (ADR 0006, item
+// 12). A host that derives an ID checks it before writing anything under
+// it, and the agent runtime checks each request ID with it (ADR 0030), so
+// the rules cannot drift. Its error wraps store.ErrInvalid.
 func CheckID(what, id string) error {
 	_, err := component(what, id)
 	return err

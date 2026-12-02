@@ -55,6 +55,7 @@ Contents:
 | `Controller.Activate(ctx, ActivationInput)` | exists ([ADR 0007](adr/0007-agent-types-and-the-run-controller.md)) | Run a claimed run up to `MaxSteps` steps, or to its end. |
 | `ControlPlane.RequestCancel(ctx, run, cause)`, `Reader.CancelRequest(run)` | exists ([ADR 0024](adr/0024-the-external-contract.md), item 6) | Stop a run, whoever is executing it (below). |
 | `agent.Status(ctx, reader, run)`, `agent.InstanceStatus(ctx, reader, instance)`, `Reader.Runs(ctx, instance, RunQuery)` | exists ([ADR 0024](adr/0024-the-external-contract.md), item 7) | A run's or an instance's derived status, and an instance's runs paged: section 2. |
+| `agent.FindRequest`, `agent.CheckResponse`, `agent.RunRequests`, `agent.OpenRequests`, `Reader.RunByTrigger(ctx, instance, triggerID)` | exists ([ADR 0030](adr/0030-requests-responses-and-display-blocks.md)) | Read a request, check a response, and find open requests; a request is open until a run exists for its ID as the trigger ID: section 4. |
 
 `ActivationInput` (exists) carries:
 
@@ -269,8 +270,9 @@ Key order carries no meaning. The fields:
   committed, by the store's clock (`store.Entry.At`), or the run
   record's latest change if that is later.
 - `requests`: the run's open requests (section 4: `id`, `kind`,
-  `title`). Always `[]` until #31; a run that succeeded may then still
-  have open requests: that is the between-runs wait.
+  `title`, `handler`), in record order: those no handler's run answers
+  yet. A run that succeeded may still have open requests: that is the
+  between-runs wait.
 - `artifacts`: the run's published artifacts (`name`, `media_type`,
   `digest`, `size`), in publication order (section 1, ADR 0029); while
   the run is not terminal, from its checkpoint and the entries after
@@ -297,7 +299,8 @@ continuously, such as data pipelines. It returns an
   "last_failed": null,
   "queued": {"oldest": "2026-11-19T18:03:00Z", "count": 2},
   "instance": "i-01",
-  "requests": []
+  "requests": [],
+  "requests_truncated": false
 }
 ```
 
@@ -305,10 +308,13 @@ continuously, such as data pipelines. It returns an
 null. `last_succeeded` and `last_failed` are its newest succeeded and
 failed runs (a cancelled run is neither), with `at` the run record's last
 change, or null. `queued` counts the queued triggers and gives the
-oldest's enqueue time. `requests` is the instance's open requests,
-always `[]` until #31.
+oldest's enqueue time. `requests` is the open requests of the
+instance's newest page of runs (`Runs`, newest first, the store's
+default page size), and `requests_truncated` is true when older runs
+were not read; `agent.OpenRequests` walks them all (section 4).
 
-Both are bounded by a run, never by the instance's history. The last
+A run's status is bounded by its run, and an instance's by one page of
+runs (ADR 0030, item 16), never by the instance's history. The last
 succeeded and failed runs come from the reader's
 `Runs(ctx, instance, store.RunQuery)`, which pages an instance's runs by
 creation time and then run ID:
@@ -490,54 +496,73 @@ against the client over the memory and file stores.
 This carries the store only. Running an agent across a process boundary
 is MODE-8, which is not built.
 
-## 4. Requests and responses (planned, #31)
+## 4. Requests and responses (exists, ADR 0030)
 
 A run asks for something with a **request** and gets back a
 **response**. The model is generic: an approval, a choice, a question or
 a review all use it, whatever the agent. Hosts render requests from
-data. A custom renderer is optional (section 5).
+data, the display blocks below. The decisions are
+[ADR 0030](adr/0030-requests-responses-and-display-blocks.md).
 
 ### A request
 
 ```json
 {
+  "opened_at": "2026-11-19T18:04:11Z",
   "id": "r-01.7.0",
   "run": "r-01",
   "instance": "i-01",
   "kind": "review",
   "title": "Review the extracted records",
   "prompt": "Check each record against the statement and approve or correct it.",
-  "blocks_version": 1,
-  "body": [ /* display blocks, below */ ],
-  "response_schema": { /* JSON Schema, the manifest subset (ADR 0011) */ },
   "handler": "addepar-review",
-  "opened_at": "2026-11-19T18:04:11Z"
+  "response_schema": { /* JSON Schema, the manifest subset (ADR 0011) */ },
+  "body": [ /* display blocks, below */ ],
+  "blocks_version": 1
 }
 ```
 
-- **`id`** comes from the run's action identity: unique, and stable
-  across recovery.
+- **`id`** is `<run>.<step>.<n>`: unique in the store, stable across
+  recovery, and the handler's run's trigger ID. The run is everything
+  before its last two fields; `agent.FindRequest(ctx, reader, id)`
+  reads a request by its ID, with `opened_at` the commit time of its
+  `request_opened` entry.
 - **`kind`** is one of:
   - `approval`: yes or no on a stated action;
   - `choice`: one or more of the stated options;
   - `input`: a value the requester asks the responder to supply;
   - `review`: a judgement on presented content, possibly with
     corrections.
+- **`title`** is 1 to 200 bytes, **`prompt`** at most 4 KiB (newlines
+  and tabs allowed), and the whole request at most 1 MiB encoded. A run
+  opens at most 100.
 - **`response_schema`** is the authority on what may be answered. No
   renderer may offer more than it accepts. A responder never rewrites
   the requested action unless the request asks for input.
 - **`handler`** is the submitted agent type that runs on the response.
   The requesting type's manifest declares which kinds it opens and
-  which handlers they use.
+  which handler each uses (`Type.Requests`, the manifest's `requests`);
+  the runtime refuses any other, and a host checks that it can submit
+  each handler (the standalone host refuses a configuration whose
+  handler is not in `Program.Submitted`).
+
+Agent code opens a request in `Transition.Requests` (a code state) or
+`Result.Requests` (an `atomic_local` tool), as it publishes an artifact
+(section 1). A request the runtime refuses fails the run with
+`state_error` or `tool_error`.
 
 ### A response
 
+The handler's run is submitted with an `agent.Response` as its trigger
+payload, which it reads with `agent.DecodeResponse(env)`:
+
 ```json
 {
-  "request": "r-01.7.0",
-  "value": { /* accepted by response_schema */ },
+  "at": "2026-11-19T18:20:03Z",
   "by": "user:erik@example.com",
-  "at": "2026-11-19T18:20:03Z"
+  "operator": "Erik",
+  "value": { /* accepted by response_schema */ },
+  "request": { /* the request, as above */ }
 }
 ```
 
@@ -545,40 +570,66 @@ data. A custom renderer is optional (section 5).
 agent's architect answers its coder). **The host decides who may answer
 a request** (Morris: only the run's principal), and `by` is the
 principal the host authenticated, never a value a client supplies. The
-handler's run takes that principal as its own. A host that
-authenticates only a session (the app host) uses its configured
-principal for `by` and the handler's run, and carries the typed
-operator name as attribution only.
+handler's run takes that principal as its own; a host that passes a
+responder's principal makes it durable with the run before its first
+activation and restores it on every activation (ADR 0030, item 13). A
+host that authenticates only a session (the standalone and app hosts)
+uses its configured principal for `by` and the handler's run, and
+carries the typed name in `operator`, as attribution only.
 
 ### Lifecycle
 
 1. **Open.** A step appends a `request_opened` entry to the execution
    record, committed with the step. The run's status lists the request.
 2. **Wait.**
-   - *Between runs* (built first): the run finishes, and its requests
-     stay open.
+   - *Between runs*: the run finishes, and its requests stay open.
    - *In the run* (STM-8, planned, #34): the run is `waiting`.
-3. **Answer, once.** The host checks the value against the schema, then
-   submits a run of `handler` on the request's instance, with the
-   response as its payload and **the request's ID as its trigger ID**.
-   `CreateRun` is conditional on (instance, trigger ID), so a second
-   answer finds the first one's run and changes nothing. If the
-   instance has an unfinished run, no run is made and the request stays
-   open: the host retries, or asks the responder to try again. A request
-   is closed once that run exists.
+3. **Answer, once.** The host checks the value with
+   `agent.CheckResponse(&req, value)` (the schema, and no key repeated
+   in any object, which the handler's strict decode would refuse), then
+   submits a run of `handler`
+   on the request's instance, with the response as its payload and
+   **the request's ID as its trigger ID**. `CreateRun` is conditional
+   on (instance, trigger ID), so a second answer finds the first one's
+   run and changes nothing. If the instance has an unfinished run, no
+   run is made and the request stays open: the host retries, or asks
+   the responder to try again. A request is closed once that run
+   exists: `agent.RequestOpen` asks the reader's
+   `RunByTrigger(instance, request ID)`.
 4. **Continue.** The handler's run acts on the response. If it needs
    another answer, for instance on a correction to review again, it
    opens a new request.
 
-**Headless hosts** declare it when configured. They leave requests open
-and visible in the status. Once STM-8 exists, a run that would wait in
-such a host ends instead.
+The standalone host does all of step 3 with
+`Host.Respond(ctx, standalone.Answer{Request, Value, Operator})`:
+`ErrNoRequest` for an unknown ID, `ErrInvalid` (wrapping
+`agent.ErrInvalidResponse`) for a value the schema refuses, `ErrBusy`
+for an instance with an unfinished run, and otherwise the handler run's
+report (`activated` false when the request was already answered).
+`Submission.TriggerID` gives any submission that identity.
+
+**Finding open requests.** A run's status lists its own, and an
+instance's status those of its newest page of runs (section 2). A host
+that keeps an index of every open request builds and reconciles it from
+the record, never from telemetry alone, which is best-effort:
+`agent.RunRequests(ctx, reader, run)` returns every request a run
+opened, and `agent.OpenRequests(ctx, reader, instance, query)` pages an
+instance's runs exactly as `Runs` does and returns
+`{"next", "requests", "more"}`, `next` the last run it scanned (the next
+query's `After`, set even when the page had no open requests). A
+`request_opened` telemetry event (`request`, `request_kind`, `handler`;
+the title in `detail`, through the redactor) is a hint to refresh.
+
+**Headless hosts** (planned, #34) will declare it when configured. Until
+the in-run wait exists, a host with nobody to answer leaves requests
+open and visible in the status, which is all a declaration would do.
 
 ### Display blocks, version 1
 
-A body is a list of blocks. Every host renders every block. A host that
-meets a `blocks_version` it does not know shows the title and prompt,
-and says the body needs a newer host.
+A body is a list of blocks from the public package `blocks`. Every host
+renders every block. A host that meets a `blocks_version` it does not
+know shows the title and prompt, and says the body needs a newer host.
+Each block has a `type` and only that type's fields:
 
 ```json
 {"type": "text", "text": "Three records failed check 4."}
@@ -602,20 +653,37 @@ and says the body needs a newer host.
  "source": {"artifact": "<sha256 hex>", "page": 3,
             "boxes": [[72.0, 410.5, 188.2, 422.0]]}}
 {"type": "citation", "id": "c2", "source": {"document": "sharepoint:item:01ABC"}}
-{"type": "citation", "id": "c3", "source": {"url": "https://example.com/report"}}
+{"type": "citation", "id": "c3", "label": "Report", "source": {"url": "https://example.com/report"}}
 ```
 
-- A table with `answer_per_row` is answered row by row. The response
-  schema then has an object property keyed by row ID. That covers a
-  pipeline's batch of unmatched accounts and a batch of records to
-  review alike.
+- IDs (table, column, row, citation) are 1 to 64 bytes of
+  `[A-Za-z0-9._-]`; a table or citation ID is used once in a body, and a
+  row cites only citations in the same body. `align` is `left`
+  (default), `right` or `center`. A `code` block has exactly one of
+  `text` or `artifact`; a citation's source exactly one of `artifact`,
+  `document` or `url`. Limits: 256 blocks, 1000 rows and 50 columns a
+  table.
+- **A table with `answer_per_row` is answered row by row**: the response
+  schema has `properties.<table id>`, an object schema whose
+  `properties` are exactly the table's row IDs, each with its own
+  constraint; it and the schema's top level must admit an object (a
+  `type`, if given, including `object`, and no `enum` or `const`), and
+  the table's `required`, if any, names only row IDs. That covers a pipeline's batch of unmatched accounts and a
+  batch of records to review alike:
+
+  ```json
+  {"type": "object", "properties": {"records": {"type": "object",
+    "properties": {"rec-03": {"enum": ["approve", "reject"]}}}}}
+  ```
+
+- An `artifact` (a citation's or a code block's) is a digest the run
+  published (section 1), in the same step or before, so the host reads
+  it with the run's instance and knows its name and media type.
 - A citation's `document` is resolved by the host (Morris resolves
   SharePoint items, for example). Boxes are in PDF points, from the
-  page's top-left corner.
-- The exact JSON is finalised with the requests issue, which may
-  refine this first version before it ships.
+  page's top-left corner. A `url` is absolute `http` or `https`.
 
-## 5. What an agent module exports (planned, #31)
+## 5. What an agent module exports (planned, #32)
 
 Each agent is a Go module of its own (in `morris-agents`). It exports a
 `Bundle`:

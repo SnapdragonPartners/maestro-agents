@@ -247,6 +247,7 @@ func (c *Config) Validate(p *Program) error {
 		errs = append(errs, budgetErrors(b.Problems())...)
 	}
 	errs = append(errs, c.validateSubmitted(p)...)
+	errs = append(errs, c.validateHandlers(p)...)
 	errs = append(errs, c.Budgets.validate()...)
 	errs = append(errs, c.validateModel(p, &m)...)
 	errs = append(errs, c.Store.validate()...)
@@ -334,6 +335,32 @@ func (c *Config) validateSubmitted(p *Program) []error {
 				errs = append(errs, fmt.Errorf("submitted agent type %q must take no configuration: %s", t, sp.Detail))
 			default:
 				errs = append(errs, fmt.Errorf("submitted agent type %q: %s", t, sp.Detail))
+			}
+		}
+	}
+	return errs
+}
+
+// validateHandlers checks that every request kind the configured and
+// submitted agent types declare names a handler the program submits (ADR
+// 0030), so each response the host takes has a run to start.
+func (c *Config) validateHandlers(p *Program) []error {
+	if p.Registry == nil {
+		return nil
+	}
+	submitted := map[string]bool{}
+	for _, t := range p.Submitted {
+		submitted[t] = true
+	}
+	var errs []error
+	for _, t := range append([]string{c.AgentType}, p.Submitted...) {
+		m, ok := p.Registry.Manifest(t)
+		if !ok {
+			continue // reported elsewhere
+		}
+		for _, rk := range m.Requests {
+			if !submitted[rk.Handler] {
+				errs = append(errs, fmt.Errorf("agent type %q's %s requests name handler %q, which the program does not submit (Program.Submitted)", t, rk.Kind, rk.Handler))
 			}
 		}
 	}

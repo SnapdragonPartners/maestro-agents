@@ -1,6 +1,6 @@
 # 0026. The store's wire form
 
-- **Status:** Proposed; amended by ADR-0028, ADR-0029
+- **Status:** Proposed; amended by ADR-0028, ADR-0029, ADR-0030
 - **Date:** 2026-11-26
 
 ## Context

@@ -1223,10 +1223,7 @@ func (r *modelRun) checkResult(tool *erasedTool, res *erasedResult) error {
 	if len(res.ops) > 0 && tool.contract != ContractAtomicLocal {
 		return errors.New("result carries object operations, which only an atomic local transaction may")
 	}
-	if len(res.publish) > 0 && tool.contract != ContractAtomicLocal {
-		return errors.New("result carries publications, which only an atomic local transaction may (ADR 0029)")
-	}
-	if err := r.a.checkPublished(res.publish); err != nil {
+	if err := r.checkResultRecords(tool, res); err != nil {
 		return err
 	}
 	for i, op := range res.ops {
@@ -1241,6 +1238,27 @@ func (r *modelRun) checkResult(tool *erasedTool, res *erasedResult) error {
 		}
 	}
 	return checkParts(res.content, res.parts)
+}
+
+// checkResultRecords checks a result's publications (ADR 0029) and
+// requests (ADR 0030), which only an atomic local transaction may carry,
+// and gives the requests their IDs.
+func (r *modelRun) checkResultRecords(tool *erasedTool, res *erasedResult) error {
+	if len(res.publish) > 0 && tool.contract != ContractAtomicLocal {
+		return errors.New("result carries publications, which only an atomic local transaction may (ADR 0029)")
+	}
+	if err := r.a.checkPublished(res.publish); err != nil {
+		return err
+	}
+	if len(res.requests) > 0 && tool.contract != ContractAtomicLocal {
+		return errors.New("result carries requests, which only an atomic local transaction may (ADR 0030)")
+	}
+	reqs, err := r.a.prepareRequests(r.turn.step, res.requests, res.publish)
+	if err != nil {
+		return err
+	}
+	res.requests = reqs
+	return nil
 }
 
 // commitResult commits a call's result with its operations and, for a
@@ -1259,6 +1277,7 @@ func (r *modelRun) commitResult(ctx context.Context, i int, tool *erasedTool, re
 		Failure: res.failure,
 	})
 	b.publish(t.step, res.publish)
+	b.open(t.step, res.requests)
 	prev := t.results[i]
 	t.results[i] = rec
 	var (

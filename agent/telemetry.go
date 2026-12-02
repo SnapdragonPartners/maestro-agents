@@ -62,6 +62,12 @@ type Event struct {
 	Digest    string `json:"digest,omitempty"`
 	MediaType string `json:"media_type,omitempty"`
 
+	// Request, RequestKind and Handler are a request_opened's (ADR 0030):
+	// the request's ID, kind and handler; its title is Detail.
+	Request     string `json:"request,omitempty"`
+	RequestKind string `json:"request_kind,omitempty"`
+	Handler     string `json:"handler,omitempty"`
+
 	// Owner is an activation_started's claimant.
 	Owner string `json:"owner,omitempty"`
 
@@ -71,8 +77,8 @@ type Event struct {
 	Namespace   string `json:"namespace,omitempty"`
 
 	// Detail is free text that may quote content: an outcome's detail, a
-	// model failure's message, a permission's reason or a published
-	// artifact's name. It is cleared
+	// model failure's message, a permission's reason, a published
+	// artifact's name or a request's title. It is cleared
 	// before the event leaves unless the host's Redactor keeps it (ADR
 	// 0016, item 3).
 	Detail string `json:"detail,omitempty"`
@@ -251,6 +257,9 @@ var projections = map[string]projection{ //nolint:gochecknoglobals // a fixed ta
 	}),
 	EntryArtifactPublished: project(func(ev *Event, p *ArtifactPublished) {
 		ev.Digest, ev.MediaType, ev.Size, ev.Detail = p.Digest, p.MediaType, p.Size, p.Name
+	}),
+	EntryRequestOpened: project(func(ev *Event, p *RequestOpened) {
+		ev.Request, ev.RequestKind, ev.Handler, ev.Detail = p.Request.ID, p.Request.Kind, p.Request.Handler, p.Request.Title
 	}),
 	EntryOutcome: project(func(ev *Event, p *OutcomeEntry) {
 		ev.Status, ev.Reason, ev.Consumed, ev.Detail = p.Status, p.Reason, p.Consumed, p.Detail

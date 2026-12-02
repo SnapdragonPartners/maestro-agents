@@ -798,6 +798,20 @@ func (c *Client) ActiveRun(ctx context.Context, instance string) (store.Run, boo
 	return *out.Run, true, nil
 }
 
+// RunByTrigger returns the run made for an instance's trigger, if one
+// exists.
+func (c *Client) RunByTrigger(ctx context.Context, instance, triggerID string) (store.Run, bool, error) {
+	path, err := pathOf("instances", instance, "run-by-trigger", triggerID)
+	if err != nil {
+		return store.Run{}, false, err
+	}
+	var out activeRunResponse
+	if err = c.get(ctx, path, nil, &out); err != nil || out.Run == nil {
+		return store.Run{}, false, err
+	}
+	return *out.Run, true, nil
+}
+
 // Runs returns a page of an instance's runs.
 func (c *Client) Runs(ctx context.Context, instance string, q store.RunQuery) ([]store.Run, bool, error) {
 	path, err := pathOf("instances", instance, "runs")

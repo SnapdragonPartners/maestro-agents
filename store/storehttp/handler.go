@@ -138,6 +138,7 @@ func NewHandler(s store.Store, o HandlerOptions) (http.Handler, error) {
 		{h.cancelRequest, "GET /v1/runs/{run}/cancel", OpCancelRequest},
 		{h.ownership, "GET /v1/instances/{instance}/ownership", OpOwnership},
 		{h.activeRun, "GET /v1/instances/{instance}/active-run", OpActiveRun},
+		{h.runByTrigger, "GET /v1/instances/{instance}/run-by-trigger/{trigger}", OpRunByTrigger},
 		{h.triggers, "GET /v1/instances/{instance}/triggers", OpTriggers},
 		{h.runs, "GET /v1/instances/{instance}/runs", OpRuns},
 		{h.latestCheckpoint, "GET /v1/instances/{instance}/checkpoints/latest", OpLatestCheckpoint},
@@ -693,6 +694,18 @@ func (h *handler) activeRun(r *http.Request) (any, error) {
 		return nil, err
 	}
 	run, ok, err := h.s.ActiveRun(r.Context(), inst)
+	if err != nil || !ok {
+		return activeRunResponse{}, wrapStore(err)
+	}
+	return activeRunResponse{Run: &run}, nil
+}
+
+func (h *handler) runByTrigger(r *http.Request) (any, error) {
+	inst, err := h.instanceRead(r, OpRunByTrigger)
+	if err != nil {
+		return nil, err
+	}
+	run, ok, err := h.s.RunByTrigger(r.Context(), inst, r.PathValue("trigger"))
 	if err != nil || !ok {
 		return activeRunResponse{}, wrapStore(err)
 	}

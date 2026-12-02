@@ -60,8 +60,8 @@ type RunStatus struct {
 	Phase        Phase  `json:"phase"`
 	// Reason is a terminal run's RUN-3 reason, empty otherwise.
 	Reason store.Reason `json:"reason"`
-	// Requests are the run's open requests (ADR 0024, item 11); always
-	// empty until requests are built (#31).
+	// Requests are the run's open requests (ADR 0024 item 11, ADR 0030),
+	// in record order: those no handler's run answers yet.
 	Requests []RequestStatus `json:"requests"`
 	// Artifacts are the run's published artifacts (ADR 0024 item 10, ADR
 	// 0029), in publication order.
@@ -141,12 +141,13 @@ func (u *TimeUse) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// RequestStatus is an open request as a status lists it (ADR 0024, item
-// 11). Requests are not built yet (#31).
+// RequestStatus is a request as a status lists it (ADR 0024 item 11, ADR
+// 0030); FindRequest reads the whole request by its ID.
 type RequestStatus struct {
-	ID    string `json:"id"`
-	Kind  string `json:"kind"`
-	Title string `json:"title"`
+	ID      string `json:"id"`
+	Kind    string `json:"kind"`
+	Title   string `json:"title"`
+	Handler string `json:"handler"`
 }
 
 // ArtifactStatus is a published artifact as a status lists it (ADR 0024
@@ -235,6 +236,9 @@ func progress(ctx context.Context, r store.Reader, run *store.Run, st *RunStatus
 	if err := publishedStatus(cs, es, covered, st); err != nil {
 		return err
 	}
+	if err := requestsStatus(ctx, r, run, cs, es, covered, st); err != nil {
+		return err
+	}
 	var used Consumption
 	limits := started
 	switch {
@@ -318,6 +322,37 @@ func publishedStatus(cs *checkpointState, es []store.Entry, covered uint64, st *
 	return nil
 }
 
+// requestsStatus lists the run's open requests (ADR 0030): of the
+// checkpoint's and the entries after the one it covers, or every entry's
+// when the status read the whole record, those with no handler's run.
+func requestsStatus(ctx context.Context, r store.Reader, run *store.Run, cs *checkpointState, es []store.Entry, covered uint64, st *RunStatus) error {
+	all := make([]RequestStatus, 0, countEntries(es, EntryRequestOpened))
+	if cs != nil {
+		all = append(all, cs.Requests...)
+	}
+	for i := range es {
+		e := &es[i]
+		if e.Kind != EntryRequestOpened || (cs != nil && e.Seq <= covered) {
+			continue
+		}
+		req, err := entryRequest(e)
+		if err != nil {
+			return err
+		}
+		all = append(all, req.status())
+	}
+	for _, rs := range all {
+		_, answered, err := r.RunByTrigger(ctx, run.Instance, rs.ID)
+		if err != nil {
+			return err //nolint:wrapcheck // the caller adds its context
+		}
+		if !answered {
+			st.Requests = append(st.Requests, rs)
+		}
+	}
+	return nil
+}
+
 // tailConsumption is the run's consumption as of its latest entry: the
 // checkpoint's, charged the tail's model attempts as recovery charges them
 // (ADR 0009). A tail the fold refuses (the run ended between the reads, or
@@ -371,9 +406,13 @@ type InstanceReport struct {
 	// Queued are the instance's queued triggers.
 	Queued   QueuedTriggers `json:"queued"`
 	Instance string         `json:"instance"`
-	// Requests are the instance's open requests; always empty until
-	// requests are built (#31).
-	Requests []RequestStatus `json:"requests"`
+	// Requests are the open requests of the instance's newest runs (ADR
+	// 0030): one page of Reader.Runs, newest first, at the store's
+	// default page size, each run's in record order. It is bounded by
+	// that page, never the instance's history: RequestsTruncated reports
+	// that older runs were not read, and OpenRequests walks them all.
+	Requests          []RequestStatus `json:"requests"`
+	RequestsTruncated bool            `json:"requests_truncated"`
 }
 
 // RunSummary is a finished run as an instance's status names it: its ID,
@@ -393,7 +432,8 @@ type QueuedTriggers struct {
 
 // InstanceStatus derives an instance's status (ADR 0024, item 7): its
 // active run's status, its last succeeded and last failed runs (each one
-// newest-first, filtered query of Reader.Runs) and its queued triggers.
+// newest-first, filtered query of Reader.Runs), the open requests of its
+// newest runs (ADR 0030) and its queued triggers.
 // An instance the reader has no records of has an empty status.
 func InstanceStatus(ctx context.Context, r store.Reader, instance string) (InstanceReport, error) {
 	out := InstanceReport{Instance: instance, Requests: []RequestStatus{}}
@@ -421,6 +461,9 @@ func InstanceStatus(ctx context.Context, r store.Reader, instance string) (Insta
 			*last.dst = &RunSummary{Run: runs[0].ID, At: runs[0].UpdatedAt, Reason: runs[0].Reason}
 		}
 	}
+	if err = instanceRequests(ctx, r, instance, &out); err != nil {
+		return InstanceReport{}, wrap(err)
+	}
 	tr, err := r.Triggers(ctx, instance)
 	if err != nil {
 		return InstanceReport{}, wrap(err)
@@ -431,4 +474,35 @@ func InstanceStatus(ctx context.Context, r store.Reader, instance string) (Insta
 		out.Queued.Oldest = &t
 	}
 	return out, nil
+}
+
+// instanceRequests lists the open requests of the instance's newest page
+// of runs (ADR 0030): the active run's from its status, every other run's
+// from its record.
+func instanceRequests(ctx context.Context, r store.Reader, instance string, out *InstanceReport) error {
+	runs, more, err := r.Runs(ctx, instance, store.RunQuery{Newest: true})
+	if err != nil {
+		return err //nolint:wrapcheck // the caller adds its context
+	}
+	out.RequestsTruncated = more
+	for i := range runs {
+		if out.Active != nil && runs[i].ID == out.Active.Run {
+			out.Requests = append(out.Requests, out.Active.Requests...)
+			continue
+		}
+		reqs, err := RunRequests(ctx, r, runs[i].ID)
+		if err != nil {
+			return err
+		}
+		for j := range reqs {
+			open, err := RequestOpen(ctx, r, &reqs[j])
+			if err != nil {
+				return err
+			}
+			if open {
+				out.Requests = append(out.Requests, reqs[j].status())
+			}
+		}
+	}
+	return nil
 }

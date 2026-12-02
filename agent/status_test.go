@@ -388,7 +388,7 @@ func TestStatusJSON(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want2 := `"last_succeeded":null,"last_failed":null,"queued":{"oldest":null,"count":0},"instance":"inst-1","requests":[]}`
+	want2 := `"last_succeeded":null,"last_failed":null,"queued":{"oldest":null,"count":0},"instance":"inst-1","requests":[],"requests_truncated":false}`
 	if !strings.HasSuffix(string(inst), want2) || !strings.HasPrefix(string(inst), `{"active":{`) {
 		t.Errorf("instance status = %s", inst)
 	}

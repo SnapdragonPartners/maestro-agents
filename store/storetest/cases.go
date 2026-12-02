@@ -27,6 +27,7 @@ func cases() []testCase {
 		{name: "Claimable", fn: testClaimable},
 		{name: "CreateRun", fn: testCreateRun},
 		{name: "Runs", fn: testRuns},
+		{name: "RunByTrigger", fn: testRunByTrigger},
 		{name: "Triggers", fn: testTriggers},
 		{name: "CommitValidation", fn: testCommitValidation},
 		{name: "ForeignRecords", fn: testForeignRecords},

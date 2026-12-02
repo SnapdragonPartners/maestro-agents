@@ -108,6 +108,8 @@ func TestCallsFieldByField(t *testing.T) {
 			want: []storehttp.Call{inst(storehttp.OpOwnership, "inst-a")}},
 		{name: "ActiveRun", do: func() error { _, _, err := c.ActiveRun(ctx, "inst-a"); return err },
 			want: []storehttp.Call{inst(storehttp.OpActiveRun, "inst-a")}},
+		{name: "RunByTrigger", do: func() error { _, _, err := c.RunByTrigger(ctx, "inst-a", "t1"); return err },
+			want: []storehttp.Call{inst(storehttp.OpRunByTrigger, "inst-a")}},
 		{name: "LatestCheckpoint", do: func() error { _, _, err := c.LatestCheckpoint(ctx, "inst-a"); return err },
 			want: []storehttp.Call{inst(storehttp.OpLatestCheckpoint, "inst-a")}},
 		{name: "Checkpoint", do: func() error {

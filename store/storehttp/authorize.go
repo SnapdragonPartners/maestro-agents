@@ -39,6 +39,9 @@ const (
 	// OpUploadArtifact is an artifact upload ahead of its commit (ADR
 	// 0028), fenced like a commit.
 	OpUploadArtifact Operation = "UploadArtifact"
+	// OpRunByTrigger is Reader.RunByTrigger (ADR 0030), authorized on
+	// the instance.
+	OpRunByTrigger Operation = "RunByTrigger"
 )
 
 // Call is what an [Authorizer] sees of one call (ADR 0026, item 4): the
