@@ -138,15 +138,33 @@ through a host-supplied `ToolSource` (ADR 0025).
      on the run's own instance before making the run (open question 2,
      settled: per-instance, fenced, never a shared instance):
      **`agent.StageInput(ctx, st, instance, owner, name, mediaType,
-     content io.Reader, size int64) (Input, error)`** claims the
-     instance, uploads through `store.Uploader` when the store takes
-     uploads (streamed, ADR 0028) and otherwise commits `put_artifact`
-     with the content, under that fence, then releases, and returns the
-     `{source: "store", key: "sha256:<hex>", ...}` reference to put in the
-     trigger. A claim refused (`store.ErrNotClaimable`: a live owner) is
-     returned for the host to retry; a lost claim is
-     `ErrOwnershipLost`. The bound on content held in memory is ADR
-     0029's (`PublishInlineBytes`) when the store takes no uploads.
+     open func() (io.ReadCloser, error)) (Input, error)`**, shaped like
+     `Env.Publish` (ADR 0029) and sharing its code, because an upload
+     needs the digest before its first byte (Codex round 2, P1): it
+     reads `open`'s content once to hash it (stopping when the context
+     ends); at or under `PublishInlineBytes`, or with a store that takes
+     no uploads, that first reading is kept and committed as
+     `put_artifact` with content; above it, with a store that takes
+     uploads, it claims the instance, opens again and streams the
+     content to `store.Uploader.Upload` under the fence, verified
+     against the first reading's digest and size (a mismatch is the
+     caller's error: the content changed between readings), and then
+     **commits `put_artifact` with `Uploaded: true` under the same
+     fence** (Codex round 2, P1: an upload is only a pin; the commit
+     links the digest to the instance, ADR 0028). A `put_artifact`
+     conflict (pin swept) uploads again and recommits, three attempts
+     in all, as the store and wire client do (ADR 0028). It releases the
+     claim and returns the `{source: "store", key: "sha256:<hex>",
+     sha256, size, name, media_type}` reference only after the commit
+     is confirmed; any error leaves no reference to use (a confirmed
+     commit followed by a failed release still returns the reference
+     and the release's error is logged, since the lease expires). A
+     claim refused (`store.ErrNotClaimable`: a live owner) is returned
+     for the host to retry; a refused fence is `ErrOwnershipLost`; an
+     indeterminate commit is returned as such (`store.IsDefinite`
+     false): staging again is safe, since `put_artifact` of the same
+     digest is idempotent for a linked instance. Content held in memory
+     is bounded by `PublishInlineBytes`, never the whole input.
    A host's own database or object-store adapter is the same interface,
    written in the host.
 7. **The standalone host's payloads carry both forms during the
@@ -194,9 +212,13 @@ through a host-supplied `ToolSource` (ADR 0025).
   a mismatch fail the run instead.
 - `StageInput`: memstore, filestore, pgstore (DSN), and the wire client:
   the staged digest is linked to the instance and readable by a run
-  there and not by a run on another instance; streamed through
-  `Uploader` above the inline bound; a live owner returns
-  `ErrNotClaimable`.
+  there and not by a run on another instance; a large non-seekable
+  reader (an `io.Pipe` per opening, above the inline bound) streams
+  through `Uploader` with memory bounded (no full buffer), and the
+  instance link exists afterwards (`Reader.Artifact(instance, digest)`
+  answers, and `pgstore`'s sweep keeps it); content changed between
+  readings is refused; a swept pin's conflict uploads again; a live
+  owner returns `ErrNotClaimable`.
 - `agent.StoreInputSource`: over memstore and filestore (and pgstore when
   the DSN is set, via storetest? or its own test), linked digest reads;
   unlinked digest is `ErrInputNotFound`; streamed path used when the store
@@ -250,3 +272,13 @@ through a host-supplied `ToolSource` (ADR 0025).
 - P1, explicitly selected one-shot files: fixed by item 6's two file
   sources (the one-shot source keeps `FileTrigger.Read`'s semantics) and
   its tests.
+
+## Round 2 dispositions
+
+- P1, staged content must be replayable for a streamed upload: fixed:
+  `StageInput` takes `open`, reads twice like `Env.Publish`; test with a
+  large non-seekable reader.
+- P1, an upload is a pin, not a link: fixed: after the upload,
+  `put_artifact` with `Uploaded: true` is committed under the fence, and
+  the reference is returned only after that commit is confirmed; tests
+  check the link and sweep survival.
