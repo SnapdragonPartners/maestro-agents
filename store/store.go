@@ -122,6 +122,12 @@ type Reader interface {
 	// ActiveRun returns the instance's non-terminal run, if it has one.
 	ActiveRun(ctx context.Context, instance string) (run Run, ok bool, err error)
 
+	// RunByTrigger returns the run created for (instance, triggerID), if
+	// one exists, whether or not the trigger is still queued: the run
+	// CreateRun returns for that trigger (ADR 0024 item 11, ADR 0030). An
+	// instance or trigger ID the store cannot hold returns [ErrInvalid].
+	RunByTrigger(ctx context.Context, instance, triggerID string) (run Run, ok bool, err error)
+
 	// Runs returns a page of the instance's runs as q selects them, and
 	// whether more follow it (ADR 0024, item 7). An instance with no runs
 	// has none.

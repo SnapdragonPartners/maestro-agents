@@ -80,6 +80,16 @@ type Type[D any] struct {
 	// open.
 	Triggers []string
 
+	// Requests declare the kinds of request the type may open and the
+	// submitted agent type that handles each kind's responses (ADR 0024
+	// item 11, ADR 0030): each kind one of RequestApproval, RequestChoice,
+	// RequestInput and RequestReview, declared once, with a non-empty
+	// handler. A request of a kind the type does not declare, or naming
+	// another handler, fails the run (ReasonStateError from a code state,
+	// ReasonToolError from a tool). Whether the handler is a type the host
+	// can submit is the host's to check. Nil opens none.
+	Requests []RequestKind
+
 	// Config is the instance configuration's JSON Schema (MAN-1), in the
 	// subset ADR 0011 item 6 lists; nil takes any configuration. A schema
 	// using any other keyword is refused at registration. At the run's
@@ -146,6 +156,11 @@ type Transition[D any] struct {
 	// publication ADR 0029 item 3 refuses fails the run with
 	// ReasonStateError.
 	Publish []Publication
+	// Requests are requests the run opens (ADR 0030), committed with the
+	// transition, each a request_opened entry after the transition's and
+	// its publications' entries. A request ADR 0030 refuses fails the run
+	// with ReasonStateError.
+	Requests []Request
 }
 
 // Goto returns a transition to the state named to.
@@ -205,6 +220,9 @@ type machine struct {
 	states   map[string]*erasedState
 	triggers map[string]bool
 	config   *jsonschema.Schema
+	// requests maps each request kind the type declares to its handler
+	// (ADR 0030).
+	requests map[string]string
 	// templates are the type's parsed prompt templates, nil if none.
 	templates *template.Template
 	// served maps each served tool the type grants, in any state, to its
@@ -241,10 +259,11 @@ func (s *erasedState) kind() string {
 }
 
 type erasedTransition struct {
-	to      string
-	data    json.RawMessage
-	ops     []store.Op
-	publish []Publication
+	to       string
+	data     json.RawMessage
+	ops      []store.Op
+	publish  []Publication
+	requests []Request
 }
 
 func (t *Type[D]) compile() (*machine, error) {
@@ -261,6 +280,7 @@ func (t *Type[D]) compile() (*machine, error) {
 	m := &machine{
 		states:   make(map[string]*erasedState, len(t.States)),
 		triggers: make(map[string]bool, len(t.Triggers)),
+		requests: make(map[string]string, len(t.Requests)),
 		name:     t.Name,
 		version:  t.Version,
 		initial:  t.Initial,
@@ -311,7 +331,7 @@ func (t *Type[D]) compile() (*machine, error) {
 				if err != nil {
 					return erasedTransition{}, err
 				}
-				return erasedTransition{to: tr.To, data: data, ops: tr.Ops, publish: tr.Publish}, nil
+				return erasedTransition{to: tr.To, data: data, ops: tr.Ops, publish: tr.Publish, requests: tr.Requests}, nil
 			}
 		}
 		m.states[s.Name] = es
@@ -350,6 +370,9 @@ func (t *Type[D]) compileManifest(m *machine, l *loaded) error {
 	}
 	for _, k := range t.Triggers {
 		m.triggers[k] = true
+	}
+	for _, rk := range t.Requests {
+		m.requests[rk.Kind] = rk.Handler
 	}
 	var err error
 	if t.Config != nil {
@@ -431,6 +454,9 @@ func (t *Type[D]) checkManifest() error {
 			return t.invalid("configuration schema: %v", err)
 		}
 	}
+	if err := t.checkRequestKinds(); err != nil {
+		return err
+	}
 	b := &t.Budgets
 	switch {
 	case !b.Deadline.IsZero():
@@ -440,6 +466,24 @@ func (t *Type[D]) checkManifest() error {
 	}
 	if err := b.validate(); err != nil {
 		return t.invalid("default budgets: %v", err)
+	}
+	return nil
+}
+
+// checkRequestKinds checks the request kinds the type declares (ADR 0030):
+// each from the closed set, declared once, with a handler.
+func (t *Type[D]) checkRequestKinds() error {
+	kinds := map[string]bool{}
+	for _, rk := range t.Requests {
+		switch {
+		case !requestKinds[rk.Kind]:
+			return t.invalid("request kind %q is not one of approval, choice, input or review (ADR 0030)", rk.Kind)
+		case kinds[rk.Kind]:
+			return t.invalid("declares request kind %q twice", rk.Kind)
+		case rk.Handler == "" || !utf8.ValidString(rk.Handler):
+			return t.invalid("request kind %q has an empty or invalid handler", rk.Kind)
+		}
+		kinds[rk.Kind] = true
 	}
 	return nil
 }

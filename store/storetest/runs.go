@@ -2,6 +2,7 @@ package storetest
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -138,6 +139,42 @@ func testRuns(t testing.TB, h Harness) {
 	wantErr(t, err, store.ErrNotFound)
 	_, _, err = s.Runs(ctx, "", store.RunQuery{})
 	wantErr(t, err, store.ErrInvalid)
+}
+
+// testRunByTrigger checks the lookup of a run by its trigger (ADR 0030):
+// found, absent, after its trigger is removed and once the run is
+// terminal, and never another instance's.
+func testRunByTrigger(t testing.TB, h Harness) {
+	s, _ := open(t, h, nil)
+	ctx := context.Background()
+	if _, ok, err := s.RunByTrigger(ctx, instance, "trigger-1"); err != nil || ok {
+		t.Fatalf("RunByTrigger before any run = %v, %v; want absent", ok, err)
+	}
+	if _, err := s.EnqueueTrigger(ctx, store.Trigger{Instance: instance, ID: "r.7.0", Kind: "one_shot"}); err != nil {
+		t.Fatal(err)
+	}
+	created := createRun(t, s, instance, "run-a", "r.7.0")
+	got, ok, err := s.RunByTrigger(ctx, instance, "r.7.0")
+	if err != nil || !ok || got.ID != created.ID || got.TriggerID != "r.7.0" || got.Instance != instance {
+		t.Fatalf("RunByTrigger = %+v, %v, %v; want run-a", got, ok, err)
+	}
+	if err = s.RemoveTrigger(ctx, instance, "r.7.0"); err != nil {
+		t.Fatal(err)
+	}
+	finish(t, s, instance, "run-a", store.StatusSucceeded)
+	got, ok, err = s.RunByTrigger(ctx, instance, "r.7.0")
+	if err != nil || !ok || got.ID != "run-a" || got.Status != store.StatusSucceeded {
+		t.Fatalf("RunByTrigger after removal and finish = %+v, %v, %v; want run-a succeeded", got, ok, err)
+	}
+	if _, ok, err := s.RunByTrigger(ctx, "other-instance", "r.7.0"); err != nil || ok {
+		t.Fatalf("RunByTrigger on another instance = %v, %v; want absent", ok, err)
+	}
+	if _, ok, err := s.RunByTrigger(ctx, instance, "r.7.1"); err != nil || ok {
+		t.Fatalf("RunByTrigger for another trigger = %v, %v; want absent", ok, err)
+	}
+	if _, _, err := s.RunByTrigger(ctx, instance, ""); !errors.Is(err, store.ErrInvalid) {
+		t.Fatalf("RunByTrigger with an empty trigger ID = %v; want ErrInvalid", err)
+	}
 }
 
 func testEntryTimes(t testing.TB, h Harness) {

@@ -1,6 +1,7 @@
 package standalone
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -43,6 +44,12 @@ type Submission struct {
 	// Instance is the run's instance: letters, digits, '.', '_' and '-',
 	// at most 128 bytes.
 	Instance string
+	// TriggerID is the run's trigger identity, chosen by the caller (ADR
+	// 0021 item 2, as ADR 0024 amends it): a submission whose trigger
+	// already has a run on the instance makes none and reports that run.
+	// A response uses its request's ID (Host.Respond). Empty draws
+	// "submitted:<hex>" at random, never deduplicated.
+	TriggerID string
 	// Payload is the trigger's payload, JSON.
 	Payload json.RawMessage
 }
@@ -70,6 +77,11 @@ func (h *host) submit(ctx context.Context, s Submission) (Report, error) {
 	if !json.Valid(s.Payload) {
 		return Report{}, fmt.Errorf("%w: the payload is not JSON", ErrInvalid)
 	}
+	if s.TriggerID != "" {
+		if err := storecore.CheckID("trigger ID", s.TriggerID); err != nil {
+			return Report{}, fmt.Errorf("%w: trigger ID %q: %w", ErrInvalid, s.TriggerID, err)
+		}
+	}
 	if err := h.locks.lock(ctx, s.Instance); err != nil {
 		return Report{}, fmt.Errorf("standalone: waiting for instance %s: %w", s.Instance, err)
 	}
@@ -81,15 +93,21 @@ func (h *host) submit(ctx context.Context, s Submission) (Report, error) {
 	var b [runIDRandomBytes]byte
 	_, _ = rand.Read(b[:])
 	id := hex.EncodeToString(b[:])
+	trigger := cmp.Or(s.TriggerID, submittedTriggerPrefix+id)
+	if s.TriggerID != "" {
+		if rep, ok, err := h.existingRun(ctx, &s); err != nil || ok {
+			return rep, err
+		}
+	}
 	run, err := h.makeRun(dctx, &store.Trigger{
-		Instance: s.Instance, ID: submittedTriggerPrefix + id, Kind: SubmittedKind, Payload: s.Payload,
+		Instance: s.Instance, ID: trigger, Kind: SubmittedKind, Payload: s.Payload,
 	}, s.Instance+"."+id, s.AgentType)
 	switch {
 	case errors.Is(err, store.ErrInstanceBusy):
 		// A submission's trigger is queued only until its run exists; a
 		// refused one never gets a run, so its trigger must not linger
 		// (a file trigger's stays, ADR 0017 item 12).
-		if rerr := h.st.RemoveTrigger(dctx, s.Instance, submittedTriggerPrefix+id); rerr != nil {
+		if rerr := h.st.RemoveTrigger(dctx, s.Instance, trigger); rerr != nil {
 			h.logger.Warn("standalone: cannot remove a refused submission's trigger", "instance", s.Instance, "error_class", errorClass(rerr))
 		}
 		return Report{}, fmt.Errorf("%w: %s", ErrBusy, s.Instance)
@@ -102,6 +120,26 @@ func (h *host) submit(ctx context.Context, s Submission) (Report, error) {
 	}
 	h.fill(&rep, h.activate(ctx, &run))
 	return rep, nil
+}
+
+// existingRun reports the run a submission's trigger already has (ADR 0024,
+// item 11): a repeated response makes no run. drain has finished it if it
+// was runnable here.
+func (h *host) existingRun(ctx context.Context, s *Submission) (Report, bool, error) {
+	run, ok, err := h.st.RunByTrigger(ctx, s.Instance, s.TriggerID)
+	switch {
+	case err != nil:
+		return Report{}, false, fmt.Errorf("standalone: read instance %s: %w", s.Instance, err)
+	case !ok:
+		return Report{}, false, nil
+	case run.AgentType != s.AgentType:
+		return Report{}, false, fmt.Errorf("%w: trigger %q already has run %s of agent type %q", ErrInvalid, s.TriggerID, run.ID, run.AgentType)
+	}
+	rep := Report{Run: run.ID, Status: run.Status, Reason: run.Reason}
+	if run.Status.Terminal() {
+		h.recordedOutcome(context.WithoutCancel(ctx), &rep)
+	}
+	return rep, true, nil
 }
 
 // drain activates the instance's runnable run, if it has one of a type the

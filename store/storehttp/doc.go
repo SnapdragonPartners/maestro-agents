@@ -41,6 +41,7 @@
 //	GET    /v1/runs/{run}/cancel                    CancelRequest
 //	GET    /v1/instances/{instance}/ownership       Ownership
 //	GET    /v1/instances/{instance}/active-run      ActiveRun
+//	GET    /v1/instances/{instance}/run-by-trigger/{trigger}   RunByTrigger
 //	GET    /v1/instances/{instance}/triggers        Triggers
 //	GET    /v1/instances/{instance}/runs            Runs (?after=&status=&limit=&newest=)
 //	GET    /v1/instances/{instance}/checkpoints/latest   LatestCheckpoint

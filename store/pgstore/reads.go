@@ -144,6 +144,22 @@ func (s *Store) ActiveRun(ctx context.Context, instance string) (store.Run, bool
 	return optional(r, err, "read active run", toRun)
 }
 
+// RunByTrigger implements store.Reader, answering from the unique index on
+// (instance, trigger_id).
+func (s *Store) RunByTrigger(ctx context.Context, instance, triggerID string) (store.Run, bool, error) {
+	if err := s.begin(ctx, "read"); err != nil {
+		return store.Run{}, false, err
+	}
+	if err := ident("instance", instance); err != nil {
+		return store.Run{}, false, err
+	}
+	if err := ident("trigger", triggerID); err != nil {
+		return store.Run{}, false, err
+	}
+	r, err := s.q.RunForTrigger(ctx, pgdb.RunForTriggerParams{Instance: instance, TriggerID: triggerID})
+	return optional(r, err, "read run for trigger", toRun)
+}
+
 // Runs implements store.Reader, answering from the index on (instance,
 // created_at, id).
 func (s *Store) Runs(ctx context.Context, instance string, q store.RunQuery) ([]store.Run, bool, error) {

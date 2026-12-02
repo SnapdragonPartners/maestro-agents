@@ -1,0 +1,456 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/SnapdragonPartners/maestro-agents/blocks"
+	"github.com/SnapdragonPartners/maestro-agents/internal/jsonschema"
+	"github.com/SnapdragonPartners/maestro-agents/internal/storecore"
+	"github.com/SnapdragonPartners/maestro-agents/store"
+	"github.com/SnapdragonPartners/maestro-agents/strictjson"
+)
+
+// The kinds of request (ADR 0024, item 11): a closed set.
+const (
+	// RequestApproval asks for yes or no on a stated action.
+	RequestApproval = "approval"
+	// RequestChoice asks for one or more of the stated options.
+	RequestChoice = "choice"
+	// RequestInput asks the responder to supply a value.
+	RequestInput = "input"
+	// RequestReview asks for a judgement on presented content, possibly
+	// with corrections.
+	RequestReview = "review"
+)
+
+var requestKinds = map[string]bool{ //nolint:gochecknoglobals // a fixed set
+	RequestApproval: true, RequestChoice: true, RequestInput: true, RequestReview: true,
+}
+
+// Limits on requests (ADR 0030).
+const (
+	// MaxRequests is the most requests one run may open.
+	MaxRequests = 100
+	// MaxRequestBytes is the longest a request may be, JSON-encoded.
+	MaxRequestBytes = 1 << 20
+	// MaxRequestTitle is the longest title, in bytes.
+	MaxRequestTitle = 200
+	// MaxRequestPrompt is the longest prompt, in bytes.
+	MaxRequestPrompt = 4096
+)
+
+var (
+	// ErrInvalidRequest reports a request ADR 0030 refuses, or an ID
+	// that names no request.
+	ErrInvalidRequest = errors.New("agent: invalid request")
+	// ErrInvalidResponse reports a response value its request's schema
+	// refuses.
+	ErrInvalidResponse = errors.New("agent: invalid response")
+)
+
+// RequestKind is one kind of request an agent type may open, and the
+// submitted agent type that handles its responses (ADR 0030).
+type RequestKind struct {
+	Kind    string `json:"kind"`
+	Handler string `json:"handler"`
+}
+
+// Request is a run's request for something from a person or an agent (ADR
+// 0024 item 11, ADR 0030; docs/contract.md section 4). The agent sets
+// Kind, Title, Prompt, Body, ResponseSchema and Handler; the runtime sets
+// ID, Run, Instance and BlocksVersion when it opens the request,
+// replacing whatever they held, and a read fills OpenedAt from the
+// request_opened entry's commit time.
+type Request struct {
+	// OpenedAt is when the request's entry was committed, by the store's
+	// clock; zero in the entry itself.
+	OpenedAt time.Time `json:"opened_at,omitzero"`
+	// ID is "<run>.<step>.<n>", n the request's position among those its
+	// step opened: unique in the store and stable across recovery. It is
+	// also the handler's run's trigger ID.
+	ID       string `json:"id"`
+	Run      string `json:"run"`
+	Instance string `json:"instance"`
+	// Kind is RequestApproval, RequestChoice, RequestInput or
+	// RequestReview.
+	Kind   string `json:"kind"`
+	Title  string `json:"title"`
+	Prompt string `json:"prompt"`
+	// Handler is the submitted agent type that runs on the response.
+	Handler string `json:"handler"`
+	// ResponseSchema is the authority on what may be answered: a JSON
+	// Schema in the subset ADR 0011 item 6 lists. No renderer may offer
+	// more than it accepts.
+	ResponseSchema json.RawMessage `json:"response_schema"`
+	// Body is the request's display blocks, version BlocksVersion.
+	Body          []blocks.Block `json:"body"`
+	BlocksVersion int            `json:"blocks_version"`
+}
+
+// RequestOpened is the payload of a request_opened entry (ADR 0030),
+// committed with the step that asks, after the transition or result entry
+// and any publications that carried it.
+type RequestOpened struct {
+	Request Request `json:"request"`
+	Clock
+}
+
+// Response is the trigger payload of a request's handler run (ADR 0030):
+// the request as it was opened, the value its schema accepted, who
+// answered (the principal the host authenticated, never a client's claim)
+// and when. Operator is a name the responder typed, attribution only, for
+// a host that authenticates a session rather than people (ADR 0024, item
+// 11).
+type Response struct {
+	At       time.Time       `json:"at"`
+	By       string          `json:"by"`
+	Operator string          `json:"operator,omitempty"`
+	Value    json.RawMessage `json:"value"`
+	Request  Request         `json:"request"`
+}
+
+// DecodeResponse reads the response a handler's run was submitted with,
+// from Env.Trigger.
+func DecodeResponse(env *Env) (Response, error) {
+	var r Response
+	if err := strictjson.Decode(env.Trigger(), &r); err != nil {
+		return Response{}, fmt.Errorf("agent: decode response: %w", err)
+	}
+	return r, nil
+}
+
+// CheckResponse checks a response value against its request's schema, the
+// authority on what may be answered. A host checks every response with it
+// before it submits the handler's run.
+func CheckResponse(req *Request, value json.RawMessage) error {
+	s, err := jsonschema.Compile(req.ResponseSchema)
+	if err != nil {
+		return fmt.Errorf("%w: request %q: schema: %w", ErrInvalidRequest, req.ID, err)
+	}
+	if err := s.Validate(value); err != nil {
+		return fmt.Errorf("%w: request %q: %w", ErrInvalidResponse, req.ID, err)
+	}
+	return nil
+}
+
+// status is the request as a status lists it.
+func (r *Request) status() RequestStatus {
+	return RequestStatus{ID: r.ID, Kind: r.Kind, Title: r.Title, Handler: r.Handler}
+}
+
+// requestRun returns the run a request ID names: everything before its
+// last two dot-separated fields, which are decimal numbers as the runtime
+// writes them.
+func requestRun(id string) (string, bool) {
+	i := strings.LastIndexByte(id, '.')
+	if i <= 0 {
+		return "", false
+	}
+	j := strings.LastIndexByte(id[:i], '.')
+	if j <= 0 || !decimal(id[j+1:i]) || !decimal(id[i+1:]) {
+		return "", false
+	}
+	return id[:j], true
+}
+
+// decimal reports whether s is a decimal number with no leading zero.
+func decimal(s string) bool {
+	if s == "" || (len(s) > 1 && s[0] == '0') {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// prepareRequests checks a step's requests (ADR 0030) and returns them as
+// the runtime opens them, IDs and all. pubs are the step's publications,
+// which a request's blocks may name.
+func (a *activation) prepareRequests(step uint64, reqs []Request, pubs []Publication) ([]Request, error) {
+	if len(reqs) == 0 {
+		return nil, nil
+	}
+	if len(a.requests)+len(reqs) > MaxRequests {
+		return nil, fmt.Errorf("opening %d more requests passes the run's limit of %d (ADR 0030)", len(reqs), MaxRequests)
+	}
+	prefix := fmt.Sprintf("%s.%d.", a.run.ID, step)
+	n := 0
+	for i := range a.requests {
+		if strings.HasPrefix(a.requests[i].ID, prefix) && !strings.Contains(a.requests[i].ID[len(prefix):], ".") {
+			n++
+		}
+	}
+	out := make([]Request, len(reqs))
+	for i := range reqs {
+		r := reqs[i]
+		r.ID, r.Run, r.Instance, r.BlocksVersion, r.OpenedAt = prefix+strconv.Itoa(n+i), a.run.ID, a.run.Instance, blocks.Version, time.Time{}
+		r.Body = slices.Clone(r.Body)
+		if r.Body == nil {
+			r.Body = []blocks.Block{}
+		}
+		if err := a.checkRequest(&r, pubs); err != nil {
+			return nil, fmt.Errorf("request %d: %w", i, err)
+		}
+		out[i] = r
+	}
+	return out, nil
+}
+
+// checkRequest checks one request as ADR 0030 lists.
+func (a *activation) checkRequest(r *Request, pubs []Publication) error {
+	if h, ok := a.m.requests[r.Kind]; !ok || h != r.Handler {
+		return fmt.Errorf("%w: kind %q with handler %q is not one the agent type declares", ErrInvalidRequest, r.Kind, r.Handler)
+	}
+	if err := checkRequestText("title", r.Title, MaxRequestTitle, false); err != nil {
+		return err
+	}
+	if err := checkRequestText("prompt", r.Prompt, MaxRequestPrompt, true); err != nil {
+		return err
+	}
+	if len(r.ResponseSchema) == 0 {
+		return fmt.Errorf("%w: no response schema", ErrInvalidRequest)
+	}
+	if _, err := jsonschema.Compile(r.ResponseSchema); err != nil {
+		return fmt.Errorf("%w: response schema: %w", ErrInvalidRequest, err)
+	}
+	r.ResponseSchema = compactJSON(r.ResponseSchema)
+	artifacts, perRow, err := blocks.Validate(r.Body)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidRequest, err)
+	}
+	for _, d := range artifacts {
+		ok := slices.ContainsFunc(a.published, func(s ArtifactStatus) bool { return s.Digest == d }) ||
+			slices.ContainsFunc(pubs, func(p Publication) bool { return p.digest == d })
+		if !ok {
+			return fmt.Errorf("%w: the body names artifact %s, which the run has not published (ADR 0030)", ErrInvalidRequest, d)
+		}
+	}
+	if err = checkPerRow(r.ResponseSchema, perRow); err != nil {
+		return err
+	}
+	if err = storecore.CheckID("request ID", r.ID); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidRequest, err)
+	}
+	raw, err := json.Marshal(r)
+	if err != nil {
+		return fmt.Errorf("%w: encode: %w", ErrInvalidRequest, err)
+	}
+	if len(raw) > MaxRequestBytes {
+		return fmt.Errorf("%w: %d bytes encoded, over the limit of %d", ErrInvalidRequest, len(raw), MaxRequestBytes)
+	}
+	return nil
+}
+
+// checkRequestText checks a title or prompt: valid UTF-8 of at most max
+// bytes with no control characters, except newline and tab in a prompt;
+// a title is required.
+func checkRequestText(what, s string, limit int, multiline bool) error {
+	switch {
+	case !multiline && s == "":
+		return fmt.Errorf("%w: empty %s", ErrInvalidRequest, what)
+	case len(s) > limit:
+		return fmt.Errorf("%w: %s of %d bytes, over the limit of %d", ErrInvalidRequest, what, len(s), limit)
+	case !utf8.ValidString(s):
+		return fmt.Errorf("%w: %s is not valid UTF-8", ErrInvalidRequest, what)
+	}
+	for _, c := range s {
+		if unicode.IsControl(c) && !(multiline && (c == '\n' || c == '\t')) {
+			return fmt.Errorf("%w: %s holds control character %q", ErrInvalidRequest, what, c)
+		}
+	}
+	return nil
+}
+
+// checkPerRow checks that each table answered row by row has its property
+// in the response schema: an object schema whose properties are exactly
+// the table's row IDs, so a renderer can offer an answer per row and the
+// schema still decides what each accepts (ADR 0030).
+func checkPerRow(schema json.RawMessage, perRow []blocks.PerRow) error {
+	if len(perRow) == 0 {
+		return nil
+	}
+	var top struct {
+		Properties map[string]json.RawMessage `json:"properties"`
+	}
+	if err := json.Unmarshal(schema, &top); err != nil {
+		return fmt.Errorf("%w: a table answered row by row needs an object response schema", ErrInvalidRequest)
+	}
+	for _, pr := range perRow {
+		raw, ok := top.Properties[pr.Table]
+		if !ok {
+			return fmt.Errorf("%w: the response schema has no property %q for the table answered row by row", ErrInvalidRequest, pr.Table)
+		}
+		var prop struct {
+			Properties map[string]json.RawMessage `json:"properties"`
+		}
+		if err := json.Unmarshal(raw, &prop); err != nil || prop.Properties == nil {
+			return fmt.Errorf("%w: the response schema's property %q is not an object schema with a property per row", ErrInvalidRequest, pr.Table)
+		}
+		if len(prop.Properties) != len(pr.Rows) {
+			return fmt.Errorf("%w: the response schema's property %q has %d row properties, the table %d rows", ErrInvalidRequest, pr.Table, len(prop.Properties), len(pr.Rows))
+		}
+		for _, row := range pr.Rows {
+			if _, ok := prop.Properties[row]; !ok {
+				return fmt.Errorf("%w: the response schema's property %q has no property for row %q", ErrInvalidRequest, pr.Table, row)
+			}
+		}
+	}
+	return nil
+}
+
+// open adds each request's request_opened entry to b (ADR 0030).
+func (b *entries) open(step uint64, reqs []Request) {
+	for i := range reqs {
+		b.add(step, EntryRequestOpened, &RequestOpened{Request: reqs[i]})
+	}
+}
+
+// requestsWith returns the run's requests with those the request_opened
+// entries in ops add.
+func (a *activation) requestsWith(ops []store.Op) []RequestStatus {
+	out := slices.Clone(a.requests)
+	for i := range ops {
+		e := ops[i].AppendEntry
+		if e == nil || e.Kind != EntryRequestOpened {
+			continue
+		}
+		var p RequestOpened
+		if json.Unmarshal(e.Payload, &p) == nil {
+			out = append(out, p.Request.status())
+		}
+	}
+	return out
+}
+
+// entryRequest decodes a request_opened entry, its OpenedAt the entry's
+// commit time.
+func entryRequest(e *store.Entry) (Request, error) {
+	var p RequestOpened
+	if err := decode(e, &p); err != nil {
+		return Request{}, fmt.Errorf("entry %d: %w", e.Seq, err)
+	}
+	p.Request.OpenedAt = e.At
+	return p.Request, nil
+}
+
+// FindRequest returns the request with the given ID, from its run's
+// execution record. An ID that names no request returns store.ErrNotFound.
+func FindRequest(ctx context.Context, r store.Reader, id string) (Request, error) {
+	run, ok := requestRun(id)
+	if !ok {
+		return Request{}, fmt.Errorf("agent: request %q: %w (not a request ID)", id, store.ErrNotFound)
+	}
+	reqs, err := RunRequests(ctx, r, run)
+	if err != nil {
+		return Request{}, fmt.Errorf("agent: request %q: %w", id, err)
+	}
+	for i := range reqs {
+		if reqs[i].ID == id {
+			return reqs[i], nil
+		}
+	}
+	return Request{}, fmt.Errorf("agent: request %q: %w", id, store.ErrNotFound)
+}
+
+// RunRequests returns every request a run opened, answered or not, in
+// record order, from its whole execution record. An unknown run returns
+// store.ErrNotFound.
+func RunRequests(ctx context.Context, r store.Reader, runID string) ([]Request, error) {
+	if _, err := r.Run(ctx, runID); err != nil {
+		return nil, fmt.Errorf("agent: requests of run %q: %w", runID, err)
+	}
+	es, err := r.Entries(ctx, runID, 0)
+	if err != nil {
+		return nil, fmt.Errorf("agent: requests of run %q: %w", runID, err)
+	}
+	out := make([]Request, 0, countEntries(es, EntryRequestOpened))
+	for i := range es {
+		if es[i].Kind != EntryRequestOpened {
+			continue
+		}
+		req, err := entryRequest(&es[i])
+		if err != nil {
+			return nil, fmt.Errorf("agent: requests of run %q: %w", runID, err)
+		}
+		out = append(out, req)
+	}
+	return out, nil
+}
+
+// countEntries counts the entries of a kind.
+func countEntries(es []store.Entry, kind string) int {
+	n := 0
+	for i := range es {
+		if es[i].Kind == kind {
+			n++
+		}
+	}
+	return n
+}
+
+// RequestOpen reports whether a request is open: no run exists for its
+// instance with its ID as the trigger ID (ADR 0030). A request is closed
+// once its handler's run exists, whatever that run's status.
+func RequestOpen(ctx context.Context, r store.Reader, req *Request) (bool, error) {
+	_, ok, err := r.RunByTrigger(ctx, req.Instance, req.ID)
+	if err != nil {
+		return false, fmt.Errorf("agent: request %q: %w", req.ID, err)
+	}
+	return !ok, nil
+}
+
+// RequestPage is a page of an instance's open requests, as OpenRequests
+// returns it.
+type RequestPage struct {
+	// Next is the last run the page scanned, the next call's
+	// RunQuery.After; empty when the page scanned no run.
+	Next string `json:"next"`
+	// Requests are the open requests of the page's runs, run by run in
+	// the page's order, each run's in record order.
+	Requests []Request `json:"requests"`
+	// More reports that runs follow the page, as Reader.Runs reports it.
+	More bool `json:"more"`
+}
+
+// OpenRequests returns the open requests of one page of an instance's runs,
+// paged exactly as Reader.Runs pages them (ADR 0030). A host that keeps
+// its own index of open requests builds and reconciles it with this,
+// walking the instance's history at its own pace (Next into the next
+// query's After while More), never from telemetry alone, which is
+// best-effort (ADR 0016).
+func OpenRequests(ctx context.Context, r store.Reader, instance string, q store.RunQuery) (RequestPage, error) {
+	runs, more, err := r.Runs(ctx, instance, q)
+	if err != nil {
+		return RequestPage{}, fmt.Errorf("agent: open requests of instance %q: %w", instance, err)
+	}
+	page := RequestPage{Requests: []Request{}, More: more}
+	for i := range runs {
+		page.Next = runs[i].ID
+		reqs, err := RunRequests(ctx, r, runs[i].ID)
+		if err != nil {
+			return RequestPage{}, err
+		}
+		for j := range reqs {
+			open, err := RequestOpen(ctx, r, &reqs[j])
+			if err != nil {
+				return RequestPage{}, err
+			}
+			if open {
+				page.Requests = append(page.Requests, reqs[j])
+			}
+		}
+	}
+	return page, nil
+}

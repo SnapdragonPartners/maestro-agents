@@ -230,6 +230,9 @@ type activation struct {
 	// published are the run's publications as of the entries committed
 	// (ADR 0029, item 4): the checkpoint's and the tail's.
 	published []ArtifactStatus
+	// requests are the run's requests as of the entries committed (ADR
+	// 0030): the checkpoint's and the tail's, answered or not.
+	requests []RequestStatus
 	// budgets are the run's budgets; used is what it has consumed of them
 	// as of the entries committed, its active time as of the activation's
 	// start (activeBase; consumed adds the time since clockStart).
@@ -393,6 +396,7 @@ func (a *activation) readTail(ctx context.Context, after uint64) error {
 	// reservation before any new attempt is admitted (ADR 0004, item 13).
 	f.interrupt()
 	a.published = append(slices.Clone(a.cs.Published), f.published...)
+	a.requests = append(slices.Clone(a.cs.Requests), f.requests...)
 	if err := a.checkTail(&f); err != nil {
 		return refuse("run %q: %v", a.run.ID, err)
 	}
@@ -462,6 +466,7 @@ func (a *activation) commit(ctx context.Context, ops []store.Op, next uint64) er
 	}
 	a.nextEntry = next
 	a.published = a.publishedWith(ops)
+	a.requests = a.requestsWith(ops)
 	a.emit(ctx, ops)
 	return nil
 }
@@ -508,6 +513,7 @@ func (b *entries) checkpoint(cs *checkpointState) {
 	cs.Consumed = &used
 	cs.StateKind = b.a.m.states[cs.State].kind()
 	cs.Published = b.a.publishedWith(b.ops)
+	cs.Requests = b.a.requestsWith(b.ops)
 	raw, err := json.Marshal(cs)
 	if err != nil {
 		b.err = storeFailure(fmt.Errorf("agent: encode checkpoint: %w", err))
@@ -759,6 +765,11 @@ func (a *activation) checkTransition(st *erasedState, tr *erasedTransition) (*er
 	if err := a.checkPublished(tr.publish); err != nil {
 		return nil, fmt.Errorf("state %q %w", st.name, err)
 	}
+	reqs, err := a.prepareRequests(a.step1(), tr.requests, tr.publish)
+	if err != nil {
+		return nil, fmt.Errorf("state %q %w", st.name, err)
+	}
+	tr.requests = reqs
 	return a.m.states[tr.to], nil
 }
 
@@ -805,6 +816,7 @@ func (a *activation) commitTransition(ctx context.Context, st, next *erasedState
 	b.ops = append(b.ops, tr.ops...)
 	b.add(step, EntryTransition, &TransitionEntry{From: st.name, To: next.name, Data: tr.data, Ops: tr.ops})
 	b.publish(step, tr.publish)
+	b.open(step, tr.requests)
 	cs := a.cs
 	cs.State, cs.Data, cs.Step = next.name, tr.data, step+1
 	terminal := next.end != ""

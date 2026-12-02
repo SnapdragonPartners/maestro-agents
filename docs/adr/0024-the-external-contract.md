@@ -1,6 +1,6 @@
 # 0024. The external contract
 
-- **Status:** Proposed; amended by ADR-0026, ADR-0027, ADR-0028, ADR-0029
+- **Status:** Proposed; amended by ADR-0026, ADR-0027, ADR-0028, ADR-0029, ADR-0030
 - **Date:** 2026-11-19
 
 ## Context
@@ -579,8 +579,9 @@ consumer-facing reference is [docs/contract.md](../contract.md).
     store (item 8, #28: the store built, ADR 0027; its blob backend
     and streamed uploads built, ADR 0028); instance-linked artifact reads (item 9, #29,
     built); the store's wire form (item 9, #29, built, ADR 0026); published artifacts (item 10, #30, built, ADR 0029);
-    requests, blocks and bundles (items 11 to 14, #31); the app host and
-    process contract (items 15 and 16, #32); schedule triggers (MODE-4,
+    requests and blocks (items 11 and 12, #31, built, ADR 0030); bundles
+    (item 14, moved to #32); the app host and
+    process contract (items 14 to 16, #32); schedule triggers (MODE-4,
     for continuously running agents, #33); and the in-run wait (STM-8,
     #34). The policy's third verdict, holding a call for approval
     (TOOL-4), is not built either: today a `pending` verdict fails the

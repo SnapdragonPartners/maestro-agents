@@ -39,9 +39,12 @@ serving any store and a client that is one), and the Postgres store
 (`store/pgstore`, ADR 0027), with its optional blob backend for
 artifact content and the wire form's streamed uploads (ADR 0028),
 and run-linked published artifacts (`Transition.Publish`,
-`Result.Publish`, ADR 0029).
-Next are the external contract's gaps (ADR 0024) and a small example
-agent to exercise the standalone host end to end (#39). The
+`Result.Publish`, ADR 0029), and generic requests and responses with
+display blocks (`Transition.Requests`, `Result.Requests`, the `blocks`
+package, `Host.Respond`, ADR 0030).
+Next are the external contract's last gap, the multi-agent host with
+bundles and the app process contract (#32), and a small example agent
+to exercise the standalone host end to end (#39). The
 requirements are in [docs/requirements.md](docs/requirements.md), and
 what the MVP built of them in [docs/MVP.md](docs/MVP.md). The run model,
 execution record and storage design are ADRs 0003 to 0006, the
@@ -52,8 +55,9 @@ external contract every consumer (Morris's worker, the macOS app, an
 agent's CLI) wires against ADR 0024, with its reference in
 [docs/contract.md](docs/contract.md), MCP-served tools ADR 0025,
 the store's wire form ADR 0026, the Postgres store ADR 0027,
-its blob backend and streamed uploads ADR 0028, and published
-artifacts ADR 0029;
+its blob backend and streamed uploads ADR 0028, published
+artifacts ADR 0029, and requests, responses and display blocks ADR
+0030;
 the intake agent's design (ADRs
 0015, 0018, 0019 and the agent's parts of 0020 to 0022) moved with it to
 morris-agents. Further design arrives with the code, each piece with its
@@ -231,8 +235,8 @@ Load-bearing decisions so far:
   `stopping` or terminal with RUN-3's reason, and progress (state and
   kind while not terminal, step, budgets used against limits, last
   activity from the store-stamped `store.Entry.At`, the lease judged
-  live by the store's clock, `store.Ownership.AsOf`, requests empty
-  until #31, artifacts the run's publications, ADR 0029), and `agent.InstanceStatus` an
+  live by the store's clock, `store.Ownership.AsOf`, requests the
+  run's open ones, ADR 0030, artifacts the run's publications, ADR 0029), and `agent.InstanceStatus` an
   `InstanceReport`, both bounded by a run, not the instance's history,
   over `Reader.Runs(instance, RunQuery)`: paged by `After` run ID,
   `Newest` first or oldest, filtered by `Status`, `Limit` zero the
@@ -396,6 +400,35 @@ Load-bearing decisions so far:
   an uploaded publication's `put_artifact` conflict ends the activation
   with a store failure and the step re-runs; no store, wire or schema
   change
+- Requests and responses (ADR 0030, Proposed; ADR 0024 items 11 and
+  12): an `agent.Request` (kind `approval`, `choice`, `input` or
+  `review`, title, prompt, body of `blocks` v1, response schema in the
+  ADR 0011 subset, handler) opened in `Transition.Requests` or an atomic
+  local transaction's `Result.Requests`, each a `request_opened` entry
+  after the transition or result entry and that step's publications,
+  in the step's commit; ID `<run>.<step>.<n>` (n across a turn's result
+  commits, stable across recovery), checked with `storecore.CheckID`,
+  the file store's own encoded-length rule; the type declares
+  `Type.Requests` (`RequestKind{Kind, Handler}`, listed in the manifest,
+  omitted when empty) and the runtime refuses any other pair; title 1
+  to 200 bytes, prompt at most 4 KiB, at most 100 per run and 1 MiB
+  each, cited artifacts published by the run (same step or before),
+  else `state_error`/`tool_error`; a table with `answer_per_row` needs
+  `properties.<table id>` with exactly its row IDs; the checkpoint
+  carries the run's request summaries; a request is open until a run
+  exists for (instance, request ID) as trigger ID
+  (`Reader.RunByTrigger`, new in every store and the wire form, no
+  migration); `agent.CheckResponse` validates, the handler's payload is
+  `agent.Response` (the whole request, value, `by`, `at`, `operator`
+  attribution), read with `agent.DecodeResponse`; `RunStatus.requests`
+  is the run's open ones, `InstanceReport.requests` those of the newest
+  page of runs with `requests_truncated`; a host's full index comes from
+  `agent.RunRequests`/`OpenRequests` (paged like `Runs`, `Next` cursor),
+  never telemetry alone; the standalone host's `Host.Respond` answers
+  (`Submission.TriggerID`; no submission principal: a host passing a
+  responder's makes it durable before the first activation), and
+  validation refuses a handler not in `Program.Submitted`; `Bundle`
+  moved to #32, headless to #34
 
 ### Related repositories
 
@@ -466,8 +499,9 @@ them and does not pin or bump them independently.
 
 ```
 doc.go               # Root package `agents`: package documentation
-agent/               # Agent types, registry, manifests, run controller, model states, budgets, wrap-up, namespaces, skills, templates, the model client, record entries, telemetry, logging, credentials, served tools, run status, published artifacts (ADR 0007-0014, 0016, 0024, 0025, 0029)
-standalone/          # The standalone host: config, triggers, scheduler, credentials, telemetry sinks, signals (ADR 0017); in process (ADR 0020); submitted runs (ADR 0021); in-process watch (ADR 0022)
+agent/               # Agent types, registry, manifests, run controller, model states, budgets, wrap-up, namespaces, skills, templates, the model client, record entries, telemetry, logging, credentials, served tools, run status, published artifacts, requests and responses (ADR 0007-0014, 0016, 0024, 0025, 0029, 0030)
+blocks/              # The display-block vocabulary a request's body is drawn from, version 1 (ADR 0030); public, no module dependencies
+standalone/          # The standalone host: config, triggers, scheduler, credentials, telemetry sinks, signals (ADR 0017); in process (ADR 0020); submitted runs (ADR 0021); in-process watch (ADR 0022); responses (ADR 0030)
 scoring/             # The scoring harness (TEST-4): run inputs, compare with an answer key, report (ADR 0020)
 agent/agenttest/     # Stand-ins for the runtime's host seams in tests: a scripted tool source (ADR 0025)
 mcptools/            # Nested module (own go.mod, tags mcptools/vX.Y.Z): the MCP adapter, an agent.ToolSource over maestro-llms/mcp (ADR 0025, item 8)

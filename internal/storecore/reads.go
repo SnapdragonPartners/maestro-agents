@@ -120,6 +120,23 @@ func (e *Engine) ActiveRun(ctx context.Context, instance string) (store.Run, boo
 	return e.activeRun(inst)
 }
 
+// RunByTrigger implements store.Reader.
+func (e *Engine) RunByTrigger(ctx context.Context, instance, triggerID string) (store.Run, bool, error) {
+	inst, err := component("instance", instance)
+	if err != nil {
+		return store.Run{}, false, err
+	}
+	trig, err := component("trigger", triggerID)
+	if err != nil {
+		return store.Run{}, false, err
+	}
+	if err := e.rlock(ctx); err != nil {
+		return store.Run{}, false, err
+	}
+	defer e.mu.RUnlock()
+	return e.runForTrigger(inst, trig, triggerID)
+}
+
 // Runs page sizes of the memory and file stores: the page a zero limit asks for,
 // and the cap on any page (ADR 0024, item 7).
 const (

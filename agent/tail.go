@@ -43,6 +43,8 @@ type tailFold struct {
 	states map[string]bool
 	// published are the tail's publications (ADR 0029, item 4).
 	published []ArtifactStatus
+	// requests are the tail's requests (ADR 0030).
+	requests []RequestStatus
 	// wrapUp reports that a tail attempt was a wrap-up attempt.
 	wrapUp bool
 }
@@ -97,8 +99,8 @@ func (f *tailFold) add(e *store.Entry) error {
 		return nil
 	case EntryTurn:
 		return f.addTurn(e)
-	case EntryArtifactPublished:
-		return f.addPublished(e)
+	case EntryArtifactPublished, EntryRequestOpened:
+		return f.addAfterResult(e)
 	case EntryPermission, EntryAttempt, EntryResult:
 		if f.turn == nil {
 			return errors.New("a call entry with no turn")
@@ -111,14 +113,22 @@ func (f *tailFold) add(e *store.Entry) error {
 	return errors.New("a kind this version cannot recover")
 }
 
-// addPublished adds a publication. Past a checkpoint, one follows its
-// tool's result in the turn (ADR 0029, item 2).
-func (f *tailFold) addPublished(e *store.Entry) error {
+// addAfterResult adds a publication (ADR 0029) or a request (ADR 0030).
+// Past a checkpoint, either follows its tool's result in the turn.
+func (f *tailFold) addAfterResult(e *store.Entry) error {
 	if f.turn == nil || len(f.turn.results) == 0 {
-		return errors.New("a publication with no result before it")
+		return fmt.Errorf("a %s entry with no result before it", e.Kind)
 	}
 	if e.Step != f.turn.step {
-		return fmt.Errorf("a publication at step %d, but the turn is step %d", e.Step, f.turn.step)
+		return fmt.Errorf("a %s entry at step %d, but the turn is step %d", e.Kind, e.Step, f.turn.step)
+	}
+	if e.Kind == EntryRequestOpened {
+		req, err := entryRequest(e)
+		if err != nil {
+			return err
+		}
+		f.requests = append(f.requests, req.status())
+		return nil
 	}
 	var p ArtifactPublished
 	if err := decode(e, &p); err != nil {
