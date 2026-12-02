@@ -15,11 +15,12 @@ import (
 // artifacts, and it names each one in a typed field of its own records: a
 // run_started entry's manifest, configuration and served definitions, a
 // model_attempt entry's parameters and messages, a turn entry's response
-// and message, a result entry's result, and a checkpoint's configuration,
-// served definitions, model parameters and transcript. It reads those
-// fields alone, never an agent type's state data or an entry kind it does
-// not recognize, so a digest that merely appears in an agent's data is not
-// a reference. A recognized entry whose payload does not decode, or a
+// and message, a result entry's result, an artifact_published entry's
+// digest, and a checkpoint's configuration, served definitions, model
+// parameters, transcript and published artifacts (ADR 0029, item 7). It
+// reads those fields alone, never an agent type's state data or an entry
+// kind it does not recognize, so a digest that merely appears in an
+// agent's data is not a reference. A recognized entry whose payload does not decode, or a
 // checkpoint in a format this release does not know, is an error. The
 // result is sorted and without repeats.
 func ArtifactReferences(ctx context.Context, r store.Reader, instance string) ([]string, error) {
@@ -96,6 +97,10 @@ func entryReferences(ctx context.Context, r store.Reader, run string, add func(.
 			var p ResultEntry
 			err = decodeEntry(&e, &p)
 			ds = []string{p.Result}
+		case EntryArtifactPublished:
+			var p ArtifactPublished
+			err = decodeEntry(&e, &p)
+			ds = []string{p.Digest}
 		default:
 			continue
 		}
@@ -125,6 +130,9 @@ func checkpointReferences(c *store.Checkpoint, add func(...string)) error {
 		return fmt.Errorf("agent: artifact references: instance %q checkpoint %d: %w", c.Instance, c.Seq, err)
 	}
 	add(cs.Config, cs.Served)
+	for _, p := range cs.Published {
+		add(p.Digest)
+	}
 	if m := cs.Model; m != nil {
 		add(m.Params)
 		add(m.Transcript...)

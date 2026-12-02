@@ -1,6 +1,6 @@
 # 0026. The store's wire form
 
-- **Status:** Proposed; amended by ADR-0028
+- **Status:** Proposed; amended by ADR-0028, ADR-0029
 - **Date:** 2026-11-26
 
 ## Context
@@ -223,6 +223,16 @@ decides the rest. It is built in the package `store/storehttp`.
    `unavailable` from the store's `Ping(ctx) error` if it has one, else a
    cheap read (the ownership record of a probe instance). It answers 503
    when the store does not answer, so a load balancer can use it.
+   - **As built (#30, [ADR 0029](0029-published-artifacts.md)):** the
+     body also carries `artifact_upload` (ADR 0028). A store that can
+     say it does not know whether it takes uploads
+     (`storehttp.UploadsProber`: a `Client`, or a host's store
+     forwarding one) is asked directly, and an unknown answer is a 503
+     with `unavailable` and no `artifact_upload`, even if the store
+     answers reads, so no client behind the handler caches a guess. A
+     client trusts `artifact_upload` only beside `ok`; its `Uploads()`
+     answers true, uncached, while healthz fails, so a caller about to
+     hold content whole uploads instead and sees the failure.
 
 8. **Tests.** `storetest.Run` runs against the client over `httptest`,
    wrapping the memory store and the file store (its reopen closes the

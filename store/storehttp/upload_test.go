@@ -132,15 +132,24 @@ func (u *uploadStore) counts() (uploaded, opened int) {
 	return u.uploaded, u.opened
 }
 
-// countingHandler counts healthz requests.
+// countingHandler counts healthz requests, answering them while
+// failHealth is set as a server whose store is unavailable does: 503 with
+// a JSON body.
 type countingHandler struct {
 	http.Handler
-	health atomic.Int32
+	health     atomic.Int32
+	failHealth atomic.Bool
 }
 
 func (c *countingHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/v1/healthz" {
 		c.health.Add(1)
+		if c.failHealth.Load() {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"version":"test","store":"unavailable","artifact_upload":true}`))
+			return
+		}
 	}
 	c.Handler.ServeHTTP(w, r)
 }
@@ -211,6 +220,120 @@ func TestCommitUploadsAboveThreshold(t *testing.T) {
 	}
 	if !e.c.Uploads() {
 		t.Fatal("Client.Uploads() = false against a store that uploads")
+	}
+}
+
+// Uploads answers true, uncached, while healthz fails, so a caller about
+// to hold content in memory instead uploads and sees the server's failure
+// (ADR 0029, item 1); only the server's answer that it accepts none is
+// false, and that answer is cached.
+func TestUploadsWhenHealthzFails(t *testing.T) {
+	h, err := storehttp.NewHandler(memstore.New(), storehttp.HandlerOptions{Authorizer: storehttp.AllowAll{}, Logger: quiet})
+	must(t, err)
+	ch := &countingHandler{Handler: h}
+	srv := httptest.NewServer(ch)
+	t.Cleanup(srv.Close)
+	c, err := storehttp.NewClient(srv.URL, storehttp.ClientOptions{HTTPClient: srv.Client()})
+	must(t, err)
+	ch.failHealth.Store(true)
+	for i := range 2 {
+		if !c.Uploads() {
+			t.Fatalf("Uploads() = false with healthz failing (read %d)", i+1)
+		}
+	}
+	if n := ch.health.Load(); n != 2 {
+		t.Fatalf("%d healthz reads, want 2: a failed read is not cached", n)
+	}
+	ch.failHealth.Store(false)
+	for range 2 {
+		if c.Uploads() {
+			t.Fatal("Uploads() = true against a store without uploads")
+		}
+	}
+	if n := ch.health.Load(); n != 3 {
+		t.Fatalf("%d healthz reads, want 3: the server's answer is cached", n)
+	}
+}
+
+// Upload sends nothing until healthz says the server accepts uploads:
+// while healthz fails it is ErrUnavailable, indeterminate, never
+// ErrInvalid, so a caller treats a server's ErrInvalid as final only when
+// it really refused the upload (ADR 0029).
+func TestUploadWaitsForHealthz(t *testing.T) {
+	e := newUploadEnv(t, 100, storehttp.HandlerOptions{})
+	ctx := context.Background()
+	content := []byte("uploaded once healthz answers")
+	e.h.failHealth.Store(true)
+	err := e.c.Upload(ctx, e.fence, digest(content), int64(len(content)), bytes.NewReader(content))
+	if !errors.Is(err, storehttp.ErrUnavailable) || errors.Is(err, store.ErrInvalid) || store.IsDefinite(err) {
+		t.Fatalf("Upload with healthz failing = %v; want indeterminate ErrUnavailable", err)
+	}
+	if up, _ := e.inner.counts(); up != 0 {
+		t.Fatalf("%d uploads reached the store, want none", up)
+	}
+	e.h.failHealth.Store(false)
+	must(t, e.c.Upload(ctx, e.fence, digest(content), int64(len(content)), bytes.NewReader(content)))
+	if up, _ := e.inner.counts(); up != 1 {
+		t.Fatalf("%d uploads, want 1", up)
+	}
+}
+
+// decorated is a host's store wrapping a Client, forwarding the uploads
+// probe (storehttp.UploadsProber) as well as store.Uploader.
+type decorated struct {
+	store.Store
+	c *storehttp.Client
+}
+
+func (d decorated) Uploads() bool { return d.c.Uploads() }
+
+func (d decorated) Upload(ctx context.Context, f store.Fence, digest string, size int64, r io.Reader) error {
+	return d.c.Upload(ctx, f, digest, size, r) //nolint:wrapcheck // forwarded
+}
+
+func (d decorated) ProbeUploads(ctx context.Context) (bool, error) {
+	return d.c.ProbeUploads(ctx) //nolint:wrapcheck // forwarded
+}
+
+// A handler in front of another server passes on that it cannot tell
+// whether uploads are accepted, as an unavailable healthz, so the client
+// behind it never caches a guess: once the far server answers, the
+// client sees its answer (ADR 0029). A host's store wrapping the Client
+// keeps this by forwarding ProbeUploads.
+func TestUploadsThroughProxy(t *testing.T) {
+	for _, wrap := range []struct {
+		name string
+		fn   func(*storehttp.Client) store.Store
+	}{
+		{"client", func(c *storehttp.Client) store.Store { return c }},
+		{"decorated", func(c *storehttp.Client) store.Store { return decorated{Store: c, c: c} }},
+	} {
+		t.Run(wrap.name, func(t *testing.T) {
+			far, err := storehttp.NewHandler(memstore.New(), storehttp.HandlerOptions{Authorizer: storehttp.AllowAll{}, Logger: quiet})
+			must(t, err)
+			fch := &countingHandler{Handler: far}
+			fsrv := httptest.NewServer(fch)
+			t.Cleanup(fsrv.Close)
+			upstream, err := storehttp.NewClient(fsrv.URL, storehttp.ClientOptions{HTTPClient: fsrv.Client()})
+			must(t, err)
+			proxy, err := storehttp.NewHandler(wrap.fn(upstream), storehttp.HandlerOptions{Authorizer: storehttp.AllowAll{}, Logger: quiet})
+			must(t, err)
+			psrv := httptest.NewServer(proxy)
+			t.Cleanup(psrv.Close)
+			c, err := storehttp.NewClient(psrv.URL, storehttp.ClientOptions{HTTPClient: psrv.Client()})
+			must(t, err)
+			fch.failHealth.Store(true)
+			if h, err := c.Health(context.Background()); err != nil || h.Store != "unavailable" || h.ArtifactUpload {
+				t.Fatalf("proxy Health = %+v, %v; want unavailable, no artifact_upload", h, err)
+			}
+			if !c.Uploads() {
+				t.Fatal("Uploads() = false while the far server's healthz fails")
+			}
+			fch.failHealth.Store(false)
+			if c.Uploads() {
+				t.Fatal("Uploads() = true after the far server answered that it takes none")
+			}
+		})
 	}
 }
 

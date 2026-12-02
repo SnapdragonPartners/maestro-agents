@@ -1203,8 +1203,9 @@ func (r *modelRun) execFailed(ctx context.Context, i int, err error) *ending {
 		return a.endByCause(ctx)
 	case errors.As(err, &read):
 		// A store read that failed is a store failure, not the run's
-		// (ADR 0003, item 15; ADR 0007, item 13).
-		return &ending{err: storeFailure(read.Err)}
+		// (ADR 0003, item 15; ADR 0007, item 13); an upload's lost claim
+		// is ErrOwnershipLost (ADR 0029).
+		return readEnding(read)
 	}
 	return a.fail(ctx, ReasonToolError, fmt.Sprintf("call %d (%s): %v", i, r.turn.calls[i].Name, err))
 }
@@ -1221,6 +1222,12 @@ func (r *modelRun) checkResult(tool *erasedTool, res *erasedResult) error {
 	}
 	if len(res.ops) > 0 && tool.contract != ContractAtomicLocal {
 		return errors.New("result carries object operations, which only an atomic local transaction may")
+	}
+	if len(res.publish) > 0 && tool.contract != ContractAtomicLocal {
+		return errors.New("result carries publications, which only an atomic local transaction may (ADR 0029)")
+	}
+	if err := r.a.checkPublished(res.publish); err != nil {
+		return err
 	}
 	for i, op := range res.ops {
 		if op.Kind != store.OpPutObject && op.Kind != store.OpDeleteObject {
@@ -1251,6 +1258,7 @@ func (r *modelRun) commitResult(ctx context.Context, i int, tool *erasedTool, re
 		Call: i, Tool: tool.def.Name, Status: ResultExecuted, Result: b.artifact(rec), Ops: res.ops, IsError: rec.IsError,
 		Failure: res.failure,
 	})
+	b.publish(t.step, res.publish)
 	prev := t.results[i]
 	t.results[i] = rec
 	var (
@@ -1290,7 +1298,7 @@ func (r *modelRun) commitResult(ctx context.Context, i int, tool *erasedTool, re
 	case errors.As(err, &conflict) && conflict.IsObjectConflict() && len(res.ops) > 0:
 		t.results[i] = prev
 		return false, conflict
-	case errors.Is(err, store.ErrInvalid) && len(res.ops) > 0:
+	case errors.Is(err, store.ErrInvalid) && (len(res.ops) > 0 || len(res.publish) > 0):
 		t.results[i] = prev
 		r.abort = a.fail(ctx, ReasonToolError, fmt.Sprintf("call %d (%s): %v", i, tool.def.Name, err))
 		return false, nil //nolint:nilerr // abort holds the ending

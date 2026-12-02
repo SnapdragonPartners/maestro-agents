@@ -459,26 +459,39 @@ func multipartCommit(body []byte, contents [][]byte, digests []string) (io.Reade
 	return &buf, "multipart/mixed; boundary=" + mw.Boundary(), nil
 }
 
-// serverUploads reports whether the server accepts uploads, read from
-// healthz once and cached; a failed read answers false without caching,
-// so the next commit asks again.
+// serverUploads reports whether the server accepts uploads, for a
+// commit's content in hand: a failed healthz read answers false, so the
+// content travels in the commit, and the next commit asks again.
 func (c *Client) serverUploads(ctx context.Context) bool {
+	up, _ := c.ProbeUploads(ctx)
+	return up
+}
+
+// ProbeUploads implements [UploadsProber]: whether the server accepts
+// uploads, read from healthz once and cached. Only a healthy server's
+// answer counts: a failed read, or a server reporting its store
+// unavailable (a proxy whose own upstream did not answer, say), is
+// returned as an error, never cached.
+func (c *Client) ProbeUploads(ctx context.Context) (bool, error) {
 	switch c.uploads.Load() {
 	case uploadsYes:
-		return true
+		return true, nil
 	case uploadsNo:
-		return false
+		return false, nil
 	}
 	h, err := c.Health(ctx)
 	if err != nil {
-		return false
+		return false, err
+	}
+	if h.Store != "ok" {
+		return false, fmt.Errorf("storehttp: healthz: store %q", h.Store)
 	}
 	if h.ArtifactUpload {
 		c.uploads.Store(uploadsYes)
-		return true
+		return true, nil
 	}
 	c.uploads.Store(uploadsNo)
-	return false
+	return false, nil
 }
 
 // uploadsProbeTimeout bounds the healthz read Uploads makes, which has no
@@ -486,11 +499,16 @@ func (c *Client) serverUploads(ctx context.Context) bool {
 const uploadsProbeTimeout = 10 * time.Second
 
 // Uploads implements store.Uploader: whether the server accepts uploads,
-// from its healthz (ADR 0028), read once and cached.
+// from its healthz (ADR 0028), read once and cached. A healthz read that
+// fails answers true, uncached: a caller that then uploads sees the
+// server's failure, rather than holding content in memory that a server
+// with uploads would have taken (ADR 0029, item 1). Only a server's
+// answer that it accepts none is false.
 func (c *Client) Uploads() bool {
 	ctx, cancel := context.WithTimeout(context.Background(), uploadsProbeTimeout)
 	defer cancel()
-	return c.serverUploads(ctx)
+	up, err := c.ProbeUploads(ctx)
+	return up || err != nil
 }
 
 // Upload implements store.Uploader: it streams size bytes of r to the
@@ -498,6 +516,13 @@ func (c *Client) Uploads() bool {
 // fewer than size bytes is ErrInvalid, as the store answers: the client
 // holds back the last byte until it has seen that r has no more, and cuts
 // the request short otherwise, so the server records nothing.
+//
+// It sends nothing until healthz has said the server accepts uploads
+// ([Client.ProbeUploads], cached): a server that has said it accepts none
+// is ErrInvalid, and one whose healthz does not answer is [ErrUnavailable],
+// indeterminate. So an ErrInvalid from the server itself always refuses
+// this upload (over its limit, say), never uploads as such, and a caller
+// may treat it as final (ADR 0029).
 func (c *Client) Upload(ctx context.Context, f store.Fence, digest string, size int64, r io.Reader) error {
 	path, err := pathOf("instances", f.Instance, "artifacts", digest)
 	if err != nil {
@@ -508,6 +533,13 @@ func (c *Client) Upload(ctx context.Context, f store.Fence, digest string, size 
 	}
 	if err = checkStrings(reflect.ValueOf(f)); err != nil {
 		return err
+	}
+	up, err := c.ProbeUploads(ctx)
+	if err != nil {
+		return fmt.Errorf("%w: upload of %s: whether the server accepts uploads is unknown: %w", ErrUnavailable, digest, err)
+	}
+	if !up {
+		return fmt.Errorf("%w: upload of %s: the server accepts no uploads", store.ErrInvalid, digest)
 	}
 	body := &exactReader{r: r, remaining: size}
 	if size == 0 {

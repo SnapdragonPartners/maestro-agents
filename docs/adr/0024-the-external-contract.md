@@ -1,6 +1,6 @@
 # 0024. The external contract
 
-- **Status:** Proposed; amended by ADR-0026, ADR-0027, ADR-0028
+- **Status:** Proposed; amended by ADR-0026, ADR-0027, ADR-0028, ADR-0029
 - **Date:** 2026-11-19
 
 ## Context
@@ -234,8 +234,9 @@ consumer-facing reference is [docs/contract.md](../contract.md).
    - Phases and reasons are part of the contract: a new one is a
      contract change and gets an ADR.
    - **As built (#27):** `agent.Status` returns `agent.RunStatus`, and
-     `agent.InstanceStatus` returns `agent.InstanceReport`; requests and
-     artifacts are empty lists until #31 and #30. A run's current state
+     `agent.InstanceStatus` returns `agent.InstanceReport`; requests are
+     an empty list until #31, and artifacts are the run's publications
+     since #30 (ADR 0029). A run's current state
      is shown only while it is not terminal, with its kind from the
      checkpoint, which now records it (`state_kind`, the manifest's
      `code`, `model` or `terminal`). The memory and
@@ -383,6 +384,12 @@ consumer-facing reference is [docs/contract.md](../contract.md).
     host's choice, not the agent's (a change to ADR 0021, item 11, now
     morris-agents' addepar ADR 0005, item 11, made when the intake agent
     adopts it).
+    - **As built (#30, [ADR 0029](0029-published-artifacts.md)):** an
+      agent returns an `agent.Publication` (made by `PublishBytes` or
+      the streaming `Env.Publish`) in `Transition.Publish` or an atomic
+      local transaction's `Result.Publish`; names are unique within the
+      run; the checkpoint carries the run's list, so a status stays
+      bounded by the run's latest step.
 
 ### Layer 2: agent module and host
 
@@ -571,7 +578,7 @@ consumer-facing reference is [docs/contract.md](../contract.md).
     cancel requests (item 6, #26, built); status (item 7, #27, built); the Postgres
     store (item 8, #28: the store built, ADR 0027; its blob backend
     and streamed uploads built, ADR 0028); instance-linked artifact reads (item 9, #29,
-    built); the store's wire form (item 9, #29, built, ADR 0026); published artifacts (item 10, #30);
+    built); the store's wire form (item 9, #29, built, ADR 0026); published artifacts (item 10, #30, built, ADR 0029);
     requests, blocks and bundles (items 11 to 14, #31); the app host and
     process contract (items 15 and 16, #32); schedule triggers (MODE-4,
     for continuously running agents, #33); and the in-run wait (STM-8,

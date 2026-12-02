@@ -50,9 +50,11 @@ var (
 // arise is an uploaded put_artifact's ([Artifact.Uploaded]) when the
 // instance's upload is missing (ADR 0028): the wire client that sent it
 // uploads again and retries, and a store retries for a caller that gave it
-// the content, so neither reaches the runtime. Any other conflict concerns
-// a record only the owner writes, and means the runtime or the store has
-// broken its contract.
+// the content. The runtime, which sends one for a publication Env.Publish
+// uploaded, does not retry: the activation ends with a store failure and
+// the step re-runs, uploading again (ADR 0029, item 2). Any other
+// conflict concerns a record only the owner writes, and means the runtime
+// or the store has broken its contract.
 type ConflictError struct {
 	Kind   OpKind
 	Detail string

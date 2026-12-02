@@ -1,6 +1,6 @@
 # 0028. Artifact content in a blob backend, and streamed uploads
 
-- **Status:** Proposed
+- **Status:** Proposed; amended by ADR-0029
 - **Date:** 2026-11-29
 
 ## Context
@@ -64,6 +64,10 @@ The human operator decided, on #28's second part:
    so the empty content's digest cannot pass their digest check with no
    content. The handler is generic over `store.Store`, so the flag has
    to be on the store's own type.
+   - **As built (#30, [ADR 0029](0029-published-artifacts.md)):** the
+     runtime sets `Uploaded` too, for a publication `Env.Publish`
+     uploaded under the activation's fence; the wire client still sets
+     it for content it uploaded.
 
 3. **An upload is proof of possession, needed for every new link made
    without content.** A commit links a digest to its instance only from
@@ -148,6 +152,11 @@ The human operator decided, on #28's second part:
    itself sees the conflict, and the runtime never does; if it ever
    does, it treats it as a store failure, as it treats any conflict that
    is not an object's.
+   - **As built (#30, [ADR 0029](0029-published-artifacts.md)):** the
+     runtime now sees this conflict, for a publication it uploaded whose
+     proof is gone by the commit. It does not retry: the activation ends
+     with a store failure, and the step re-runs on the next activation,
+     uploading again (ADR 0029 item 2).
 
 7. **The wire form (ADR 0026) gains the upload, a streamed download and
    a healthz flag.**
@@ -176,6 +185,21 @@ The human operator decided, on #28's second part:
      and cached; a failed read uploads nothing and asks again next
      commit), and sends them flagged; smaller artifacts travel in parts
      as before.
+     - **As built (#30, [ADR 0029](0029-published-artifacts.md)):** the
+       client's `Uploads()`, which the runtime asks before holding a
+       publication in memory, answers true, uncached, when the healthz
+       read fails, so `Env.Publish` uploads and the server's failure
+       ends the activation instead of the content being held whole;
+       only the server's answer that it takes none is false. `Commit`,
+       whose content is already in memory, keeps the rule above. The
+       client caches only a healthy server's answer (`store: "ok"`),
+       and a handler in front of another server whose healthz did not
+       answer reports its store `unavailable` (503) without
+       `artifact_upload`, so no client behind it caches a guess. The
+       client's `Upload` sends nothing until healthz has said the server
+       takes uploads (unanswered: `ErrUnavailable`, indeterminate), so
+       an `ErrInvalid` from the server always refuses that upload, and
+       the runtime fails the run on it rather than uploading again.
 
 8. **Parts can be added later without changing any of this.** An upload
    in several requests (for an artifact above a platform's request cap)

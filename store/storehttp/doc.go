@@ -71,6 +71,21 @@
 // authorized as [OpUploadArtifact] with the fence in its query, bounded by
 // [HandlerOptions].MaxUploadBytes rather than MaxBodyBytes.
 //
+// The client reads artifact_upload from healthz once and caches only a
+// healthy server's answer (store "ok"). [Client.Uploads], which the
+// runtime asks before holding a publication in memory (ADR 0029),
+// answers true, uncached, while healthz fails or reports its store
+// unavailable, so the caller uploads and sees the server's failure
+// instead of holding the content whole; Commit, whose content is
+// already in memory, sends it in the commit then. [Client.Upload] sends
+// nothing until healthz has said the server accepts uploads (an
+// unanswered healthz is [ErrUnavailable]), so an ErrInvalid from the
+// server always refuses that upload. A handler whose store
+// is an [UploadsProber] that cannot tell (a Client whose server did not
+// answer, or a host's store forwarding one) answers healthz 503
+// unavailable without artifact_upload, so no client behind it caches a
+// guess.
+//
 // Bodies are the store's own JSON types, wrapped in an envelope only where a
 // method takes or returns more than one value. The handler decodes request
 // bodies strictly (exact keys, no repeats, no trailing data); the client

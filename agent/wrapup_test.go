@@ -333,7 +333,10 @@ func TestWrapUpOverridesStateToolChoice(t *testing.T) {
 // time set before the activation starts, so active time, which starts
 // after the activation's reads, may not reach its lead.
 func TestWrapUpCutsOffSlowCall(t *testing.T) {
-	const reserve = 2 * time.Second
+	// The wrap-up point is lead (1 s) away in every case, so the reserve
+	// costs no running time; it is the slack the wrap-up has before the
+	// budget itself is spent, generous for a slow runner's fsyncs.
+	const reserve = 5 * time.Second
 	type point struct {
 		budgets func() agent.Budgets
 		lead    time.Duration // from now to the wrap-up point

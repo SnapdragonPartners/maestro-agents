@@ -10,7 +10,7 @@ import (
 )
 
 // Execution-record entry kinds this package writes (ADR 0004, item 2;
-// ADR 0008).
+// ADR 0008; ADR 0029).
 const (
 	EntryActivationStarted = "activation_started"
 	EntryRunStarted        = "run_started"
@@ -22,6 +22,9 @@ const (
 	EntryResult            = "result"
 	EntryTransition        = "transition"
 	EntryOutcome           = "outcome"
+	// EntryArtifactPublished is an artifact a run published for people
+	// to download (ADR 0024 item 10, ADR 0029).
+	EntryArtifactPublished = "artifact_published"
 )
 
 // Clock is the run's active time when an entry was committed (BUD-2, ADR
@@ -280,9 +283,12 @@ type checkpointState struct {
 	Principal string `json:"principal,omitempty"`
 	// Served is RunStarted.Served, the run's served tool definitions
 	// (ADR 0025, item 4).
-	Served string          `json:"served,omitempty"`
-	Data   json.RawMessage `json:"data"`
-	Step   uint64          `json:"step"`
+	Served string `json:"served,omitempty"`
+	// Published are the run's publications as of the entries the
+	// checkpoint covers (ADR 0029, item 4); older checkpoints have none.
+	Published []ArtifactStatus `json:"published,omitempty"`
+	Data      json.RawMessage  `json:"data"`
+	Step      uint64           `json:"step"`
 }
 
 // modelProgress is a model state's transcript at a step boundary (STM-6):

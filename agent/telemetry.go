@@ -57,6 +57,11 @@ type Event struct {
 	Status store.Status `json:"status,omitempty"`
 	Reason store.Reason `json:"reason,omitzero"`
 
+	// Digest, MediaType and Size are an artifact_published's (ADR 0029,
+	// item 6); its name is Detail.
+	Digest    string `json:"digest,omitempty"`
+	MediaType string `json:"media_type,omitempty"`
+
 	// Owner is an activation_started's claimant.
 	Owner string `json:"owner,omitempty"`
 
@@ -66,13 +71,17 @@ type Event struct {
 	Namespace   string `json:"namespace,omitempty"`
 
 	// Detail is free text that may quote content: an outcome's detail, a
-	// model failure's message or a permission's reason. It is cleared
+	// model failure's message, a permission's reason or a published
+	// artifact's name. It is cleared
 	// before the event leaves unless the host's Redactor keeps it (ADR
 	// 0016, item 3).
 	Detail string `json:"detail,omitempty"`
 
 	Seq  uint64 `json:"seq"`
 	Step uint64 `json:"step"`
+	// Size is an artifact_published's size, omitted when zero (an empty
+	// publication), as every count here is.
+	Size int64 `json:"size,omitempty"`
 	// Epoch is an activation_started's claim epoch.
 	Epoch uint64 `json:"epoch,omitempty"`
 	// Attempt numbers a model_attempt's provider attempts (ADR 0014).
@@ -239,6 +248,9 @@ var projections = map[string]projection{ //nolint:gochecknoglobals // a fixed ta
 	}),
 	EntryTransition: project(func(ev *Event, p *TransitionEntry) {
 		ev.From, ev.To = p.From, p.To
+	}),
+	EntryArtifactPublished: project(func(ev *Event, p *ArtifactPublished) {
+		ev.Digest, ev.MediaType, ev.Size, ev.Detail = p.Digest, p.MediaType, p.Size, p.Name
 	}),
 	EntryOutcome: project(func(ev *Event, p *OutcomeEntry) {
 		ev.Status, ev.Reason, ev.Consumed, ev.Detail = p.Status, p.Reason, p.Consumed, p.Detail

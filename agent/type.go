@@ -141,6 +141,11 @@ type Transition[D any] struct {
 	// state read. Any other kind, or a namespace other than the run's,
 	// fails the run with ReasonStateError.
 	Ops []store.Op
+	// Publish are artifacts for people to download (ADR 0029), made by
+	// PublishBytes or Env.Publish, committed with the transition. A
+	// publication ADR 0029 item 3 refuses fails the run with
+	// ReasonStateError.
+	Publish []Publication
 }
 
 // Goto returns a transition to the state named to.
@@ -236,9 +241,10 @@ func (s *erasedState) kind() string {
 }
 
 type erasedTransition struct {
-	to   string
-	data json.RawMessage
-	ops  []store.Op
+	to      string
+	data    json.RawMessage
+	ops     []store.Op
+	publish []Publication
 }
 
 func (t *Type[D]) compile() (*machine, error) {
@@ -305,7 +311,7 @@ func (t *Type[D]) compile() (*machine, error) {
 				if err != nil {
 					return erasedTransition{}, err
 				}
-				return erasedTransition{to: tr.To, data: data, ops: tr.Ops}, nil
+				return erasedTransition{to: tr.To, data: data, ops: tr.Ops, publish: tr.Publish}, nil
 			}
 		}
 		m.states[s.Name] = es
