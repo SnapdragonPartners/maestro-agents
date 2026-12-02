@@ -211,8 +211,9 @@ consumer-facing reference is [docs/contract.md](../contract.md).
      instance's latest checkpoint if it is the run's and the entries
      from the one it covers (at most one step), and otherwise that
      run's own execution record. The open requests (item 11) are found
-     the same way, by a lookup #31 defines, never by scanning past
-     runs' execution records.
+     the same way, each checked with `Reader.RunByTrigger` (ADR 0030);
+     an instance's status reads them from at most one page of its
+     newest runs (ADR 0030, item 16), never from its whole history.
    - The last activity is the commit time of the run's latest
      execution-record entry, or the run record's latest change if later.
      The store stamps each entry with its commit time (`store.Entry.At`),
@@ -235,7 +236,7 @@ consumer-facing reference is [docs/contract.md](../contract.md).
      contract change and gets an ADR.
    - **As built (#27):** `agent.Status` returns `agent.RunStatus`, and
      `agent.InstanceStatus` returns `agent.InstanceReport`; requests are
-     an empty list until #31, and artifacts are the run's publications
+     the run's open ones since #31 (ADR 0030), and artifacts are the run's publications
      since #30 (ADR 0029). A run's current state
      is shown only while it is not terminal, with its kind from the
      checkpoint, which now records it (`state_kind`, the manifest's
@@ -581,7 +582,7 @@ consumer-facing reference is [docs/contract.md](../contract.md).
     built); the store's wire form (item 9, #29, built, ADR 0026); published artifacts (item 10, #30, built, ADR 0029);
     requests and blocks (items 11 and 12, #31, built, ADR 0030); bundles
     (item 14, moved to #32); the app host and
-    process contract (items 14 to 16, #32); schedule triggers (MODE-4,
+    process contract (items 15 and 16, #32); schedule triggers (MODE-4,
     for continuously running agents, #33); and the in-run wait (STM-8,
     #34). The policy's third verdict, holding a call for approval
     (TOOL-4), is not built either: today a `pending` verdict fails the
@@ -648,7 +649,10 @@ Each takes effect with the issue that builds it.
   pass none (item 11), so ADR 0017 item 19's credentials, served only
   to the configured principal, are unchanged; a host that passes a
   responder's principal serves its credentials by its own provider.
-  It is built with #31.
+  As built with #31, no principal travels in a submission (ADR 0030,
+  item 13): a host that authenticates responders makes the principal
+  durable with the run itself, and the library adds a field when a
+  host of its own needs one.
 - **ADR 0021, item 2:** a submission may carry a caller-chosen trigger
   identity (`Submission`, `Host.Submit`). A response uses its request's
   ID, so a repeat finds the existing run rather than making another.

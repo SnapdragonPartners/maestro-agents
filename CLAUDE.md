@@ -252,13 +252,9 @@ Load-bearing decisions so far:
   record fields (entries and the checkpoint envelope, never agent
   data) name it, an unclaimed one failing the open
   (`*filestore.UnclaimedArtifactsError`; `WithArtifactOwners` states
-  owners), which the standalone host passes; plus planned gaps, each its own issue: a
-  generic request/response model (kinds `approval`, `choice`, `input`,
-  `review`; display blocks, versioned; the response schema the
-  authority; answered once as a submitted run whose trigger ID is the
-  request's ID; between runs now, in the run with STM-8), with an
-  agent's own renderer an optional enhancement; an agent module's
-  `Bundle`; and the app process contract
+  owners), which the standalone host passes; and requests and
+  responses (built, ADR 0030, below); plus planned gaps, each its own
+  issue: an agent module's `Bundle`; and the app process contract
   (`MAESTRO_AGENTS_SESSION_TOKEN`, `-addr` with port 0, one JSON ready
   line on stdout, `/healthz`, SIGTERM)
 - MCP-served tools (TOOL-6, ADR 0025, Proposed): an agent type grants a

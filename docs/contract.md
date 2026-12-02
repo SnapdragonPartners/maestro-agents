@@ -313,7 +313,8 @@ instance's newest page of runs (`Runs`, newest first, the store's
 default page size), and `requests_truncated` is true when older runs
 were not read; `agent.OpenRequests` walks them all (section 4).
 
-Both are bounded by a run, never by the instance's history. The last
+A run's status is bounded by its run, and an instance's by one page of
+runs (ADR 0030, item 16), never by the instance's history. The last
 succeeded and failed runs come from the reader's
 `Runs(ctx, instance, store.RunQuery)`, which pages an instance's runs by
 creation time and then run ID:
