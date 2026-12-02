@@ -48,10 +48,40 @@ through a host-supplied `ToolSource` (ADR 0025).
    ```
    passed as `ActivationInput.Inputs map[string]InputSource`, built by the
    host for the run's principal and owned by it (the runtime never closes
-   one); safe for concurrent use. Errors are classified by what they wrap:
-   `ErrInputNotFound` (the key names nothing now), `ErrInputUnreachable`
-   (the source could not be asked), anything else unknown. A source must
-   stream: it never needs the whole input in memory (ADR 0028's rule).
+   one); safe for concurrent use. A source must stream: it never needs the
+   whole input in memory (ADR 0028's rule).
+3a. **Input failures split into the run's and the infrastructure's**
+   (Codex round 1, P1). Reading an input has no effect, so a transient
+   failure is always safe to retry, and must never consume a deduplicated
+   input:
+   - **Deterministic, the run's**: `ErrNoInput` (the trigger has none),
+     `ErrInputNotFound` (the source answered that the key names nothing),
+     `ErrInputChanged` (the bytes are not the reference's digest and
+     size), and a malformed `input` member. `OpenInput` and the reader
+     return them as plain errors; agent code decides (returning one
+     fails the run with `state_error` from a code state, `tool_error`
+     from a tool, as today).
+   - **Transient, the infrastructure's**: `ErrInputUnreachable`, any
+     error a source returns from `Open` that wraps neither class
+     (unknown: reads are idempotent, so unknown is retried, unlike ADR
+     0025's writes), and any error from the stream mid-read that is not
+     a digest mismatch (a dropped connection, a store outage, a read the
+     store refuses; `store.ErrUnusable` keeps its identity). These come
+     back wrapped in `*ReadError`, whose doc grows from "a store read" to
+     "a store read or an input source's open or read", so `codeFailed`
+     and `execFailed` already end the activation through `readEnding`:
+     `ErrStoreFailure` with no confirmed outcome (ADR 0003 item 15), the
+     run left runnable, the host's backoff retrying it (ADR 0017 item
+     17). No new `Activate` error: hosts need no change, and
+     `errors.Is(err, agent.ErrInputUnreachable)` still identifies the
+     cause through the wrap. The context ending mid-read ends by its
+     cause, as today.
+   - An agent that swallows a `*ReadError` from an input keeps the
+     choice it already has for store reads; documented.
+   - A source permanently unreachable retries at the host's capped
+     backoff (5 minutes) rather than failing the run; the derived
+     status shows the run ready, not terminal, and the host logs the
+     error class. Documented as the deliberate trade.
 4. **`Env.OpenInput(ctx) (io.ReadCloser, Input, error)` opens the run's
    trigger input**, and nothing else: an agent cannot name a reference of
    its own, so a forged or model-written key never reaches a source. (A
@@ -60,11 +90,12 @@ through a host-supplied `ToolSource` (ADR 0025).
    rule.) The reader is wrapped in `internal/digestio`: it fails with
    `agent.ErrInputChanged` rather than reach EOF when the bytes are not the
    reference's digest and size, and a read past `size` is refused the
-   same way. No trigger input: `ErrNoInput`. A missing source: an error
-   (cannot happen after the start check, item 5, unless the host changed
-   its sources between activations, which is the host's defect).
-   `OpenInput` is available to code states and to tools (`Call` gains
-   the same accessor) so an atomic-local tool can read the input.
+   same way. No trigger input: `ErrNoInput`. A source missing at a later
+   activation (the start checked it, item 5, so the host's sources
+   changed) is transient (item 3a): the host is expected to pass it again.
+   `OpenInput` is available to code states and to every tool (`Call`
+   gains the same accessor; open question 3, settled: a read has no
+   effect, so any effect class may read).
    Nothing is recorded: the input's identity is already in the run
    record's trigger, and recovery simply opens it again (a source's key
    must keep naming the same bytes; the digest check catches one that
@@ -77,25 +108,45 @@ through a host-supplied `ToolSource` (ADR 0025).
    `agent.CheckTriggerInput(payload, sources)` runs the same check
    without a run for hosts and the multi-agent host's validation.
 6. **Two sources ship**, so the seam is not secretly file-shaped:
-   - **`standalone`'s file source** (unexported type, constructor
-     exported for other hosts as `standalone.FileSource(root string)`?:
-     open question 1): the key is a base name under one root directory;
-     it refuses a key with a separator, `.`/`..`, NUL or a leading dot,
-     opens with `regularfile` (regular file only, no FIFO hang, no
-     symlink: `O_NOFOLLOW` as the watch already does), and never
-     resolves outside the root. The folder trigger's source is
-     `"folder"` rooted at `trigger.dir`; a one-shot input's source is
-     `"one_shot"` rooted at the input file's directory.
+   - **`standalone`'s file sources** (unexported: no second host needs
+     them yet; open question 1, settled), two, because the watch's
+     restrictions are folder policy and an operator's explicit choice is
+     not (ADR 0017 item 16; Codex round 1, P1):
+     - **`"folder"`**, rooted at `trigger.dir`: the key is a base name;
+       it refuses a key with a separator, `.`/`..`, NUL or a leading dot,
+       opens with `regularfile` refusing a final symlink (`noFollow`, as
+       the watch hashes it), and never resolves outside the root.
+     - **`"one_shot"`**: the key is the absolute path the host hashed
+       for `run -input` or `Host.RunInput`, opened exactly as
+       `FileTrigger.Read` opens it today (`regularfile`, following links,
+       a dotfile accepted, never hanging on a FIFO). Its confinement is
+       item 4's: an agent opens only its trigger's input, whose key the
+       host wrote. One source serves every `RunInput` call, whatever
+       folder each input is in.
+     The standalone host passes both sources on every activation,
+     whatever its trigger, so a one-shot run left unfinished and later
+     claimed by `Watch` still opens its input.
    - **`agent.StoreInputSource(reader)`** (in `agent`, over
      `store.Reader` and, when the store implements it,
      `store.ArtifactOpener`, so content streams): the key is an artifact
      digest (`sha256:<hex>`), read with the run's instance
      (`Reader.Artifact(instance, digest)`, ADR 0024 item 9), so a run reads
      only artifacts linked to its instance; `ErrNotFound` maps to
-     `ErrInputNotFound`. A host that keeps inputs in its store (Morris
-     over `pgstore` with blobs: a database-backed input with no new code)
-     links the artifact to the instance before making the run (open
-     question 2), then triggers on its digest.
+     `ErrInputNotFound`, any other store error is transient (item 3a). A
+     host that keeps inputs in its store (Morris over `pgstore` with
+     blobs: a database-backed input with no new code) stages the input
+     on the run's own instance before making the run (open question 2,
+     settled: per-instance, fenced, never a shared instance):
+     **`agent.StageInput(ctx, st, instance, owner, name, mediaType,
+     content io.Reader, size int64) (Input, error)`** claims the
+     instance, uploads through `store.Uploader` when the store takes
+     uploads (streamed, ADR 0028) and otherwise commits `put_artifact`
+     with the content, under that fence, then releases, and returns the
+     `{source: "store", key: "sha256:<hex>", ...}` reference to put in the
+     trigger. A claim refused (`store.ErrNotClaimable`: a live owner) is
+     returned for the host to retry; a lost claim is
+     `ErrOwnershipLost`. The bound on content held in memory is ADR
+     0029's (`PublishInlineBytes`) when the store takes no uploads.
    A host's own database or object-store adapter is the same interface,
    written in the host.
 7. **The standalone host's payloads carry both forms during the
@@ -132,12 +183,29 @@ through a host-supplied `ToolSource` (ADR 0025).
   fails `config_error` with the check named, and `CheckTriggerInput`
   agrees; a tool reads the input through `Call`; recovery reopens after a
   crash between steps (TEST-5-style, memory store).
+- Transient failures (item 3a): a fake source failing `Open` with
+  `ErrInputUnreachable`, with an unclassified error, and failing
+  mid-stream, each from a code state and from a tool: the activation
+  returns `ErrStoreFailure` wrapping the cause, no outcome committed,
+  the run still runnable; the source recovers and the next activation
+  completes the run (the outage-then-recovery test Codex asked for);
+  `store.ErrUnusable` from the store source keeps its identity, so the
+  standalone host stops as ADR 0017 item 10 says. `ErrInputNotFound` and
+  a mismatch fail the run instead.
+- `StageInput`: memstore, filestore, pgstore (DSN), and the wire client:
+  the staged digest is linked to the instance and readable by a run
+  there and not by a run on another instance; streamed through
+  `Uploader` above the inline bound; a live owner returns
+  `ErrNotClaimable`.
 - `agent.StoreInputSource`: over memstore and filestore (and pgstore when
   the DSN is set, via storetest? or its own test), linked digest reads;
   unlinked digest is `ErrInputNotFound`; streamed path used when the store
   is an `ArtifactOpener`.
-- `standalone`: the file source refuses separators, dot names, `..`,
-  symlinks, FIFOs, and keys outside the root; folder and one-shot
+- `standalone`: the folder source refuses separators, dot names, `..`,
+  symlinks, FIFOs, and keys outside the root; the one-shot source opens
+  an operator-chosen symlink and a dotfile (`run -input link.pdf`,
+  `RunInput` on `.hidden.pdf`) through `OpenInput`, as `FileTrigger.Read`
+  does, and still refuses a FIFO; folder and one-shot
   payloads carry `input` and the legacy fields; an agent type reading via
   `OpenInput` runs end to end under `run`, `RunInput` and `Watch`; a
   changed file fails as `ErrInputChanged` through `OpenInput` too; a run
@@ -169,17 +237,16 @@ through a host-supplied `ToolSource` (ADR 0025).
 - **Recording each open**: adds entries for no recovery value; the
   reference is already in the run record.
 
-## Open questions for review
+## Open questions for review (settled in round 1)
 
-1. Export the file source for other hosts (`standalone.FileSource`), or
-   keep it unexported until a second host needs it? Leaning unexported.
-2. Linking a host's pre-stored input to the run's instance: the store
-   source reads `Artifact(instance, digest)`, which answers only for a
-   linked digest, and linking needs a fenced commit (claim, commit
-   `put_artifact`, release) before the run exists. Offer a helper
-   (`agent.StageInput(ctx, st, instance, owner, artifact, content)`), or
-   let the store source take an instance chosen by the host (a shared
-   inputs instance, weakening per-instance confinement)? Leaning: helper.
-3. Should `OpenInput` refuse inside a model state's tools that are not
-   `atomic_local` (reads only), or is reading the input fine from any
-   tool? Leaning: any tool (a read has no effect).
+1. File sources unexported (Codex: keep private).
+2. Pre-stored inputs staged per instance, fenced, by `agent.StageInput`
+   (Codex: prefer fenced per-instance staging over a shared instance).
+3. Any tool may read the input (Codex: permit from any tool).
+
+## Round 1 dispositions
+
+- P1, retryable infrastructure failures: fixed by item 3a and its tests.
+- P1, explicitly selected one-shot files: fixed by item 6's two file
+  sources (the one-shot source keeps `FileTrigger.Read`'s semantics) and
+  its tests.
