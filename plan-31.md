@@ -105,10 +105,13 @@ pattern this follows), ADR 0011 (schema subset), ADR 0016 (telemetry).
 11a. **Reconciling a host's index:** `agent.RunRequests(ctx, reader,
     run) ([]Request, error)` returns every request a run opened, from
     its whole record; `agent.OpenRequests(ctx, reader, instance,
-    store.RunQuery) (reqs []Request, more bool, err error)` pages the
-    instance's runs exactly as `Reader.Runs` does (same cursor, limit
-    and order) and returns the open requests of that page's runs, so a
-    host can walk an instance's whole history, at its own pace, and
+    store.RunQuery) (RequestPage, error)` pages the instance's runs
+    exactly as `Reader.Runs` does (same cursor, limit and order) and
+    returns `RequestPage{Requests, Next, More}`: the open requests of
+    that page's runs, `Next` the last scanned run's ID (the next call's
+    `RunQuery.After`, set whenever the page scanned any run, whether or
+    not it had open requests) and `More` as `Reader.Runs` reports it, so
+    a host can walk an instance's whole history, at its own pace, and
     rebuild or reconcile its index. Bounded per call by the page.
 12. **Answering:** `agent.CheckResponse(req, value) error` validates
     the value against the schema (and is the only path that should be
@@ -212,7 +215,9 @@ pattern this follows), ADR 0011 (schema subset), ADR 0016 (telemetry).
 - store: storetest RunByTrigger over memory, file, wire (memory and
   file), pgstore (when the DSN is set).
 - agent: RunRequests and OpenRequests paging (cursor, more, answered
-  ones excluded); request ID encoded-length check with a dot-heavy run
+  ones excluded; an empty intermediate page with more runs remaining
+  returns its `Next`, and the walk continues to an older run's open
+  request); request ID encoded-length check with a dot-heavy run
   ID (raw short, encoded over 240).
 - standalone: Respond end to end (open, answer, repeat answer finds the
   run, busy leaves open, invalid value refused, unknown request).
