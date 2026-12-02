@@ -87,6 +87,14 @@ func (h *host) submit(ctx context.Context, s Submission) (Report, error) {
 	}
 	defer h.locks.unlock(s.Instance)
 	dctx := context.WithoutCancel(ctx)
+	// A trigger that already has its run makes none (ADR 0024, item 11),
+	// whatever else holds the instance: it is looked up before any
+	// unrelated work is drained.
+	if s.TriggerID != "" {
+		if rep, ok, err := h.existingRun(ctx, &s); err != nil || ok {
+			return rep, err
+		}
+	}
 	if err := h.drain(ctx, s.Instance); err != nil {
 		return Report{}, err
 	}
@@ -94,11 +102,6 @@ func (h *host) submit(ctx context.Context, s Submission) (Report, error) {
 	_, _ = rand.Read(b[:])
 	id := hex.EncodeToString(b[:])
 	trigger := cmp.Or(s.TriggerID, submittedTriggerPrefix+id)
-	if s.TriggerID != "" {
-		if rep, ok, err := h.existingRun(ctx, &s); err != nil || ok {
-			return rep, err
-		}
-	}
 	run, err := h.makeRun(dctx, &store.Trigger{
 		Instance: s.Instance, ID: trigger, Kind: SubmittedKind, Payload: s.Payload,
 	}, s.Instance+"."+id, s.AgentType)
@@ -123,8 +126,9 @@ func (h *host) submit(ctx context.Context, s Submission) (Report, error) {
 }
 
 // existingRun reports the run a submission's trigger already has (ADR 0024,
-// item 11): a repeated response makes no run. drain has finished it if it
-// was runnable here.
+// item 11): a repeated response makes no run and drains nothing else. Its
+// own run, if unfinished (a crash or a shutdown), is drained first, which
+// finishes it if it is runnable here; otherwise the instance is ErrBusy.
 func (h *host) existingRun(ctx context.Context, s *Submission) (Report, bool, error) {
 	run, ok, err := h.st.RunByTrigger(ctx, s.Instance, s.TriggerID)
 	switch {
@@ -134,6 +138,14 @@ func (h *host) existingRun(ctx context.Context, s *Submission) (Report, bool, er
 		return Report{}, false, nil
 	case run.AgentType != s.AgentType:
 		return Report{}, false, fmt.Errorf("%w: trigger %q already has run %s of agent type %q", ErrInvalid, s.TriggerID, run.ID, run.AgentType)
+	}
+	if !run.Status.Terminal() {
+		if err = h.drain(ctx, s.Instance); err != nil {
+			return Report{}, false, err
+		}
+		if run, err = h.st.Run(ctx, run.ID); err != nil {
+			return Report{}, false, fmt.Errorf("standalone: read run %s: %w", run.ID, err)
+		}
 	}
 	rep := Report{Run: run.ID, Status: run.Status, Reason: run.Reason}
 	if run.Status.Terminal() {

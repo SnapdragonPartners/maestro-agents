@@ -276,26 +276,25 @@ func checkRequestText(what, s string, limit int, multiline bool) error {
 // checkPerRow checks that each table answered row by row has its property
 // in the response schema: an object schema whose properties are exactly
 // the table's row IDs, so a renderer can offer an answer per row and the
-// schema still decides what each accepts (ADR 0030).
+// schema still decides what each accepts (ADR 0030). The schema and the
+// table's property must both admit an object: a type, if given, that
+// includes "object", and no enum or const, which could exclude the answer
+// the renderer builds.
 func checkPerRow(schema json.RawMessage, perRow []blocks.PerRow) error {
 	if len(perRow) == 0 {
 		return nil
 	}
-	var top struct {
-		Properties map[string]json.RawMessage `json:"properties"`
-	}
-	if err := json.Unmarshal(schema, &top); err != nil {
-		return fmt.Errorf("%w: a table answered row by row needs an object response schema", ErrInvalidRequest)
+	var top objectSchema
+	if err := json.Unmarshal(schema, &top); err != nil || !top.admitsObject() {
+		return fmt.Errorf("%w: a table answered row by row needs a response schema that admits an object", ErrInvalidRequest)
 	}
 	for _, pr := range perRow {
 		raw, ok := top.Properties[pr.Table]
 		if !ok {
 			return fmt.Errorf("%w: the response schema has no property %q for the table answered row by row", ErrInvalidRequest, pr.Table)
 		}
-		var prop struct {
-			Properties map[string]json.RawMessage `json:"properties"`
-		}
-		if err := json.Unmarshal(raw, &prop); err != nil || prop.Properties == nil {
+		var prop objectSchema
+		if err := json.Unmarshal(raw, &prop); err != nil || prop.Properties == nil || !prop.admitsObject() {
 			return fmt.Errorf("%w: the response schema's property %q is not an object schema with a property per row", ErrInvalidRequest, pr.Table)
 		}
 		if len(prop.Properties) != len(pr.Rows) {
@@ -308,6 +307,33 @@ func checkPerRow(schema json.RawMessage, perRow []blocks.PerRow) error {
 		}
 	}
 	return nil
+}
+
+// objectSchema is what checkPerRow reads of a schema level.
+type objectSchema struct {
+	Properties map[string]json.RawMessage `json:"properties"`
+	Type       json.RawMessage            `json:"type"`
+	Enum       json.RawMessage            `json:"enum"`
+	Const      json.RawMessage            `json:"const"`
+}
+
+// admitsObject reports whether the level admits an object answer: its
+// type, if given, is "object" or a list including it, and it sets no enum
+// or const. The schema has already compiled, so type is a string or a
+// list of strings.
+func (o *objectSchema) admitsObject() bool {
+	if o.Enum != nil || o.Const != nil {
+		return false
+	}
+	if o.Type == nil {
+		return true
+	}
+	var one string
+	if json.Unmarshal(o.Type, &one) == nil {
+		return one == "object"
+	}
+	var many []string
+	return json.Unmarshal(o.Type, &many) == nil && slices.Contains(many, "object")
 }
 
 // open adds each request's request_opened entry to b (ADR 0030).

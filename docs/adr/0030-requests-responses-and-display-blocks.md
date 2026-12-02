@@ -125,7 +125,10 @@ items 6, 13 and 17 below.
    and the tables answered row by row.
 9. **A table answered row by row has its property in the response
    schema** (the form ADR 0024 left open): `properties.<table id>` is an
-   object schema whose `properties` are exactly the table's row IDs. A
+   object schema whose `properties` are exactly the table's row IDs, and
+   both it and the schema's top level admit an object (a `type`, if
+   given, including `object`, and no `enum` or `const`), so the answer a
+   renderer builds is one the schema can accept. A
    renderer offers an answer per row, and the schema still decides what
    each row accepts, so a pipeline's batch of unmatched accounts and a
    batch of records to review are one shape.
@@ -165,7 +168,10 @@ items 6, 13 and 17 below.
 14. **The standalone host answers in process.** `Submission.TriggerID`
     is the caller's trigger identity (ADR 0021 item 2, as ADR 0024
     amends it): with one, a trigger that already has its run makes none
-    and reports that run (`Activated` false), and one the store cannot
+    and reports that run (`Activated` false), looked up before any
+    unrelated run on the instance is drained, so a repeated answer is
+    never `ErrBusy` and does no other work (the trigger's own run, if
+    unfinished, is drained and then reported); one the store cannot
     hold is `ErrInvalid` before anything is written; without one, the
     host draws `submitted:<hex>` as before. `Host.Respond(ctx, Answer)`
     finds the request (`ErrNoRequest` if none), refuses a handler the

@@ -271,10 +271,14 @@ func TestRequestRefusedFromCodeState(t *testing.T) {
 		"unpublished artifact": {build: one(func(r *agent.Request) {
 			r.Body = []blocks.Block{blocks.Citation("c", &blocks.Source{Artifact: digest([]byte("other"))})}
 		}), want: "has not published"},
-		"per row: no property":    {build: one(perRow(`{"type":"object"}`)), want: `no property "t"`},
-		"per row: not an object":  {build: one(perRow(`{"type":"object","properties":{"t":{"type":"string"}}}`)), want: "not an object schema"},
-		"per row: missing row":    {build: one(perRow(`{"properties":{"t":{"properties":{"r1":{},"r3":{}}}}}`)), want: `no property for row "r2"`},
-		"per row: extra property": {build: one(perRow(`{"properties":{"t":{"properties":{"r1":{},"r2":{},"r3":{}}}}}`)), want: "3 row properties"},
+		"per row: no property":             {build: one(perRow(`{"type":"object"}`)), want: `no property "t"`},
+		"per row: not an object":           {build: one(perRow(`{"type":"object","properties":{"t":{"type":"string"}}}`)), want: "not an object schema"},
+		"per row: missing row":             {build: one(perRow(`{"properties":{"t":{"properties":{"r1":{},"r3":{}}}}}`)), want: `no property for row "r2"`},
+		"per row: extra property":          {build: one(perRow(`{"properties":{"t":{"properties":{"r1":{},"r2":{},"r3":{}}}}}`)), want: "3 row properties"},
+		"per row: table property a string": {build: one(perRow(`{"properties":{"t":{"type":"string","properties":{"r1":{},"r2":{}}}}}`)), want: "not an object schema"},
+		"per row: top level an array":      {build: one(perRow(`{"type":"array","properties":{"t":{"properties":{"r1":{},"r2":{}}}}}`)), want: "admits an object"},
+		"per row: top level enum":          {build: one(perRow(`{"enum":[1],"properties":{"t":{"properties":{"r1":{},"r2":{}}}}}`)), want: "admits an object"},
+		"per row: table property const":    {build: one(perRow(`{"properties":{"t":{"const":1,"properties":{"r1":{},"r2":{}}}}}`)), want: "not an object schema"},
 		"too many": {build: func(_ *agent.Env, n int) ([]agent.Request, []agent.Publication, error) {
 			if n == 0 {
 				return []agent.Request{review(0)}, nil, nil
@@ -329,6 +333,14 @@ func TestRequestCitesPublications(t *testing.T) {
 	i := slices.Index(ks, agent.EntryRequestOpened)
 	if i < 2 || ks[i-1] != agent.EntryArtifactPublished || ks[i-2] != agent.EntryTransition {
 		t.Fatalf("entry kinds = %v; want transition, artifact_published, request_opened", ks)
+	}
+	// The row-shaped answer a renderer builds is one the schema accepts.
+	rr, err := agent.RunRequests(context.Background(), s, "r1")
+	if err != nil || len(rr) != 1 {
+		t.Fatal(rr, err)
+	}
+	if err := agent.CheckResponse(&rr[0], json.RawMessage(`{"accounts":{"a1":"cash","a2":"fees"}}`)); err != nil {
+		t.Fatalf("row-shaped answer: %v", err)
 	}
 }
 

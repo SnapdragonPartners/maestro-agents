@@ -137,6 +137,15 @@ func TestRespond(t *testing.T) {
 	if len(a.responses) != 1 {
 		t.Fatalf("the handler ran again: %+v", a.responses)
 	}
+	// An answered request reports its run even while the instance has
+	// unfinished work this host cannot finish: no ErrBusy, nothing drained.
+	if _, _, err = h.h.st.CreateRun(ctx, store.Run{ID: "foreign", Instance: "inst", AgentType: "other", TriggerID: "t", TriggerKind: "k"}); err != nil {
+		t.Fatal(err)
+	}
+	busy, err := h.Respond(ctx, Answer{Request: id, Value: json.RawMessage(`{"ok":true}`)})
+	if err != nil || busy.Activated || busy.Run != rep.Run {
+		t.Fatalf("response while busy = %+v, %v; want the first one's run", busy, err)
+	}
 }
 
 // TestRespondBusy: an instance with an unfinished run the host cannot
@@ -183,6 +192,18 @@ func TestSubmitTriggerID(t *testing.T) {
 		t.Fatalf("repeat = %+v, %v", again, err)
 	}
 	if len(n.runs) != 1 {
+		t.Fatalf("runs = %v", n.runs)
+	}
+	// The trigger's own run, left runnable (a crash), is finished and
+	// reported.
+	if _, _, err = h.h.st.CreateRun(ctx, store.Run{ID: "inst.left", Instance: "inst", AgentType: "note", TriggerID: "mine-2", TriggerKind: SubmittedKind, Trigger: payload("left")}); err != nil {
+		t.Fatal(err)
+	}
+	left, err := h.Submit(ctx, Submission{AgentType: "note", Instance: "inst", Payload: payload("other"), TriggerID: "mine-2"})
+	if err != nil || left.Run != "inst.left" || left.Status != store.StatusSucceeded {
+		t.Fatalf("leftover = %+v, %v; want inst.left finished", left, err)
+	}
+	if len(n.runs) != 2 || n.runs[1] != "inst.left" {
 		t.Fatalf("runs = %v", n.runs)
 	}
 	if _, err := h.Submit(ctx, Submission{AgentType: "note", Instance: "inst", Payload: payload("x"), TriggerID: strings.Repeat(".", 81)}); !errors.Is(err, ErrInvalid) {

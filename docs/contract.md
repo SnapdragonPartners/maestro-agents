@@ -663,7 +663,8 @@ Each block has a `type` and only that type's fields:
 - **A table with `answer_per_row` is answered row by row**: the response
   schema has `properties.<table id>`, an object schema whose
   `properties` are exactly the table's row IDs, each with its own
-  constraint. That covers a pipeline's batch of unmatched accounts and a
+  constraint; it and the schema's top level must admit an object (a
+  `type`, if given, including `object`, and no `enum` or `const`). That covers a pipeline's batch of unmatched accounts and a
   batch of records to review alike:
 
   ```json
