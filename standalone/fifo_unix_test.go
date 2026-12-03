@@ -3,12 +3,15 @@
 package standalone
 
 import (
+	"context"
+	"errors"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/SnapdragonPartners/maestro-agents/agent"
 	"github.com/SnapdragonPartners/maestro-agents/store/memstore"
 )
 
@@ -64,5 +67,31 @@ func TestOpenSinkFIFO(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("blocked opening a FIFO")
+	}
+}
+
+// The folder source refuses a FIFO without blocking, as not found (ADR
+// 0031, item 6).
+func TestFolderSourceRefusesFIFO(t *testing.T) {
+	dir := t.TempDir()
+	if err := syscall.Mkfifo(filepath.Join(dir, "fifo.txt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 2)
+	go func() {
+		_, err := folderSource{dir: dir}.Open(context.Background(), &agent.InputOpen{Input: agent.Input{Key: "fifo.txt"}})
+		done <- err
+		_, err = oneShotSource{}.Open(context.Background(), &agent.InputOpen{Input: agent.Input{Key: filepath.Join(dir, "fifo.txt")}})
+		done <- err
+	}()
+	for range 2 {
+		select {
+		case err := <-done:
+			if !errors.Is(err, agent.ErrInputNotFound) {
+				t.Fatalf("Open(FIFO) = %v; want ErrInputNotFound", err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("opening a FIFO blocked")
+		}
 	}
 }

@@ -114,37 +114,13 @@ func (e *Env) Publish(ctx context.Context, name, mediaType string, open func() (
 		return Publication{}, fmt.Errorf("agent: publish %q: %w", name, err)
 	}
 	p := Publication{name: name, mediaType: mediaType}
-	h := sha256.New()
-	var buf bytes.Buffer
-	err := readContent(open, func(rc io.Reader) error {
-		// The first reading stops when the activation ends, whether or
-		// not the content watches the context itself.
-		rc = &ctxReader{done: ctx.Err, r: rc}
-		n, err := io.Copy(io.MultiWriter(h, &buf), io.LimitReader(rc, PublishInlineBytes+1))
-		if err != nil || n <= PublishInlineBytes {
-			return err //nolint:wrapcheck // readContent adds the context
-		}
-		w := io.Writer(h)
-		if p.uploaded = e.uploads(); p.uploaded {
-			// Released now, not when Publish returns: the rest of a large
-			// content is still to be hashed, and then uploaded.
-			buf = bytes.Buffer{}
-		} else {
-			w = io.MultiWriter(h, &buf)
-		}
-		m, err := io.Copy(w, rc)
-		p.size = n + m
-		return err //nolint:wrapcheck // readContent adds the context
-	})
+	r, err := firstReading(ctx, open, e.uploads)
 	if err != nil {
 		return Publication{}, fmt.Errorf("agent: publish %q: %w", name, err)
 	}
-	p.digest = hex.EncodeToString(h.Sum(nil))
+	p.digest, p.size, p.uploaded = r.digest, r.size, r.upload
 	if !p.uploaded {
-		p.content, p.size = buf.Bytes(), int64(buf.Len())
-		if p.content == nil {
-			p.content = []byte{}
-		}
+		p.content = r.content
 		return p, nil
 	}
 	if err := e.upload(ctx, open, &p); err != nil {
@@ -158,20 +134,79 @@ func (e *Env) uploads() bool {
 	return e.uploader != nil && e.uploader.Uploads()
 }
 
-// upload opens p's content again and uploads it, checked against the
-// first reading as it streams. The source's own failure is taken when
-// Upload returns, before the content is closed: a store may still be
-// reading it on another goroutine (an HTTP transport after an early
-// error response), and a read the close interrupts is cleanup, not the
-// content's failure, so it never turns the store's error into the agent's.
-func (e *Env) upload(ctx context.Context, open func() (io.ReadCloser, error), p *Publication) error {
-	var srcErr, uerr error
+// reading is what a first reading of content found (firstReading).
+type reading struct {
+	digest  string
+	content []byte
+	size    int64
+	upload  bool
+}
+
+// firstReading reads content once to hash it (ADR 0029, item 1, shared by
+// StageInput, ADR 0031): it keeps the content if it is at most
+// PublishInlineBytes or uploads reports false, and otherwise hashes the
+// rest without keeping it, reporting upload, so the content is opened
+// again to upload it. The reading stops when ctx ends, whether or not the
+// content watches the context itself. Kept content is never nil.
+func firstReading(ctx context.Context, open func() (io.ReadCloser, error), uploads func() bool) (reading, error) {
+	var r reading
+	h := sha256.New()
+	var buf bytes.Buffer
 	err := readContent(open, func(rc io.Reader) error {
-		src := &sourceReader{r: digestio.NewReader(rc, p.digest, p.size)}
-		uerr = e.uploader.Upload(ctx, e.fence, p.digest, p.size, src)
+		rc = &ctxReader{done: ctx.Err, r: rc}
+		n, err := io.Copy(io.MultiWriter(h, &buf), io.LimitReader(rc, PublishInlineBytes+1))
+		if err != nil || n <= PublishInlineBytes {
+			return err //nolint:wrapcheck // readContent adds the context
+		}
+		w := io.Writer(h)
+		if r.upload = uploads(); r.upload {
+			// Released now: the rest of a large content is still to be
+			// hashed, and then uploaded.
+			buf = bytes.Buffer{}
+		} else {
+			w = io.MultiWriter(h, &buf)
+		}
+		m, err := io.Copy(w, rc)
+		r.size = n + m
+		return err //nolint:wrapcheck // readContent adds the context
+	})
+	if err != nil {
+		return reading{}, err
+	}
+	r.digest = hex.EncodeToString(h.Sum(nil))
+	if !r.upload {
+		r.content, r.size = buf.Bytes(), int64(buf.Len())
+		if r.content == nil {
+			r.content = []byte{}
+		}
+	}
+	return r, nil
+}
+
+// uploadAgain opens content again and uploads it under f, checked against
+// the first reading's digest and size as it streams. It returns the
+// content's own failure (digestio.ErrMismatch when it changed between
+// readings) apart from the store's: the source's failure is taken when
+// Upload returns, before the content is closed, since a store may still
+// be reading it on another goroutine (an HTTP transport after an early
+// error response), and a read the close interrupts is cleanup, not the
+// content's failure. openErr is open's or close's error.
+func uploadAgain(ctx context.Context, up store.Uploader, f store.Fence, open func() (io.ReadCloser, error), digest string, size int64) (srcErr, uerr, openErr error) {
+	openErr = readContent(open, func(rc io.Reader) error {
+		src := &sourceReader{r: digestio.NewReader(rc, digest, size)}
+		uerr = up.Upload(ctx, f, digest, size, src)
 		srcErr = src.stop()
 		return nil
 	})
+	return srcErr, uerr, openErr
+}
+
+// upload opens p's content again and uploads it under the activation's
+// fence (uploadAgain), classifying the content's failure apart from the
+// store's, so a read the close interrupts never turns the store's error
+// into the agent's.
+func (e *Env) upload(ctx context.Context, open func() (io.ReadCloser, error), p *Publication) error {
+	srcErr, uerr, err := uploadAgain(ctx, e.uploader, e.fence, open, p.digest, p.size)
 	switch {
 	case errors.Is(srcErr, digestio.ErrMismatch):
 		return fmt.Errorf("agent: publish %q: the content changed between readings: %w", p.name, srcErr)
