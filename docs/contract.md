@@ -40,6 +40,7 @@ Contents:
 | Telemetry | `agent.Sink`, `agent.Redactor` | exists (ADR 0016) | One event per committed record entry: IDs, names, counts and codes, never content. Free text leaves only through the redactor. |
 | Logging | `*slog.Logger` | exists (ADR 0016) | One logger for the runtime, agent types and tools. |
 | Tool sources | `agent.ToolSource`, in `ActivationInput.ToolSources` | exists ([ADR 0025](adr/0025-mcp-served-tools.md)), with the MCP adapter `mcptools` | Serves an agent type's served tools (an MCP server, say). Built for the run's principal; the host owns its transport, token and renewal. See section 7. |
+| Input sources | `agent.InputSource`, in `ActivationInput.Inputs` | exists ([ADR 0031](adr/0031-input-sources.md)) | Serves a run's trigger input by reference (a folder, the host's store, its own database). Built for the run's principal; streams. See "Inputs" below. |
 
 ### What the host calls
 
@@ -65,7 +66,46 @@ Contents:
   which are recorded when the run starts and fixed for the run;
 - `MaxSteps`;
 - the tool sources, by the source names the type's served tools declare
-  (section 7).
+  (section 7);
+- the input sources, by source name (below).
+
+### Inputs (exists, ADR 0031)
+
+Agent code never sees a host path. A trigger that carries an input puts
+a reference in its payload's top-level `input` member, an `agent.Input`:
+
+```json
+{"input": {"source": "store", "key": "sha256:9f2c…", "sha256": "9f2c…",
+           "size": 48213, "name": "statement.pdf", "media_type": "application/pdf"}}
+```
+
+- `source` names one of the host's input sources (1 to 64 bytes of
+  `a-z`, `0-9`, `_`, `-`); `key` is opaque, meaningful only to that
+  source; `sha256` and `size` are the bytes' identity. One input per
+  trigger.
+- The agent reads it with `Env.OpenInput(ctx)`, which opens the run's
+  trigger input and nothing else, checking the bytes against `sha256`
+  and `size` as they stream (`agent.ErrInputChanged` otherwise).
+- A source's `Open` gets the run context (principal, run, instance),
+  the activation's fence and the reference. `agent.ErrInputNotFound`
+  means the key names nothing: the run's failure. Any other error
+  (`agent.ErrInputUnreachable`, or anything unclassified, or a read
+  failing mid-stream) is transient: the activation ends with
+  `agent.ErrStoreFailure` and the run stays runnable for the host to
+  retry. A key must keep naming the same bytes: recovery opens it again.
+- The start fails a run whose `input` is malformed or names a source the
+  host does not pass with `config_error`, check `input_sources`;
+  `agent.CheckTriggerInput(payload, sources)` makes that check without
+  a run.
+- `agent.StoreInputSource(reader)` serves keys `sha256:<hex>` from
+  artifacts linked to the run's instance, and `agent.StageInput` puts an
+  input there ahead of its run (claim, upload or commit, release),
+  returning the reference to put in the trigger. Morris, with the
+  Postgres store and its blobs, needs no source of its own.
+- The standalone host passes `folder` (a watched folder's base names)
+  and `one_shot` (an operator's files by absolute path); its payloads
+  also carry the deprecated `standalone.FileTrigger` fields until
+  agents have moved.
 
 The **principal** is the host's opaque name for whose authority the run
 acts under. Morris passes the user who clicked Confirm.

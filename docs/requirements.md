@@ -250,6 +250,8 @@ Known consumers:
   artifacts and a new checkpoint. The run's identity, consumed budgets,
   resolved configuration and action identities survive every handover
   between activations, so a new worker never resets the work. (morris#568 item 1)
+  An input reaches agent code by reference, through a host's input
+  source (`Env.OpenInput`, ADR 0031), never as a host path.
 - **RUN-2 Must: cancellation through `context`.** Cancelling an
   activation's context stops it at the next safe point, with the host's
   reason taken from the context's cause (`context.WithCancelCause`). A

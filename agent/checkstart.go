@@ -34,13 +34,18 @@ const (
 	// Registry.CheckStart does not make it: Registry.CheckToolSources
 	// does, and the start does.
 	CheckToolSources = "tool_sources"
+	// CheckInputSources: the trigger's input member is malformed, or
+	// names an input source the host does not pass (ADR 0031, item 5).
+	// Registry.CheckStart does not make it, having no trigger payload:
+	// CheckTriggerInput does, and the start does.
+	CheckInputSources = "input_sources"
 )
 
 // StartProblem is one reason a run's start would be refused (ADR 0024,
 // item 5).
 type StartProblem struct {
 	// Check is the check that failed: CheckAgentType, CheckTriggerKind,
-	// CheckConfig, CheckBudgets or CheckToolSources.
+	// CheckConfig, CheckBudgets, CheckToolSources or CheckInputSources.
 	Check string `json:"check"`
 	// Reason is the RUN-3 reason the start would fail the run with:
 	// ReasonConfigError, or ReasonBudgetUnenforceable for a budget the

@@ -1,6 +1,6 @@
 # 0023. Public `strictjson` and `regularfile` for agents in other modules
 
-- **Status:** Accepted
+- **Status:** Amended by ADR-0031
 - **Date:** 2026-11-19
 
 ## Context
