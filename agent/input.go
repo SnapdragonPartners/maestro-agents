@@ -218,8 +218,9 @@ func CheckTriggerInput(payload json.RawMessage, sources map[string]InputSource) 
 // closes it.
 //
 // ErrNoInput reports a trigger with no input (a run made before its host
-// passed one, say), and ErrInputNotFound a key its source says names
-// nothing: the run's, as agent code decides. A transient failure, of the
+// passed one, say), ErrInputNotFound a key its source says names nothing,
+// and ErrInputChanged bytes that are not the reference's, by the runtime's
+// check or the source's word: the run's, as agent code decides. A transient failure, of the
 // open or of a read (an unreachable source, a store outage, any error a
 // source does not classify), is returned wrapped in a *ReadError, so a
 // state or tool that returns it ends the activation without an outcome and
@@ -249,7 +250,7 @@ func (e *Env) OpenInput(ctx context.Context) (io.ReadCloser, Input, error) {
 		return &inputReader{r: digestio.NewReadCloser(markedReader{rc}, in.SHA256, in.Size), ctx: ctx, source: in.Source}, in, nil
 	case ctx.Err() != nil:
 		return nil, in, fmt.Errorf("agent: open input from %q: %w", in.Source, err)
-	case errors.Is(err, ErrInputNotFound):
+	case errors.Is(err, ErrInputNotFound), errors.Is(err, ErrInputChanged):
 		return nil, in, fmt.Errorf("agent: open input from %q: %w", in.Source, err)
 	}
 	return nil, in, &ReadError{Err: fmt.Errorf("open input from %q: %w", in.Source, err)}

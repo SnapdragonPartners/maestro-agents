@@ -218,6 +218,7 @@ func TestOpenInputRunFailures(t *testing.T) {
 		content  string
 		sources  bool
 		readErr  error
+		openErr  error
 		reason   string
 		detail   string
 		problems int
@@ -230,8 +231,9 @@ func TestOpenInputRunFailures(t *testing.T) {
 		"shorter":         {trigger: inputTrigger(ref), content: "the input", sources: true, reason: agent.ReasonStateError, detail: "changed"},
 		"longer, cut off": {trigger: inputTrigger(ref), content: inputContent + " and more", sources: true, reason: agent.ReasonStateError, detail: "changed"},
 		// The source's own word, mid-read, is the run's too.
-		"source says changed": {trigger: inputTrigger(ref), sources: true, readErr: fmt.Errorf("rewritten: %w", agent.ErrInputChanged), reason: agent.ReasonStateError, detail: "rewritten"},
-		"source says gone":    {trigger: inputTrigger(ref), sources: true, readErr: fmt.Errorf("deleted: %w", agent.ErrInputNotFound), reason: agent.ReasonStateError, detail: "deleted"},
+		"source says changed":         {trigger: inputTrigger(ref), sources: true, readErr: fmt.Errorf("rewritten: %w", agent.ErrInputChanged), reason: agent.ReasonStateError, detail: "rewritten"},
+		"source says gone":            {trigger: inputTrigger(ref), sources: true, readErr: fmt.Errorf("deleted: %w", agent.ErrInputNotFound), reason: agent.ReasonStateError, detail: "deleted"},
+		"source says changed at open": {trigger: inputTrigger(ref), sources: true, openErr: fmt.Errorf("replaced: %w", agent.ErrInputChanged), reason: agent.ReasonStateError, detail: "replaced"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -240,7 +242,7 @@ func TestOpenInputRunFailures(t *testing.T) {
 			content := cmpOr(tc.content, inputContent)
 			var sources map[string]agent.InputSource
 			if tc.sources {
-				sources = map[string]agent.InputSource{"folder": &fakeSource{content: map[string][]byte{"in.pdf": []byte(content)}, readErr: tc.readErr}}
+				sources = map[string]agent.InputSource{"folder": &fakeSource{content: map[string][]byte{"in.pdf": []byte(content)}, readErr: tc.readErr, err: tc.openErr}}
 			}
 			if got := agent.CheckTriggerInput(json.RawMessage(tc.trigger), sources); len(got) != tc.problems ||
 				(tc.problems > 0 && (got[0].Check != agent.CheckInputSources || got[0].Reason != agent.ReasonConfigError)) {
