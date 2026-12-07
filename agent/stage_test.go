@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -140,6 +141,53 @@ func TestStageInputUploadsAgainAfterSweep(t *testing.T) {
 	}
 	if _, _, err := s.Artifact(context.Background(), inst, in.SHA256); err != nil {
 		t.Fatalf("staged artifact: %v", err)
+	}
+}
+
+// stallingStore's renewals and release block until their context ends,
+// and its commit outlasts a renewal's tick.
+type stallingStore struct {
+	store.Store
+	beats atomic.Int32
+}
+
+func (s *stallingStore) Heartbeat(ctx context.Context, _ store.Fence, _ time.Duration) (store.Ownership, *store.CancelRequest, error) {
+	s.beats.Add(1)
+	<-ctx.Done()
+	return store.Ownership{}, nil, ctx.Err()
+}
+
+func (s *stallingStore) Release(ctx context.Context, _ store.Fence) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func (s *stallingStore) Commit(ctx context.Context, f store.Fence, ops []store.Op) error {
+	time.Sleep(60 * time.Millisecond)
+	return s.Store.Commit(ctx, f, ops) //nolint:wrapcheck // test
+}
+
+// A renewal and a release that stall never hold a confirmed staging back:
+// the renewal ends with the commit, the release at its bound.
+func TestStageInputDoesNotWaitOnAStalledStore(t *testing.T) {
+	defer agent.SetStageTimings(30*time.Millisecond, 50*time.Millisecond)()
+	s := &stallingStore{Store: memstore.New()}
+	o := &opener{content: []byte("small")}
+	done := make(chan error, 1)
+	go func() {
+		_, err := agent.StageInput(context.Background(), s, inst, "stager", "", "", o.open)
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("StageInput: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("StageInput waited on a stalled renewal or release")
+	}
+	if s.beats.Load() == 0 {
+		t.Fatal("no renewal ran during the commit")
 	}
 }
 

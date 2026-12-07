@@ -5,6 +5,7 @@ package standalone
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -71,7 +72,7 @@ func TestOpenSinkFIFO(t *testing.T) {
 }
 
 // The folder source refuses a FIFO without blocking, as not found (ADR
-// 0031, item 6).
+// 0031, item 7).
 func TestFolderSourceRefusesFIFO(t *testing.T) {
 	dir := t.TempDir()
 	if err := syscall.Mkfifo(filepath.Join(dir, "fifo.txt"), 0o600); err != nil {
@@ -79,9 +80,9 @@ func TestFolderSourceRefusesFIFO(t *testing.T) {
 	}
 	done := make(chan error, 2)
 	go func() {
-		_, err := folderSource{dir: dir}.Open(context.Background(), &agent.InputOpen{Input: agent.Input{Key: "fifo.txt"}})
+		_, err := folderSource{dir: dir}.Open(context.Background(), fileOpen("fifo.txt"))
 		done <- err
-		_, err = oneShotSource{}.Open(context.Background(), &agent.InputOpen{Input: agent.Input{Key: filepath.Join(dir, "fifo.txt")}})
+		_, err = oneShotSource{}.Open(context.Background(), fileOpen(filepath.Join(dir, "fifo.txt")))
 		done <- err
 	}()
 	for range 2 {
@@ -93,5 +94,24 @@ func TestFolderSourceRefusesFIFO(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatal("opening a FIFO blocked")
 		}
+	}
+}
+
+// A one-shot input whose parent directory became a file (ENOTDIR) is gone,
+// the run's, not a transient failure retried for ever.
+func TestOneShotSourceParentNotADirectory(t *testing.T) {
+	dir := t.TempDir()
+	sub := filepath.Join(dir, "sub")
+	if err := os.Mkdir(sub, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(sub, "in.txt")
+	writeFile(t, path, "hello")
+	if err := os.RemoveAll(sub); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, sub, "now a file")
+	if _, err := (oneShotSource{}).Open(context.Background(), fileOpen(path)); !errors.Is(err, agent.ErrInputNotFound) || !errors.Is(err, syscall.ENOTDIR) {
+		t.Fatalf("Open = %v; want ErrInputNotFound for ENOTDIR", err)
 	}
 }

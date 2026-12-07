@@ -103,7 +103,8 @@ a reference in its payload's top-level `input` member, an `agent.Input`:
   returning the reference to put in the trigger. Morris, with the
   Postgres store and its blobs, needs no source of its own.
 - The standalone host passes `folder` (a watched folder's base names)
-  and `one_shot` (an operator's files by absolute path); its payloads
+  and `one_shot` (an operator's files by absolute path) to its folder
+  and one-shot runs only, never a submitted run; its payloads
   also carry the deprecated `standalone.FileTrigger` fields until
   agents have moved.
 

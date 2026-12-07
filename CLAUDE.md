@@ -453,8 +453,9 @@ Load-bearing decisions so far:
   `put_artifact` `Uploaded`, release; reads `open` twice like
   `Env.Publish`); the standalone host passes `folder` (base names under
   the watched folder, no dotfiles or links) and `one_shot` (the
-  operator's absolute path, as `FileTrigger.Read` opens it) on every
-  activation, and its payloads keep the deprecated `FileTrigger` fields
+  operator's absolute path, as `FileTrigger.Read` opens it) to its
+  folder and one-shot runs only, each refusing a reference whose digest
+  is not its run's instance, and its payloads keep the deprecated `FileTrigger` fields
   until agents move; `regularfile.ErrNotRegular` tells a non-regular
   file apart
 

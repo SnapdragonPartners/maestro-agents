@@ -15,6 +15,7 @@ import (
 	"github.com/SnapdragonPartners/maestro-llms/llms"
 
 	"github.com/SnapdragonPartners/maestro-agents/agent"
+	"github.com/SnapdragonPartners/maestro-agents/internal/digestio"
 	"github.com/SnapdragonPartners/maestro-agents/store"
 	"github.com/SnapdragonPartners/maestro-agents/store/memstore"
 )
@@ -216,6 +217,7 @@ func TestOpenInputRunFailures(t *testing.T) {
 		trigger  string
 		content  string
 		sources  bool
+		readErr  error
 		reason   string
 		detail   string
 		problems int
@@ -227,6 +229,9 @@ func TestOpenInputRunFailures(t *testing.T) {
 		"changed":         {trigger: inputTrigger(ref), content: "the input's BYTES", sources: true, reason: agent.ReasonStateError, detail: "changed"},
 		"shorter":         {trigger: inputTrigger(ref), content: "the input", sources: true, reason: agent.ReasonStateError, detail: "changed"},
 		"longer, cut off": {trigger: inputTrigger(ref), content: inputContent + " and more", sources: true, reason: agent.ReasonStateError, detail: "changed"},
+		// The source's own word, mid-read, is the run's too.
+		"source says changed": {trigger: inputTrigger(ref), sources: true, readErr: fmt.Errorf("rewritten: %w", agent.ErrInputChanged), reason: agent.ReasonStateError, detail: "rewritten"},
+		"source says gone":    {trigger: inputTrigger(ref), sources: true, readErr: fmt.Errorf("deleted: %w", agent.ErrInputNotFound), reason: agent.ReasonStateError, detail: "deleted"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -235,7 +240,7 @@ func TestOpenInputRunFailures(t *testing.T) {
 			content := cmpOr(tc.content, inputContent)
 			var sources map[string]agent.InputSource
 			if tc.sources {
-				sources = map[string]agent.InputSource{"folder": &fakeSource{content: map[string][]byte{"in.pdf": []byte(content)}}}
+				sources = map[string]agent.InputSource{"folder": &fakeSource{content: map[string][]byte{"in.pdf": []byte(content)}, readErr: tc.readErr}}
 			}
 			if got := agent.CheckTriggerInput(json.RawMessage(tc.trigger), sources); len(got) != tc.problems ||
 				(tc.problems > 0 && (got[0].Check != agent.CheckInputSources || got[0].Reason != agent.ReasonConfigError)) {
@@ -256,8 +261,9 @@ func cmpOr(a, b string) string {
 	return b
 }
 
-// Transient failures (ADR 0031, item 3a): an unreachable source, an error
-// the source does not classify, a failure mid-read and a source missing at
+// Transient failures (ADR 0031, item 4): an unreachable source, an error
+// the source does not classify, a failure mid-read (a store's own failed
+// content check included, which is never a changed input), and a source missing at
 // a later activation end the activation with a store failure wrapping the
 // cause and no outcome, leaving the run runnable; once the source answers,
 // the next activation completes the run. store.ErrUnusable keeps its
@@ -265,15 +271,17 @@ func cmpOr(a, b string) string {
 func TestOpenInputTransientFailures(t *testing.T) {
 	ref := inputRef("folder", "in.pdf", []byte(inputContent))
 	cases := map[string]struct {
-		src    *fakeSource
-		absent bool
-		want   error
+		src     *fakeSource
+		absent  bool
+		want    error
+		notWant error
 	}{
-		"unreachable":  {src: &fakeSource{err: fmt.Errorf("dial: %w", agent.ErrInputUnreachable)}, want: agent.ErrInputUnreachable},
-		"unclassified": {src: &fakeSource{err: errors.New("permission denied")}},
-		"mid-read":     {src: &fakeSource{readErr: errors.New("connection reset")}},
-		"unusable":     {src: &fakeSource{err: fmt.Errorf("wrapped: %w", store.ErrUnusable)}, want: store.ErrUnusable},
-		"source gone":  {absent: true, want: agent.ErrInputUnreachable},
+		"unreachable":   {src: &fakeSource{err: fmt.Errorf("dial: %w", agent.ErrInputUnreachable)}, want: agent.ErrInputUnreachable},
+		"unclassified":  {src: &fakeSource{err: errors.New("permission denied")}},
+		"mid-read":      {src: &fakeSource{readErr: errors.New("connection reset")}},
+		"store's check": {src: &fakeSource{readErr: fmt.Errorf("blob content: %w", digestio.ErrMismatch)}, want: digestio.ErrMismatch, notWant: agent.ErrInputChanged},
+		"unusable":      {src: &fakeSource{err: fmt.Errorf("wrapped: %w", store.ErrUnusable)}, want: store.ErrUnusable},
+		"source gone":   {absent: true, want: agent.ErrInputUnreachable},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -298,6 +306,9 @@ func TestOpenInputTransientFailures(t *testing.T) {
 			}
 			if tc.want != nil && !errors.Is(err, tc.want) {
 				t.Fatalf("error %v does not wrap %v", err, tc.want)
+			}
+			if tc.notWant != nil && errors.Is(err, tc.notWant) {
+				t.Fatalf("error %v wraps %v", err, tc.notWant)
 			}
 			if r := runRecord(t, s, "r1"); r.Status.Terminal() {
 				t.Fatalf("run status %s; want runnable", r.Status)
@@ -455,4 +466,39 @@ func TestStoreInputSource(t *testing.T) {
 			})
 		}
 	})
+}
+
+// A read after the reader's context ends returns the context's error and
+// no more bytes, though the source would serve them.
+func TestOpenInputStopsWhenTheContextEnds(t *testing.T) {
+	ref := inputRef("folder", "in.pdf", []byte(inputContent))
+	var got error
+	var n int
+	typ := inputReaderType()
+	typ.States[1].Code = func(ctx context.Context, env *agent.Env, d inputData) (agent.Transition[inputData], error) {
+		rctx, cancel := context.WithCancel(ctx)
+		rc, _, err := env.OpenInput(rctx)
+		if err != nil {
+			cancel()
+			return agent.Transition[inputData]{}, err
+		}
+		defer func() { _ = rc.Close() }()
+		buf := make([]byte, 1)
+		n, _ = rc.Read(buf)
+		cancel()
+		m, rerr := rc.Read(buf)
+		n += m
+		got = rerr
+		return agent.Goto("done", d), nil
+	}
+	s := memstore.New()
+	createRun(t, s, "r1", inputTrigger(ref))
+	src := &fakeSource{content: map[string][]byte{"in.pdf": []byte(inputContent)}}
+	out, err := activateInputs(context.Background(), agent.NewController(s, registry(t, typ)), claim(t, s), map[string]agent.InputSource{"folder": src}, 0)
+	if err != nil || out.Status != store.StatusSucceeded {
+		t.Fatalf("outcome = %+v, %v", out, err)
+	}
+	if !errors.Is(got, context.Canceled) || n != 1 {
+		t.Fatalf("read after cancel: %d bytes, %v", n, got)
+	}
 }

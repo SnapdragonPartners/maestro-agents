@@ -61,7 +61,9 @@ folder. This lands before #32, so the multi-agent host builds on it.
    - **The infrastructure's**: `ErrInputUnreachable`, any error a source
      returns that wraps neither class (unknown: reads are idempotent, so
      unknown is retried, unlike ADR 0025's writes), any error mid-read
-     but a mismatch (a dropped connection, a store outage), and a source
+     but the runtime's own mismatch and the run's two classes (a dropped
+     connection, a store outage, a store's own content check failing on
+     stored bytes, which is never a changed input), and a source
      missing at a later activation. They reach agent code wrapped in
      `*ReadError`, so a state or tool that returns one ends the
      activation through ADR 0003 item 15's path: `ErrStoreFailure`, no
@@ -71,7 +73,9 @@ folder. This lands before #32, so the multi-agent host builds on it.
      that stays unreachable leaves the run runnable, retried at the
      host's capped backoff, rather than failing it: the deliberate
      trade.
-   - The context ending mid-read ends by its cause, as today.
+   - The context ending mid-read ends by its cause, as today; the
+     reader checks it before every read, so an ended activation stops
+     reading at once.
 5. **`Env.OpenInput(ctx)` opens the run's trigger input, and nothing
    else.** Agent code cannot name a reference of its own, so a forged
    or model-written key never reaches a source: that is the
@@ -97,8 +101,13 @@ folder. This lands before #32, so the multi-agent host builds on it.
      absolute path the host hashed for `run -input` or `Host.RunInput`,
      opened exactly as `FileTrigger.Read` opens it (following links, a
      dotfile accepted). Both open only a regular file, never hanging on a
-     FIFO, and treat a missing or non-regular file as not found. The host
-     passes both on every activation, whatever its trigger.
+     FIFO, and treat a missing or non-regular file (or a parent no
+     longer a directory) as not found. The host passes both to every
+     folder or one-shot run, whatever its own trigger, and neither to any
+     other run: a submitted run's payload is its caller's, so an `input`
+     there naming a file source fails the start. Each also refuses a
+     reference whose digest is not its run's instance (`sha256-<hex>`),
+     one the host never wrote.
    - **`agent.StoreInputSource(reader)`**: the key is `sha256:<hex>`, an
      artifact digest, read with the run's instance (`Reader.Artifact`,
      ADR 0024 item 9; streamed through `store.ArtifactOpener` when the

@@ -14,7 +14,7 @@ import (
 	"github.com/SnapdragonPartners/maestro-agents/regularfile"
 )
 
-// The standalone host's input sources (ADR 0031, item 6).
+// The standalone host's input sources (ADR 0031, item 7).
 const (
 	// sourceFolder serves a watched folder's files: a key is a file's
 	// base name under the folder.
@@ -35,6 +35,9 @@ func (s folderSource) Open(_ context.Context, req *agent.InputOpen) (io.ReadClos
 	if s.dir == "" {
 		return nil, fmt.Errorf("%w: this host watches no folder", agent.ErrInputNotFound)
 	}
+	if err := fileIdentity(req); err != nil {
+		return nil, err
+	}
 	if key == "." || key == ".." || strings.HasPrefix(key, ".") || strings.ContainsRune(key, 0) ||
 		strings.ContainsRune(key, '/') || strings.ContainsRune(key, filepath.Separator) || filepath.Base(key) != key {
 		return nil, fmt.Errorf("%w: key %q is not a file name the folder watch takes", agent.ErrInputNotFound, key)
@@ -43,7 +46,7 @@ func (s folderSource) Open(_ context.Context, req *agent.InputOpen) (io.ReadClos
 }
 
 // oneShotSource opens a file an operator named, exactly as
-// FileTrigger.Read does (ADR 0031, item 6): following a symbolic link,
+// FileTrigger.Read does (ADR 0031, item 7): following a symbolic link,
 // taking a dotfile, and opening only a regular file, never hanging on a
 // FIFO. A key is an absolute path the host wrote into the run's trigger;
 // an agent opens nothing else (agent.Env.OpenInput).
@@ -53,12 +56,28 @@ func (oneShotSource) Open(_ context.Context, req *agent.InputOpen) (io.ReadClose
 	if !filepath.IsAbs(req.Input.Key) {
 		return nil, fmt.Errorf("%w: key %q is not an absolute path", agent.ErrInputNotFound, req.Input.Key)
 	}
+	if err := fileIdentity(req); err != nil {
+		return nil, err
+	}
 	return openInputFile(req.Input.Key, false)
 }
 
-// openInputFile opens an input file, classifying a missing file, or one
-// that is no longer a regular file (a symbolic link the folder source
-// refuses included), as not found: the run's, since the
+// fileIdentity refuses a reference that is not a file run's own: the host
+// names a file run's instance for its input's bytes, sha256-<hex>, so a
+// reference whose digest is not its run's instance was not written by the
+// host. The sources are passed only to the host's file runs (inputSources);
+// this is the second check.
+func fileIdentity(req *agent.InputOpen) error {
+	if req.Run.Instance != instanceIDPrefix+req.Input.SHA256 {
+		return fmt.Errorf("%w: the reference is not its run's input", agent.ErrInputNotFound)
+	}
+	return nil
+}
+
+// openInputFile opens an input file, classifying a missing file (or a
+// parent that is no longer a directory), or one that is no longer a
+// regular file (a symbolic link the folder source refuses included), as
+// not found: the run's, since the
 // host's inputs stay in place and a file removed or replaced is gone for
 // the run. Any other failure (permissions, I/O) is transient.
 func openInputFile(path string, noFollow bool) (io.ReadCloser, error) {
@@ -66,16 +85,23 @@ func openInputFile(path string, noFollow bool) (io.ReadCloser, error) {
 	switch {
 	case err == nil:
 		return f, nil
-	case errors.Is(err, fs.ErrNotExist), errors.Is(err, regularfile.ErrNotRegular), errors.Is(err, syscall.ELOOP):
+	case errors.Is(err, fs.ErrNotExist), errors.Is(err, syscall.ENOTDIR),
+		errors.Is(err, regularfile.ErrNotRegular), errors.Is(err, syscall.ELOOP):
 		return nil, fmt.Errorf("%w: %w", agent.ErrInputNotFound, err)
 	}
 	return nil, err
 }
 
-// inputSources are the host's input sources, passed on every activation
-// whatever the trigger (ADR 0031, item 7), so a one-shot run a watch
-// later resumes still opens its input.
-func (h *host) inputSources() map[string]agent.InputSource {
+// inputSources are the host's input sources for a run of a trigger kind
+// (ADR 0031, item 7): both for a folder or one-shot run, whatever this
+// host's own trigger, so a one-shot run a watch later resumes still opens
+// its input; none for any other run, whose payload a caller wrote (a
+// submitted run's), so its "input" can name no host file and fails the
+// start's check.
+func (h *host) inputSources(kind string) map[string]agent.InputSource {
+	if kind != agent.TriggerFolder && kind != agent.TriggerOneShot {
+		return nil
+	}
 	dir := ""
 	if h.cfg.Trigger.Kind == agent.TriggerFolder {
 		dir = h.cfg.Trigger.Dir

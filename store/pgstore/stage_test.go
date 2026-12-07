@@ -10,7 +10,7 @@ import (
 	"github.com/SnapdragonPartners/maestro-agents/agent"
 )
 
-// agent.StageInput over the Postgres store with blobs (ADR 0031, item 6):
+// agent.StageInput over the Postgres store with blobs (ADR 0031, item 7):
 // large content streams to the backend and the commit links it to the
 // instance, so the instance reads it, another does not, and a sweep past
 // its grace keeps it.

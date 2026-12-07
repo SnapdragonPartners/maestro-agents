@@ -21,7 +21,7 @@ import (
 //
 // Deprecated: an agent reads its input with agent.Env.OpenInput, which
 // opens no host path and works under any host; FileTrigger stays until
-// agents have moved (ADR 0031, item 7).
+// agents have moved (ADR 0031, item 8).
 type FileTrigger struct {
 	// Path is the file's absolute path.
 	Path string `json:"path"`
@@ -40,7 +40,7 @@ var ErrInputChanged = errors.New("standalone: input file changed since its trigg
 
 // ParseFileTrigger decodes a trigger payload.
 //
-// Deprecated: use agent.Env.OpenInput (ADR 0031, item 7).
+// Deprecated: use agent.Env.OpenInput (ADR 0031, item 8).
 func ParseFileTrigger(raw json.RawMessage) (FileTrigger, error) {
 	var t FileTrigger
 	if err := json.Unmarshal(raw, &t); err != nil {
@@ -57,7 +57,7 @@ func ParseFileTrigger(raw json.RawMessage) (FileTrigger, error) {
 // files in place, so a file can change after its trigger, and a run
 // processes the bytes its identity names.
 //
-// Deprecated: use agent.Env.OpenInput (ADR 0031, item 7).
+// Deprecated: use agent.Env.OpenInput (ADR 0031, item 8).
 func (t FileTrigger) Read() ([]byte, error) { //nolint:gocritic // hugeParam: a small value, read once per run
 	f, err := openRegular(t.Path, false)
 	if err != nil {
@@ -80,7 +80,7 @@ func plusOne(n int64) int64 { return regularfile.PlusOne(n) }
 
 // filePayload is a folder or one-shot trigger's payload: the input
 // reference (ADR 0031, item 2) and, until agents have moved to
-// Env.OpenInput, the FileTrigger fields (ADR 0031, item 7).
+// Env.OpenInput, the FileTrigger fields (ADR 0031, item 8).
 type filePayload struct {
 	Input agent.Input `json:"input"`
 	FileTrigger

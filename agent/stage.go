@@ -12,8 +12,8 @@ import (
 )
 
 // stageLease is the lease StageInput claims an instance for; it renews it
-// every third of that while the content uploads.
-const stageLease = time.Minute
+// every third of that while the content uploads. A variable for tests.
+var stageLease = time.Minute //nolint:gochecknoglobals // only tests change it (export_test.go)
 
 // stageAttempts bounds StageInput's uploads when the store's sweep removes
 // an upload before the commit links it (ADR 0028), as the wire client's
@@ -26,7 +26,7 @@ const stageAttempts = 3
 var ErrStageClaim = errors.New("agent: staging needs the instance's claim")
 
 // StageInput stores an input's bytes on an instance, linked to it, ahead
-// of the run that reads them (ADR 0031, item 6), and returns the reference
+// of the run that reads them (ADR 0031, item 7), and returns the reference
 // a host puts in that run's trigger payload's "input" member, read by
 // StoreInputSource under the source name StoreSource. It is for a host
 // whose inputs live in its store (a database through the Postgres store's
@@ -153,7 +153,9 @@ func heartbeatStage(ctx context.Context, st store.Store, f store.Fence) <-chan s
 				return
 			case <-t.C:
 			}
-			if _, _, err := st.Heartbeat(context.WithoutCancel(ctx), f, stageLease); errors.Is(err, store.ErrOwnership) {
+			// ctx ends the renewal too, so StageInput never waits on a
+			// stalled one once its commit has returned.
+			if _, _, err := st.Heartbeat(ctx, f, stageLease); errors.Is(err, store.ErrOwnership) {
 				return // the commit will be refused for the fence
 			}
 		}
@@ -161,8 +163,15 @@ func heartbeatStage(ctx context.Context, st store.Store, f store.Fence) <-chan s
 	return done
 }
 
-// releaseStaged releases the staging claim; a failure is not StageInput's
-// to report, since the lease expires.
+// releaseTimeout bounds releaseStaged, so a stalled store never holds a
+// confirmed staging back from returning. A variable for tests.
+var releaseTimeout = 10 * time.Second //nolint:gochecknoglobals // only tests change it (export_test.go)
+
+// releaseStaged releases the staging claim, even after ctx has ended but
+// for at most releaseTimeout; a failure is not StageInput's to report,
+// since the lease expires.
 func releaseStaged(ctx context.Context, st store.Store, f store.Fence) {
-	_ = st.Release(context.WithoutCancel(ctx), f)
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), releaseTimeout)
+	defer cancel()
+	_ = st.Release(rctx, f)
 }

@@ -25,10 +25,10 @@ const (
 )
 
 // StoreSource is the source name of an input staged in the run's store
-// (StageInput, StoreInputSource; ADR 0031 item 6).
+// (StageInput, StoreInputSource; ADR 0031 item 7).
 const StoreSource = "store"
 
-// The errors of reading an input (ADR 0031, items 3a and 4). ErrNoInput,
+// The errors of reading an input (ADR 0031, item 4). ErrNoInput,
 // ErrInputNotFound, ErrInputChanged and ErrInvalidInput are the run's:
 // OpenInput and its reader return them as they are. ErrInputUnreachable
 // is the infrastructure's: it reaches agent code wrapped in a *ReadError,
@@ -173,7 +173,7 @@ type InputSource interface {
 	// wraps: ErrInputNotFound when the key names nothing, which fails the
 	// run if the agent returns it; any other error, ErrInputUnreachable
 	// included, is a transient failure that ends the activation without an
-	// outcome, for the host to retry (ADR 0031, item 3a). An error from
+	// outcome, for the host to retry (ADR 0031, item 4). An error from
 	// the reader is classified the same way.
 	Open(ctx context.Context, req *InputOpen) (io.ReadCloser, error)
 }
@@ -192,7 +192,7 @@ type InputOpen struct {
 }
 
 // CheckTriggerInput checks a trigger payload's input against the host's
-// input sources, as a run's start does (ADR 0031, item 5): a malformed
+// input sources, as a run's start does (ADR 0031, item 6): a malformed
 // input member, or a source the host does not pass, is a problem with
 // check CheckInputSources and reason ReasonConfigError. A payload with no
 // input has none.
@@ -210,7 +210,7 @@ func CheckTriggerInput(payload json.RawMessage, sources map[string]InputSource) 
 	return nil
 }
 
-// OpenInput opens the run's trigger input (ADR 0031, item 4), and nothing
+// OpenInput opens the run's trigger input (ADR 0031, item 5), and nothing
 // else: agent code cannot name a reference of its own. It returns the
 // reference with a reader that checks the bytes as they pass: a read
 // returns ErrInputChanged, instead of io.EOF, when they are not the
@@ -223,7 +223,7 @@ func CheckTriggerInput(payload json.RawMessage, sources map[string]InputSource) 
 // open or of a read (an unreachable source, a store outage, any error a
 // source does not classify), is returned wrapped in a *ReadError, so a
 // state or tool that returns it ends the activation without an outcome and
-// the host retries the run (ADR 0031, item 3a; ADR 0003, item 15).
+// the host retries the run (ADR 0031, item 4; ADR 0003, item 15).
 func (e *Env) OpenInput(ctx context.Context) (io.ReadCloser, Input, error) {
 	in, ok, err := TriggerInput(e.run.Trigger)
 	switch {
@@ -246,7 +246,7 @@ func (e *Env) OpenInput(ctx context.Context) (io.ReadCloser, Input, error) {
 	case err == nil && rc == nil:
 		return nil, in, &ReadError{Err: fmt.Errorf("agent: open input from %q: the source returned no reader", in.Source)}
 	case err == nil:
-		return &inputReader{r: digestio.NewReadCloser(rc, in.SHA256, in.Size), ctx: ctx, source: in.Source}, in, nil
+		return &inputReader{r: digestio.NewReadCloser(markedReader{rc}, in.SHA256, in.Size), ctx: ctx, source: in.Source}, in, nil
 	case ctx.Err() != nil:
 		return nil, in, fmt.Errorf("agent: open input from %q: %w", in.Source, err)
 	case errors.Is(err, ErrInputNotFound):
@@ -256,8 +256,12 @@ func (e *Env) OpenInput(ctx context.Context) (io.ReadCloser, Input, error) {
 }
 
 // inputReader classifies a checked input's read errors (ADR 0031, item
-// 3a): a mismatch is ErrInputChanged, the run's; anything else but io.EOF
-// is transient, wrapped in a *ReadError, unless the context has ended.
+// 4): the runtime's own check failing is ErrInputChanged, the run's; a
+// source's error (marked by markedReader, so a store's own failed content
+// check is never taken for a changed input) is the run's only if it wraps
+// ErrInputNotFound or ErrInputChanged, and otherwise transient, wrapped in
+// a *ReadError, unless the context has ended. The context is checked
+// before every read, so an ended activation stops reading at once.
 type inputReader struct {
 	ctx    context.Context //nolint:containedctx // the reads' context, to tell an interrupted read from a failed one
 	r      digestio.ReadCloser
@@ -265,25 +269,53 @@ type inputReader struct {
 }
 
 func (r *inputReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, fmt.Errorf("agent: read input from %q: %w", r.source, err)
+	}
 	n, err := r.r.Read(p)
+	cause := err
+	var se sourceError
+	fromSource := errors.As(err, &se)
+	if fromSource {
+		cause = se.err
+	}
 	switch {
 	case err == nil || errors.Is(err, io.EOF):
 		return n, err //nolint:wrapcheck // io.EOF is returned as is
-	case errors.Is(err, digestio.ErrMismatch):
-		return n, fmt.Errorf("%w: %w", ErrInputChanged, err)
 	case r.ctx.Err() != nil:
-		return n, fmt.Errorf("agent: read input from %q: %w", r.source, err)
-	case errors.Is(err, ErrInputNotFound):
-		// Gone mid-read: the run's, as at the open.
-		return n, fmt.Errorf("agent: read input from %q: %w", r.source, err)
+		return n, fmt.Errorf("agent: read input from %q: %w", r.source, cause)
+	case !fromSource && errors.Is(err, digestio.ErrMismatch):
+		return n, fmt.Errorf("%w: %w", ErrInputChanged, err)
+	case errors.Is(err, ErrInputNotFound), errors.Is(err, ErrInputChanged):
+		// Gone or changed mid-read, by the source's word: the run's, as
+		// at the open.
+		return n, fmt.Errorf("agent: read input from %q: %w", r.source, cause)
 	}
-	return n, &ReadError{Err: fmt.Errorf("read input from %q: %w", r.source, err)}
+	return n, &ReadError{Err: fmt.Errorf("read input from %q: %w", r.source, cause)}
 }
+
+// markedReader marks every error but io.EOF that a source's reader
+// returns, so inputReader tells it from the runtime's own content check.
+type markedReader struct{ io.ReadCloser }
+
+func (s markedReader) Read(p []byte) (int, error) {
+	n, err := s.ReadCloser.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) {
+		err = sourceError{err}
+	}
+	return n, err
+}
+
+// sourceError is a source reader's error, as markedReader marks it.
+type sourceError struct{ err error }
+
+func (e sourceError) Error() string { return e.err.Error() }
+func (e sourceError) Unwrap() error { return e.err }
 
 func (r *inputReader) Close() error { return r.r.Close() } //nolint:wrapcheck // the source's close
 
 // StoreInputSource returns an input source over the run's store (ADR
-// 0031, item 6): a key is "sha256:<hex>", an artifact's digest, read with
+// 0031, item 7): a key is "sha256:<hex>", an artifact's digest, read with
 // the run's instance, so a run reads only an artifact linked to its
 // instance (ADR 0024, item 9). It streams through store.ArtifactOpener when
 // the reader is one. An artifact the instance has no link to is

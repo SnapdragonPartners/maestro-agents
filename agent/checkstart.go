@@ -35,7 +35,7 @@ const (
 	// does, and the start does.
 	CheckToolSources = "tool_sources"
 	// CheckInputSources: the trigger's input member is malformed, or
-	// names an input source the host does not pass (ADR 0031, item 5).
+	// names an input source the host does not pass (ADR 0031, item 6).
 	// Registry.CheckStart does not make it, having no trigger payload:
 	// CheckTriggerInput does, and the start does.
 	CheckInputSources = "input_sources"

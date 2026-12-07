@@ -29,7 +29,11 @@ func Open(path string, noFollow bool) (*os.File, error) {
 		return nil, err //nolint:wrapcheck // the PathError names the file
 	}
 	opened, err := f.Stat()
-	if err != nil || !opened.Mode().IsRegular() {
+	if err != nil {
+		_ = f.Close()
+		return nil, err //nolint:wrapcheck // the PathError names the file
+	}
+	if !opened.Mode().IsRegular() {
 		_ = f.Close()
 		return nil, fmt.Errorf("%s is %w", path, ErrNotRegular)
 	}
