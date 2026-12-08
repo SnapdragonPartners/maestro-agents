@@ -172,8 +172,10 @@ Load-bearing decisions so far:
   (never inferred from the model name); `run` and `config validate` read one
   strictly decoded JSON configuration (exact keys, no repeats), validated
   in full before anything runs; one instance and one run per input file,
-  both `sha256-<hex>` of its bytes, so a file is processed once per store
-  and `FileTrigger.Read` refuses changed bytes; every trigger becomes a
+  both `sha256-<hex>` of its bytes, so a file is processed once per store,
+  and its payload carries the input's reference in `input`, read with
+  `Env.OpenInput`, which refuses changed bytes, beside the deprecated
+  `FileTrigger` fields (ADR 0031, item 8); every trigger becomes a
   runnable run at once (enqueue, create, remove), and the scheduler claims
   `Claimable` runs up to `concurrency`; folder watch polls, skips dotfiles
   and symlinks, waits for a stable size and mtime and leaves files in

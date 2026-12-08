@@ -46,8 +46,8 @@ var ErrStageClaim = errors.New("agent: staging needs the instance's claim")
 // live owner wraps ErrStageClaim and store.ErrNotClaimable: try again
 // later. A claim lost while staging wraps ErrStageClaim and
 // ErrOwnershipLost. Any other store error is returned wrapped; when
-// store.IsDefinite reports it indeterminate, the artifact may be linked,
-// and staging again is safe. A release that fails after the commit is
+// store.IsDefinite(err) is false it is indeterminate, the artifact may be
+// linked, and staging again is safe. A release that fails after the commit is
 // confirmed still returns the reference, with no error: the lease expires.
 func StageInput(ctx context.Context, st store.Store, instance, owner, name, mediaType string, open func() (io.ReadCloser, error)) (Input, error) {
 	if open == nil {
