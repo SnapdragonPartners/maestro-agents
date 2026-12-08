@@ -63,7 +63,7 @@ folder. This lands before #32, so the multi-agent host builds on it.
    - **The infrastructure's**: `ErrInputUnreachable`, any error a source
      returns that wraps neither class (unknown: reads are idempotent, so
      unknown is retried, unlike ADR 0025's writes), any error mid-read
-     but the runtime's own mismatch and the run's two classes (a dropped
+     but the runtime's own mismatch and the run's errors above (a dropped
      connection, a store outage, a store's own content check failing on
      stored bytes, which is never a changed input), and a source
      missing at a later activation. They reach agent code wrapped in

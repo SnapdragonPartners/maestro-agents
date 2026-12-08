@@ -261,9 +261,10 @@ func (e *Env) OpenInput(ctx context.Context) (io.ReadCloser, Input, error) {
 // inputReader classifies a checked input's read errors (ADR 0031, item
 // 4): the runtime's own check failing is ErrInputChanged, the run's; a
 // source's error (marked by markedReader, so a store's own failed content
-// check is never taken for a changed input) is the run's only if it wraps
-// ErrInputNotFound or ErrInputChanged, and otherwise transient, wrapped in
-// a *ReadError, unless the context has ended. The context is checked
+// check is never taken for a changed input) is the run's only if
+// runsInputError says so (it wraps ErrInputNotFound, ErrInputChanged or
+// ErrInvalidInput), and otherwise transient, wrapped in a *ReadError,
+// unless the context has ended. The context is checked
 // before every read, so an ended activation stops reading at once.
 type inputReader struct {
 	ctx    context.Context //nolint:containedctx // the reads' context, to tell an interrupted read from a failed one

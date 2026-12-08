@@ -115,14 +115,15 @@ func TestStageInputUploads(t *testing.T) {
 }
 
 // sweepingStore loses the instance's upload before the first uploaded
-// commit, as a sweep racing it would.
+// commit, as a sweep racing it would; always, before every commit.
 type sweepingStore struct {
 	*uploadingStore
-	swept bool
+	swept  bool
+	always bool
 }
 
 func (s *sweepingStore) Commit(ctx context.Context, f store.Fence, ops []store.Op) error {
-	if !s.swept {
+	if !s.swept || s.always {
 		s.swept = true
 		s.mu.Lock()
 		clear(s.held)
@@ -191,6 +192,14 @@ func TestStageInputDoesNotWaitOnAStalledStore(t *testing.T) {
 	}
 }
 
+// failingCommitStore fails every commit with err.
+type failingCommitStore struct {
+	store.Store
+	err error
+}
+
+func (s *failingCommitStore) Commit(context.Context, store.Fence, []store.Op) error { return s.err }
+
 // stealingStore loses the staging claim to another owner just before the
 // commit, as an expired lease taken over would: the commit is refused for
 // its fence.
@@ -208,7 +217,8 @@ func (s *stealingStore) Commit(ctx context.Context, f store.Fence, ops []store.O
 
 // StageInput's refusals: content that changes between readings, an open
 // that fails, an instance with a live owner, a claim lost before the
-// commit, and a name or media type an
+// commit, an upload swept before every attempt, an indeterminate commit
+// error, and a name or media type an
 // input may not have; none leaves the instance claimed or the content
 // linked.
 func TestStageInputFailures(t *testing.T) {
@@ -249,6 +259,25 @@ func TestStageInputFailures(t *testing.T) {
 		if own, oerr := s.Ownership(context.Background(), inst); oerr != nil || own.Owner != "thief" {
 			t.Fatalf("the new owner's claim was released: %+v, %v", own, oerr)
 		}
+	})
+	t.Run("swept every time", func(t *testing.T) {
+		// Three attempts in all (ADR 0031, item 7), then the conflict.
+		s := &sweepingStore{uploadingStore: newUploadingStore(), always: true}
+		in, err := agent.StageInput(context.Background(), s, inst, "stager", "", "", (&opener{content: large}).open)
+		var ce *store.ConflictError
+		if !errors.As(err, &ce) || ce.Kind != store.OpPutArtifact || s.uploads != 3 || in != (agent.Input{}) {
+			t.Fatalf("StageInput = %+v, %v after %d uploads; want the conflict after 3", in, err, s.uploads)
+		}
+		wantNoStaged(t, s, large)
+	})
+	t.Run("indeterminate commit", func(t *testing.T) {
+		cause := errors.New("connection reset")
+		s := &failingCommitStore{Store: memstore.New(), err: cause}
+		in, err := agent.StageInput(context.Background(), s, inst, "stager", "", "", (&opener{content: []byte("x")}).open)
+		if !errors.Is(err, cause) || store.IsDefinite(err) || in != (agent.Input{}) {
+			t.Fatalf("StageInput = %+v, %v; want the indeterminate error and no reference", in, err)
+		}
+		wantNoStaged(t, s, []byte("x"))
 	})
 	t.Run("bad name", func(t *testing.T) {
 		o := &opener{content: []byte("x")}
