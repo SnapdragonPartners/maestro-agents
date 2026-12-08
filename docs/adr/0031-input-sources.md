@@ -88,10 +88,12 @@ folder. This lands before #32, so the multi-agent host builds on it.
    again, so a source's key must go on naming the same bytes.
 6. **The start checks the source.** A run whose trigger's `input` is
    malformed, or names a source not in `ActivationInput.Inputs`, fails
-   its start with `config_error`, check `input_sources`
-   (`agent.CheckInputSources`). `agent.CheckTriggerInput(payload,
-   sources)` makes the same check without a run; `Registry.CheckStart`
-   does not, having no payload.
+   its start with `config_error`, check `input_sources` (the check's
+   name, the constant `agent.CheckInputSources`, as `tool_sources` is
+   `agent.CheckToolSources`). The function
+   `agent.CheckTriggerInput(payload, sources)` makes the same check
+   without a run; `Registry.CheckStart` does not, having no payload, so
+   a host that checks a proposal ahead calls both.
 7. **Sources that ship**, so the seam is not secretly file-shaped:
    - **The standalone host's**, unexported, two, because the watch's
      restrictions are folder policy and an operator's explicit choice is

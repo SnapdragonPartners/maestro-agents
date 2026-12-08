@@ -75,7 +75,10 @@ type StartProblem struct {
 // a host checks those itself, and the start fails a run with
 // ReasonConfigError for them. It does not check what only a model
 // attempt shows, such as a hard token budget on a request with no
-// known-safe bound (BUD-3, ADR 0014), nor a budget's deadline.
+// known-safe bound (BUD-3, ADR 0014), nor a budget's deadline. Nor does it
+// check the trigger payload's input, having no payload: CheckTriggerInput
+// makes the start's input_sources check (ADR 0031, item 6), as
+// Registry.CheckToolSources makes its tool_sources check.
 func (r *Registry) CheckStart(agentType, triggerKind string, config json.RawMessage, budgets Budgets) []StartProblem { //nolint:gocritic // hugeParam: a value, as ActivationInput carries it
 	m, ok := r.lookup(agentType)
 	if !ok {
