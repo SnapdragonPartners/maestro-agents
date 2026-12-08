@@ -87,10 +87,13 @@ a reference in its payload's top-level `input` member, an `agent.Input`:
   trigger input and nothing else, checking the bytes against `sha256`
   and `size` as they stream (`agent.ErrInputChanged` otherwise).
 - A source's `Open` gets the run context (principal, run, instance),
-  the activation's fence and the reference. `agent.ErrInputNotFound`
-  means the key names nothing: the run's failure. Any other error
-  (`agent.ErrInputUnreachable`, or anything unclassified, or a read
-  failing mid-stream) is transient: the activation ends with
+  the activation's fence and the reference. The run's failures, from
+  the open or a read: `agent.ErrInputNotFound` (the key names nothing),
+  `agent.ErrInputChanged` (the bytes are not the reference's, by the
+  runtime's check or the source's word) and `agent.ErrInvalidInput`
+  (the source refuses the reference as malformed). Any other error
+  (`agent.ErrInputUnreachable`, anything unclassified, any other
+  failure mid-stream, a store's own failed content check) is transient: the activation ends with
   `agent.ErrStoreFailure` and the run stays runnable for the host to
   retry. A key must keep naming the same bytes: recovery opens it again.
 - The start fails a run whose `input` is malformed or names a source the

@@ -191,8 +191,24 @@ func TestStageInputDoesNotWaitOnAStalledStore(t *testing.T) {
 	}
 }
 
+// stealingStore loses the staging claim to another owner just before the
+// commit, as an expired lease taken over would: the commit is refused for
+// its fence.
+type stealingStore struct{ store.Store }
+
+func (s *stealingStore) Commit(ctx context.Context, f store.Fence, ops []store.Op) error {
+	if err := s.Store.Release(ctx, f); err != nil {
+		return err //nolint:wrapcheck // test
+	}
+	if _, err := s.Store.Claim(ctx, inst, "thief", time.Minute); err != nil {
+		return err //nolint:wrapcheck // test
+	}
+	return s.Store.Commit(ctx, f, ops) //nolint:wrapcheck // test
+}
+
 // StageInput's refusals: content that changes between readings, an open
-// that fails, an instance with a live owner, and a name or media type an
+// that fails, an instance with a live owner, a claim lost before the
+// commit, and a name or media type an
 // input may not have; none leaves the instance claimed or the content
 // linked.
 func TestStageInputFailures(t *testing.T) {
@@ -219,6 +235,19 @@ func TestStageInputFailures(t *testing.T) {
 		_, err := agent.StageInput(context.Background(), s, inst, "stager", "", "", (&opener{content: []byte("x")}).open)
 		if !errors.Is(err, agent.ErrStageClaim) || !errors.Is(err, store.ErrNotClaimable) {
 			t.Fatalf("StageInput = %v; want ErrStageClaim and ErrNotClaimable", err)
+		}
+	})
+	t.Run("claim lost", func(t *testing.T) {
+		s := &stealingStore{Store: memstore.New()}
+		_, err := agent.StageInput(context.Background(), s, inst, "stager", "", "", (&opener{content: []byte("x")}).open)
+		if !errors.Is(err, agent.ErrStageClaim) || !errors.Is(err, agent.ErrOwnershipLost) || !errors.Is(err, store.ErrOwnership) {
+			t.Fatalf("StageInput = %v; want ErrStageClaim, ErrOwnershipLost and the store's ErrOwnership", err)
+		}
+		if _, _, aerr := s.Artifact(context.Background(), inst, digest([]byte("x"))); !errors.Is(aerr, store.ErrNotFound) {
+			t.Fatalf("content linked after a lost claim: %v", aerr)
+		}
+		if own, oerr := s.Ownership(context.Background(), inst); oerr != nil || own.Owner != "thief" {
+			t.Fatalf("the new owner's claim was released: %+v, %v", own, oerr)
 		}
 	})
 	t.Run("bad name", func(t *testing.T) {

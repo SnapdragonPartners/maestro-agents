@@ -234,6 +234,8 @@ func TestOpenInputRunFailures(t *testing.T) {
 		"source says changed":         {trigger: inputTrigger(ref), sources: true, readErr: fmt.Errorf("rewritten: %w", agent.ErrInputChanged), reason: agent.ReasonStateError, detail: "rewritten"},
 		"source says gone":            {trigger: inputTrigger(ref), sources: true, readErr: fmt.Errorf("deleted: %w", agent.ErrInputNotFound), reason: agent.ReasonStateError, detail: "deleted"},
 		"source says changed at open": {trigger: inputTrigger(ref), sources: true, openErr: fmt.Errorf("replaced: %w", agent.ErrInputChanged), reason: agent.ReasonStateError, detail: "replaced"},
+		"source refuses at open":      {trigger: inputTrigger(ref), sources: true, openErr: fmt.Errorf("bad key: %w", agent.ErrInvalidInput), reason: agent.ReasonStateError, detail: "bad key"},
+		"source refuses mid-read":     {trigger: inputTrigger(ref), sources: true, readErr: fmt.Errorf("bad row: %w", agent.ErrInvalidInput), reason: agent.ReasonStateError, detail: "bad row"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

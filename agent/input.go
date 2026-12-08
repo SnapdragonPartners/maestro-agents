@@ -47,7 +47,7 @@ var (
 	// digest and size.
 	ErrInputChanged = errors.New("agent: input changed since its trigger")
 	// ErrInvalidInput: a trigger's input member, or an input reference,
-	// is malformed.
+	// is malformed; a source wraps it for a reference it refuses as such.
 	ErrInvalidInput = errors.New("agent: invalid input")
 )
 
@@ -170,11 +170,13 @@ func TriggerInput(payload json.RawMessage) (Input, bool, error) {
 // size as they pass.
 type InputSource interface {
 	// Open returns the input's bytes. An error is classified by what it
-	// wraps: ErrInputNotFound when the key names nothing, which fails the
-	// run if the agent returns it; any other error, ErrInputUnreachable
-	// included, is a transient failure that ends the activation without an
-	// outcome, for the host to retry (ADR 0031, item 4). An error from
-	// the reader is classified the same way.
+	// wraps: ErrInputNotFound when the key names nothing, ErrInputChanged
+	// when the source knows the bytes are no longer the reference's, and
+	// ErrInvalidInput when it refuses the reference as malformed, each the
+	// run's, failing the run if the agent returns it; any other error,
+	// ErrInputUnreachable included, is a transient failure that ends the
+	// activation without an outcome, for the host to retry (ADR 0031, item
+	// 4). An error from the reader is classified the same way.
 	Open(ctx context.Context, req *InputOpen) (io.ReadCloser, error)
 }
 
@@ -250,7 +252,7 @@ func (e *Env) OpenInput(ctx context.Context) (io.ReadCloser, Input, error) {
 		return &inputReader{r: digestio.NewReadCloser(markedReader{rc}, in.SHA256, in.Size), ctx: ctx, source: in.Source}, in, nil
 	case ctx.Err() != nil:
 		return nil, in, fmt.Errorf("agent: open input from %q: %w", in.Source, err)
-	case errors.Is(err, ErrInputNotFound), errors.Is(err, ErrInputChanged):
+	case runsInputError(err):
 		return nil, in, fmt.Errorf("agent: open input from %q: %w", in.Source, err)
 	}
 	return nil, in, &ReadError{Err: fmt.Errorf("open input from %q: %w", in.Source, err)}
@@ -287,12 +289,20 @@ func (r *inputReader) Read(p []byte) (int, error) {
 		return n, fmt.Errorf("agent: read input from %q: %w", r.source, cause)
 	case !fromSource && errors.Is(err, digestio.ErrMismatch):
 		return n, fmt.Errorf("%w: %w", ErrInputChanged, err)
-	case errors.Is(err, ErrInputNotFound), errors.Is(err, ErrInputChanged):
-		// Gone or changed mid-read, by the source's word: the run's, as
-		// at the open.
+	case runsInputError(err):
+		// Gone, changed or refused mid-read, by the source's word: the
+		// run's, as at the open.
 		return n, fmt.Errorf("agent: read input from %q: %w", r.source, cause)
 	}
 	return n, &ReadError{Err: fmt.Errorf("read input from %q: %w", r.source, cause)}
+}
+
+// runsInputError reports whether a source's error is the run's (ADR 0031,
+// item 4): it wraps ErrInputNotFound, ErrInputChanged or ErrInvalidInput.
+// OpenInput and its reader decide by it alone, so the open and a read
+// classify a source's word the same way; every other error is transient.
+func runsInputError(err error) bool {
+	return errors.Is(err, ErrInputNotFound) || errors.Is(err, ErrInputChanged) || errors.Is(err, ErrInvalidInput)
 }
 
 // markedReader marks every error but io.EOF that a source's reader

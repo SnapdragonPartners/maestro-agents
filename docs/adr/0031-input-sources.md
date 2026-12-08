@@ -55,8 +55,10 @@ folder. This lands before #32, so the multi-agent host builds on it.
    - **The run's**: `ErrNoInput` (the trigger has none),
      `ErrInputNotFound` (the source answered that the key names
      nothing), `ErrInputChanged` (the bytes are not the reference's
-     digest and size) and `ErrInvalidInput`. They reach agent code as
-     they are; a state that returns one fails the run with
+     digest and size, by the runtime's check or the source's word) and
+     `ErrInvalidInput` (a malformed reference, or one the source refuses
+     as such), whether a source's error wraps one at the open or
+     mid-read. They reach agent code as they are; a state that returns one fails the run with
      `state_error`, a tool with `tool_error`, as any error of its own.
    - **The infrastructure's**: `ErrInputUnreachable`, any error a source
      returns that wraps neither class (unknown: reads are idempotent, so
