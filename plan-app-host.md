@@ -45,7 +45,9 @@ it builds the ADR and tests it adequately.
 - `ValidFolderName(string) error`, exported from `bundle` because a
   bundle's `Title` must pass it and the host checks `display_name` with
   the same function (ADR 0032 item 7's rule).
-- Tests: name syntax (empty, 33 bytes, uppercase, leading digit, `_`),
+- `Title` and `Config` are optional: only a non-empty title and a
+  non-nil config are checked (Codex round 1, P2).
+- Tests: registration with both omitted; name syntax (empty, 33 bytes, uppercase, leading digit, `_`),
   empty version, no agents, nil type, a type twice in one bundle (agent
   and handler both), non-JSON config, bad titles (each forbidden
   character, leading dot/space, trailing dot/space, 101 bytes, invalid
@@ -75,9 +77,24 @@ principal, budgets, instance config and trigger. Split it:
   and input sources come from it; a handler run keeps `null` config and
   default budgets (unchanged).
 - `inputSources(run)`: ADR 0017's host unchanged (both sources for file
-  runs); the app host passes only `folder`, rooted at the run's agent's
-  inbox, and `fileIdentity` compares the instance against the agent's
-  prefix + `sha256-` + digest.
+  runs). The app host keeps the trigger-kind gate: only a run of kind
+  `folder` gets a source, only `folder`, rooted at the run's agent's
+  inbox `os.Root`; `fileIdentity` compares the instance against the
+  agent's prefix + `sha256-` + digest. Submitted and response runs get
+  none (Codex round 1, P1; test: a submission whose payload carries a
+  `folder` input fails its start with `config_error`, check
+  `input_sources`).
+- Payloads: the app host's file runs carry `{"input": {...}}` only, no
+  `FileTrigger` fields (Codex round 1, P1; ADR item 9). `hashInput`
+  takes a payload mode; ADR 0017's host keeps both forms.
+- Admission (Codex round 1, P1): an `admission` (a buffered-channel
+  semaphore of `concurrency`) in the core, nil for ADR 0017's host
+  (unchanged behavior there). The watch's `dispatch` takes a slot with a
+  non-blocking send; `submit`/`drain` take one blocking on ctx around
+  each `activate`, released when it returns. `inflight` accounting stays
+  the watch's. Test: `concurrency: 1`, a watched activation blocked in
+  a test state, `Respond` on another instance waits until it returns
+  (and returns ctx's error if cancelled meanwhile).
 - The watch generalizes to a list of scanners, one per agent with a
   folder trigger, each with its agent, pattern and settle time; one
   dispatch loop, ticking at the smallest poll interval. `makeFileRun`
@@ -88,9 +105,8 @@ principal, budgets, instance config and trigger. Split it:
 - The trigger source and publication sink stay unexported (ADR 0032
   item 4); the "trigger source" here is concretely the scanner list
   plus the one-shot path, not a new interface, unless the refactor
-  shows one is clearer. **Question for review:** is an interface worth
-  it now, or is "unexported until a second implementation" better
-  served by plain structs?
+  shows one is clearer. (No reviewer objection in round 1: plain
+  structs, an interface only if the refactor shows one is clearer.)
 
 Invariant: every existing `standalone` test passes unchanged; no
 identity, payload, log line or exit code of ADR 0017's host changes.
@@ -124,8 +140,13 @@ identity, payload, log line or exit code of ADR 0017's host changes.
   syntax for callers; `strictjson` supports either.)
 - `ParseWorkspaceConfig(data []byte)`: strict decode, then defaults
   (store file `store`); no path resolution (the bytes do not know the
-  workspace). `OpenWorkspace` resolves relative paths against
-  `<dir>/.maestro-agents/`. Reserved `environment` refused at decode
+  workspace). `Validate` refuses a relative `credentials.file`.
+  `OpenWorkspace` resolves `store.dir` and `telemetry.path` against
+  `<dir>/.maestro-agents/` and refuses a `credentials.file` that, with
+  `filepath.EvalSymlinks` on it and the workspace, lies inside the
+  workspace (Codex round 1, P1; tests: relative, inside directly,
+  inside through a symlinked parent, outside).
+- Namespaces may not start with `maestro-agents.` (the host's). Reserved `environment` refused at decode
   time with "agents.<name>.environment is reserved for execution
   environments (#56)".
 - `(*WorkspaceConfig).Validate(*AppProgram)`: builds the registry from
@@ -146,6 +167,32 @@ identity, payload, log line or exit code of ADR 0017's host changes.
   default then null, store default); a default config that fails the
   type's schema is reported against `agents.<n>.config`.
 
+### 4a. Agent bindings (ADR 0032 item 8; Codex round 1, P1 x2)
+
+- `standalone/bindings.go`: record `{"store_id": "<32 hex>", "agents":
+  {"<name>": {"namespace", "agent_type"}}}`, object `bindings` in
+  namespace `maestro-agents.host`, written on instance
+  `maestro-agents-host` by claim → `Commit` (`put_json` with the
+  version read, so a racing writer conflicts) → release, at
+  `OpenWorkspace` after the store opens and before anything runs.
+  Read with `Reader.Object`.
+- Check: every configured agent whose binding exists must match it;
+  a configured namespace bound to another name is refused; every
+  conflict named (`agents.intake: namespace "x" is bound to agent
+  "old"`). New agents are added; nothing is removed.
+- The host instance is never claimable by the scheduler (it never has a
+  run) and `Workspace.Submit` refuses it (no agent prefix).
+- Tests: first open writes it; reopen with the same config is a no-op
+  commit-free read; changed namespace refused; changed type refused;
+  removed agent's namespace reused by a new name refused; removed and
+  re-added with the same binding accepted; memory store starts fresh;
+  the store identity is stable across reopen (file store).
+- `Respond` check (ADR item 10): `respond` reads the request's run
+  (`req.Run`) and refuses with `ErrInvalid` if `serves(run)` is false
+  before `answered`/`submit`. Test: a request opened by a run whose
+  agent type the configuration no longer serves is refused, and no run
+  is made.
+
 ### 5. `OpenWorkspace` and `Workspace` (ADR 0032 items 4, 7 to 10)
 
 - `AppProgram{Name, Version, Bundles, Providers, Policy, Redactor}`
@@ -157,9 +204,18 @@ identity, payload, log line or exit code of ADR 0017's host changes.
   → `ErrNotConfigured`; other read errors returned); parse, validate,
   resolve paths; create each agent's `<display>/Inbox` and `Outputs`
   (0700, `os.Mkdir` per level; `Lstat` refuses a non-directory or
-  symlink at either level) and `.maestro-agents/outputs/`; refuse two
-  agents' folders that are `os.SameFile`; then `setup` (store, sink,
-  controller) as today.
+  symlink at either level); refuse two agents' folders that are
+  `os.SameFile`; open each agent folder and `.maestro-agents/` as an
+  `os.Root` (Codex round 1, P1) and do every later inbox scan, input
+  open, Outputs write and ledger write through them (`Root.OpenFile`
+  with `O_NOFOLLOW|O_NONBLOCK` on the final component, regular-file
+  check on the descriptor; `regularfile` gains nothing public unless
+  the refactor needs a root-relative open, which then goes in an
+  unexported helper); probe hard links in each `Outputs/`; then
+  `setup` (store, sink, controller), the bindings (4a) and the ledger
+  root `.maestro-agents/outputs/<store id>/`.
+- Test: replacing `Inbox` and `Outputs` with symlinks to a directory
+  outside after open redirects no scan, open or write there.
 - `Workspace.Run(ctx) (int, error)`: the multi-scanner watch until ctx
   ends; `ErrWatching` for a second concurrent `Run` (as `Host.Watch`).
 - `Workspace.Submit`, `Workspace.Respond`: the existing `submit` and
@@ -172,48 +228,46 @@ identity, payload, log line or exit code of ADR 0017's host changes.
 
 ### 6. Outputs copy (ADR 0032 item 11)
 
-- `standalone/outputs.go`: `outputSink{dir string, markers string}`.
-  `publishRun(ctx, run)`: if `run` not terminal or marker exists,
-  return; `agent.Status(ctx, st, run.ID)` for the artifacts; for each,
-  `OpenArtifact` (store must implement `store.ArtifactOpener`: the
-  reference stores will, step 7; a store without it is refused at
-  `OpenWorkspace`, since the app host's store is memory or file),
-  copy into a `.tmp-<random>` dotfile in `Outputs/` (owner-only),
-  `fsync`, then `os.Link` to the first free name (`name`, `stem (2)ext`,
-  …, up to 1000, then a logged failure); an existing name whose size and
-  SHA-256 match is taken as already copied (hash it streaming); remove
-  the temp file; after all, write the marker
-  (`.maestro-agents/outputs/<run>`, created exclusively; run IDs are
-  path-safe by the store's rules, `storecore.CheckID`).
-  **Question for review:** `os.Link` gives no-replace on every platform
-  the file store supports (not Windows); is that enough, or should the
-  copy be refused on Windows the way the file store is?
-- When: after `done()` for a terminal result (the watch), after
-  `Submit`/`Respond`'s activation ends terminal, and in `scanOnce` for
-  each file whose run is found or made: `Runs(instance)` (paged, all)
-  and `publishRun` each terminal run without a marker. Copies run in
-  the host's goroutine after the result, never inside an activation.
-  ADR 0017's host has no sink (no change).
-- Failure: logged with `errorClass`, no marker, retried at the next
-  scan of that file (the scanner's `done` flag is per file; a run whose
-  copy failed clears nothing there, so the retry is the next start or
-  the next activation of that instance). **Question for review:** is
-  "retry at next start" acceptable, or should the scanner keep a retry
-  set of instances with unmarked terminal runs?
-- Names: a publication's name is already a safe file name (ADR 0029
-  item 3: no `/`, `\`, NUL, control, not `.`/`..`); additionally refuse
-  (log, skip that artifact, still mark the run) a name starting with `.`
-  (would hide or collide with temp files) and one with characters
-  Windows forbids? The app host is not built for Windows (file store),
-  so only the leading dot.
-- Tests: copy of one and several publications, streaming (a store
-  wrapper that fails if `Artifact` is called), name collision with other
-  bytes (`a (2).csv`, `README (2)` with no extension, `archive.tar (2).gz`
-  following `filepath.Ext`), identical existing file skipped, marker
-  stops a second copy, deleted output not recopied after reopen, crash
-  between commit and copy (no marker) recopied at start-up, a failing
-  open leaves no marker and no partial file, a leading-dot name skipped,
-  handler-run publications land in the requesting agent's Outputs.
+- `standalone/outputs.go`: `outputSink` with the agent folders' roots
+  and a `ledger` (interface over two impls: files under the ledger root,
+  `pending/<run>` and `copied/<run>`, each created exclusively and
+  synced with its directory; or an in-memory map for the memory store).
+- `pending`: recorded in `makeRun` before `CreateRun`, for every run the
+  app host makes (file runs, submissions, responses). The core calls a
+  sink hook, nil for ADR 0017's host.
+- `copyRun(ctx, run)`: for a terminal run with a pending entry and no
+  copied entry: `agent.Status` for the artifacts; for each, map the name
+  (leading `.` → `_`; over 200 bytes: keep `filepath.Ext` if ≤ 16
+  bytes, cut the stem at a UTF-8 boundary to fit), `OpenArtifact`,
+  stream into `.tmp-<random>` in `Outputs/` (owner-only) while hashing,
+  fsync, `Link` to the first free name (`name`, `stem (2)ext`, … up to
+  1000), an existing name with equal size and SHA-256 counted as
+  copied, remove the temp file; then fsync `Outputs/`, then create
+  `copied/<run>` and fsync the ledger directory, then remove
+  `pending/<run>` (Codex round 1, P1: durability order).
+- Sweep: at start-up and on every watch tick, list `pending/`; for each
+  run: `ErrNotFound` from the store and not in flight → drop the entry;
+  terminal → `copyRun`; else leave it. After each activation (watch
+  `done`, `submit`, `drain`) → `copyRun` for that run (Codex round 1,
+  P1: every activation path, restart without the inbox).
+- A store without `store.ArtifactOpener` is refused at `OpenWorkspace`
+  (the reference stores have it after step 7).
+- Hard-link probe in each `Outputs/` at open: create a temp file, link
+  it, remove both; failure refuses the open naming the folder (Codex
+  round 1, P2).
+- Tests: one and several publications; streaming (a store wrapper that
+  fails if `Artifact` is called); collisions (`a (2).csv`, `README (2)`,
+  `archive.tar (2).gz`); identical existing file counted as copied;
+  leading-dot name lands as `_name`; a 255-byte name with a collision
+  fits; copied entry stops a second copy; deleted output not recopied
+  after reopen; crash after commit, before copy (pending, no copied) is
+  copied at start-up even with the input removed from the inbox; a
+  submission's publication copied; a failing open leaves no copied
+  entry and no visible partial file, and is retried at the next tick;
+  memory store: reopen with a new store does not suppress a new run's
+  copy; file store replaced by a new one (new store id) does not
+  inherit the ledger; handler-run publications land in the requesting
+  agent's Outputs; link probe failure (an injected link function).
 
 ### 7. Streaming artifacts in the reference stores (ADR 0032 item 12)
 
@@ -254,8 +308,7 @@ request kind and a handler; one plain), memory and file stores:
 - `ErrNotConfigured`; folders created owner-only; a symlinked `Inbox`
   refused; two display names that resolve to one folder refused
   (needs a case- or normalization-insensitive volume, which CI's Linux
-  lacks; **question for review:** test through an injected `sameFile`
-  hook rather than a real volume?);
+  lacks: tested through an injected `sameFile` hook);
 - concurrency 1 across agents: never two activations at once;
 - shutdown: SIGINT-equivalent ctx cancel mid-activation → exit 1, run
   runnable.
@@ -267,6 +320,8 @@ request kind and a handler; one plain), memory and file stores:
   configuration and layout (PR A built; process contract planned, PR B).
 - `docs/adr/README.md`: index row for 0032; status lines of 0024, 0028,
   0031 gain "amended by ADR-0032" (0022's waits for PR B).
+- `docs/contract.md`: the app host's payload has no `FileTrigger`
+  fields; agents must read inputs with `Env.OpenInput` to run there.
 - ADR 0024: an "As built (#32 PR A)" note under items 14 and 16 (it is
   Proposed, as the existing As-built notes under item 17).
 - CLAUDE.md: current state, the load-bearing decision for ADR 0032,
@@ -297,3 +352,24 @@ refuses Windows, as `addepar serve` did).
 `make lint`, `make test` with `MAESTRO_AGENTS_POSTGRES_DSN` set (the
 pgstore and storetest runs cover the opener changes),
 `make test-integration`, `make vuln`.
+
+## Round 1 dispositions (Codex on c4692ae)
+
+All fixed in the ADR and this plan; no pushback.
+
+| # | Finding | Resolution |
+|---|---|---|
+| 1 | P1 reserve namespaces across restarts | Bindings record in the store, add-only; reassignment refused (ADR item 8, plan 4a) |
+| 2 | P1 respond to a run the host no longer serves | Bindings refuse a type change under a name; `Respond` also checks `serves(requesting run)` (ADR item 10, plan 4a) |
+| 3 | P1 absolute paths in app-host payloads | App-host payloads carry `input` only (ADR item 9, amends ADR 0031 item 8 for the app host) |
+| 4 | P1 folder source only for watch-made runs | Trigger-kind gate kept, with a test (plan step 3) |
+| 5 | P1 activation cap across submissions | One admission for every app-host activation path (ADR item 4, plan step 3) |
+| 6 | P1 Outputs recovery independent of scans | Pending ledger written before `CreateRun`, swept at start-up and every tick, hooks on every activation path (ADR item 11, plan step 6) |
+| 7 | P1 markers scoped to the store | Ledger under the store identity (file store) or in memory (memory store) |
+| 8 | P1 durability of links before the marker | fsync `Outputs/`, then the copied entry and its directory |
+| 9 | P1 I/O rooted after validation | `os.Root` handles for agent folders and `.maestro-agents/` (ADR item 9, plan step 5) |
+| 10 | P1 failed setup retryable (PR B) | Validate before writing; config linked into place exclusively (ADR item 15) |
+| 11 | P1 secrets outside the workspace | `credentials.file` absolute and outside the workspace, enforced (ADR item 5, plan step 4) |
+| 12 | P2 visible, bounded filename mapping | Leading `.` → `_`, 200-byte cap leaving suffix room, nothing skipped (ADR item 11) |
+| 13 | P2 hard-link support on the volume | Probe at open, actionable refusal (ADR item 11) |
+| 14 | P2 optional title and default config | Explicitly optional, checked only when given (ADR item 1, plan step 2) |

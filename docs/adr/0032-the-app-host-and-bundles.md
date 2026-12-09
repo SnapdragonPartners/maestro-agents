@@ -44,9 +44,11 @@ Inventoried up front; each is restated under *Amendments*:
   fields fixed (item 1); item 16's "That amends ADR 0017 when built" is
   replaced: the app host is a second host beside ADR 0017's, which it
   leaves unamended (item 4).
-- **ADR 0031 item 7** (Proposed): the app host's `folder` source is
-  rooted at the run's agent's inbox, and refuses a reference whose
-  digest is not its run's instance as the app host names it (item 9).
+- **ADR 0031 items 7 and 8** (Proposed): the app host's `folder`
+  source is rooted at the run's agent's inbox, and refuses a reference
+  whose digest is not its run's instance as the app host names it; the
+  app host's payloads carry the reference alone, without the
+  deprecated `FileTrigger` fields (item 9).
 - **ADR 0028** (Proposed): the memory and file stores implement
   `store.ArtifactOpener` (item 12).
 - **ADR 0022 items 5 and 6** (Accepted; take effect with PR B): the
@@ -75,8 +77,8 @@ built as they stand (PR B).
 
    type Agent struct {
        Type   agent.Definition
-       Title  string          // a display name for the agent's folder and pages
-       Config json.RawMessage // the default instance configuration
+       Title  string          // optional: a display name for the agent's folder and pages
+       Config json.RawMessage // optional: the default instance configuration
    }
    ```
 
@@ -84,8 +86,10 @@ built as they stand (PR B).
    is the renderer's mount point (`/agents/<name>/`, item 16) and a log
    attribute. `Bundle.Check` refuses a malformed name, an empty
    version, no agents, a nil type, a type listed twice within the
-   bundle, an `Agent.Config` that is not JSON, and a title that is not
-   a folder name (item 7's rule). `bundle.Register(reg, bundles...)`
+   bundle, and, when given, an `Agent.Config` that is not JSON or a
+   title that is not a folder name (item 7's rule). Both are optional:
+   an empty title and a nil configuration take item 6's and item 7's
+   fallbacks. `bundle.Register(reg, bundles...)`
    registers every agent and handler type of every bundle, refusing a
    bundle name or type name that two bundles share; whether a default
    configuration validates against its type's schema is the host's
@@ -113,7 +117,13 @@ built as they stand (PR B).
    (item 16), signals and exit codes (items 21 and 22), submitted runs
    (ADR 0021 items 1 to 3) and responses (ADR 0030). ADR 0017's host
    becomes the case of one agent with no prefix (item 8) and keeps every
-   behavior and identity it has. Internally both are one core that
+   behavior and identity it has. The app host differs from it where
+   items 5 to 12 say so, and in one more way: every activation it makes
+   (the watch's, `Submit`'s, `Respond`'s and the runnable run either
+   drains first) takes a slot from one admission of `concurrency`
+   slots, so `concurrency` caps them all together. The watch takes a
+   slot without waiting; `Submit` and `Respond` wait for one, until
+   their context ends. Internally both hosts are one core that
    takes an unexported trigger source (the folder scan or a one-shot
    input) and an unexported publication sink (the Outputs copy, item
    11, or none): unexported until a second implementation of each
@@ -153,9 +163,12 @@ built as they stand (PR B).
    `max_input_bytes`. One model route and one credential serve every
    agent; `concurrency` caps the activations of all agents together.
    `store` defaults to `{"kind": "file", "dir": "store"}`. A relative
-   path (`store.dir`, `credentials.file`, `telemetry.path`) resolves
-   against `.maestro-agents/`. Then `agents`, an object keyed by the
-   agent's name:
+   `store.dir` or `telemetry.path` resolves against `.maestro-agents/`.
+   `credentials.file` must be absolute and, with symbolic links
+   resolved, outside the workspace: the model key is never in the
+   workspace (ADR 0024 item 15), whoever wrote the configuration, so
+   copying a workspace for support or audit never carries it. Then
+   `agents`, an object keyed by the agent's name:
 
    ```json
    {
@@ -187,7 +200,8 @@ built as they stand (PR B).
    a letter; `agents` is not empty; two agents may run one agent type
    (each with its own name, folder and namespace); two agents may not
    share a namespace, since a namespace is the confinement between
-   them (ADR 0012); the handlers of every bundle are checked as ADR
+   them (ADR 0012), and no namespace starts with `maestro-agents.`, the
+   host's own (item 8); the handlers of every bundle are checked as ADR
    0021 item 1 checks `Program.Submitted`, and every request kind of
    every configured and handler type names a handler some bundle lists
    (ADR 0030's check, across bundles).
@@ -222,25 +236,63 @@ built as they stand (PR B).
    workspace. A run whose instance names no configured agent, or whose
    agent type is neither the agent's nor a handler, is another
    configuration's: left alone, as ADR 0017 item 9 leaves it, and
-   logged once. Changing an agent's `agent_type` therefore leaves its
-   earlier runs alone; removing an agent leaves its runs in the store.
+   logged once; removing an agent leaves its runs in the store.
+
+   **An agent's name, namespace and type are bound for the store's
+   life.** A namespace is the confinement between agents, and a resumed
+   run keeps the namespace its start recorded (ADR 0012), so neither
+   may be reassigned by editing the configuration. The host keeps a
+   binding record in the store: the object `bindings` in the namespace
+   `maestro-agents.host`, written by a fenced commit on the host's own
+   instance `maestro-agents-host` (claimed, committed, released, as
+   `agent.StageInput` stages an input; it has no `.`, so no agent's
+   instance is it). It holds a random store identity, drawn when the
+   record is first written, and for every agent name ever configured
+   its namespace and agent type. Bindings are only added, never
+   removed. Opening the workspace adds the configured agents that are
+   new, and refuses, with every conflict named, an agent whose
+   namespace or type differs from its binding, and a namespace bound
+   to another name, the name of a removed agent included. Moving an
+   agent's data to another name or type is an explicit migration, not
+   decided here; until then a new name is a new agent. With the memory
+   store the record lives and dies with the store, as everything else
+   in it does.
 
 9. **Inputs.** Each agent's inbox is a folder watch with ADR 0017 item
    16's rules (`trigger.kind` `folder` is the only kind, its `dir` fixed
    by the layout and so refused; `pattern` and `poll_interval` as
-   there). A run's payload is ADR 0031's: the reference in `input`,
-   source `folder`, key the base name, beside the deprecated
-   `FileTrigger` fields. The `folder` source the host passes a run is
-   rooted at the inbox of the run's agent, and refuses a reference
-   whose digest is not its run's instance as item 8 names it
+   there). A run's payload is ADR 0031's reference alone, `{"input":
+   {...}}`, source `folder`, key the base name: unlike ADR 0017's host
+   it carries none of the deprecated `FileTrigger` fields, whose
+   absolute path would show agent code a host path. An agent that still
+   reads `FileTrigger` must move to `Env.OpenInput` before it runs on
+   the app host. The `folder` source is passed only to a run of trigger
+   kind `folder`, which only the watch makes (a submitted or response
+   run, whose instance and payload a caller chose, gets no source, so
+   an `input` in its payload fails the start's `input_sources` check);
+   it is rooted at the inbox of the run's agent, and refuses a
+   reference whose digest is not its run's instance as item 8 names it
    (`<agent>.sha256-<hex>`). The app host passes no `one_shot` source:
    it takes no operator-named input.
+
+   **The host's file I/O stays in the folders it checked.** Opening the
+   workspace opens each agent's folder, and `.maestro-agents/`, as an
+   `os.Root`, and every later scan, input open, Outputs write and
+   ledger write goes through those handles, with the final component
+   opened without following a link and only a regular file accepted.
+   An agent folder, `Inbox` or `Outputs` replaced by a symbolic link
+   while the host runs therefore redirects nothing outside the folder
+   that was checked.
 
 10. **Handler runs** (responses and other submissions) run on the
     requesting run's instance, so under its agent's namespace and
     principal, with no configuration and the handler type's default
     budgets (ADR 0021 item 1). `Workspace.Submit` refuses an instance
-    that names no configured agent with `ErrInvalid`.
+    that names no configured agent with `ErrInvalid`. `Workspace.Respond`
+    first reads the requesting run and refuses, with `ErrInvalid`, a
+    request whose run the host does not serve (item 8): a request left
+    open by another configuration's run is never answered under this
+    one.
 
 ### Outputs (PR A)
 
@@ -248,20 +300,40 @@ built as they stand (PR B).
     When a run of an agent's instance reaches a terminal status (its
     file run or a handler run), the host copies every artifact the run
     published (ADR 0029: `RunStatus.artifacts`, the whole record for a
-    terminal run) to `Outputs/<name>`, streaming from the store
-    (item 12), through a temporary dotfile in `Outputs/` linked into
-    place without replacing anything. A name already taken by a file
-    with the same size and SHA-256 is already copied; one taken by
-    other bytes gets the first free `<stem> (2)<ext>`, `(3)`, and so on.
-    After every publication of a run is in place, the host writes a
-    marker, `.maestro-agents/outputs/<run>`, and copies nothing for that
-    run again, so a file the operator moves or deletes stays gone.
-    The copy runs after the activation that ended the run, and for every
-    terminal run without a marker on an instance the inbox scan finds
-    (start-up included), so a crash between the commit and the copy
-    loses nothing whose input is still in the inbox. A failed copy is a
-    logged warning and retried at the next scan, never a failed run:
-    the publication is durable in the store either way.
+    terminal run) into `Outputs/`, streaming from the store (item 12),
+    through a temporary dotfile in `Outputs/` hard-linked into place
+    without replacing anything. No publication is skipped:
+    - **The file name** is the publication's name mapped to a visible,
+      bounded one: a leading `.` becomes `_`, and a name over 200 bytes
+      keeps its extension (`filepath.Ext`, if at most 16 bytes) and the
+      longest prefix of its stem that fits, cut at a UTF-8 boundary, so
+      a collision suffix still fits a 255-byte component. A name taken
+      by a file with the same size and SHA-256 is already copied; one
+      taken by other bytes gets the first free `<stem> (2)<ext>`,
+      `(3)`, and so on.
+    - **A ledger says what is still to copy.** Before the host creates
+      a run (any run it makes: a file run, a submission, a response) it
+      records the run as pending; once every publication of the
+      terminal run is in place, it syncs `Outputs/` (the new directory
+      entries, not only the files' content) and only then records the
+      run as copied, durably, and copies nothing for it again, so a
+      file the operator moves or deletes stays gone. A pending entry
+      whose run never came to exist is dropped once the store says so.
+      With the file store the ledger is files under
+      `.maestro-agents/outputs/<store identity>/` (item 8's identity, so
+      a replaced store never inherits another's ledger); with the
+      memory store it is kept in memory and dies with the store.
+    - **When.** After each activation that ends a run, from whatever
+      path made it (the watch, `Submit`, `Respond`, or the runnable run
+      either drains), and at start-up and every poll for each pending
+      run that is terminal. So a crash between the commit and the copy,
+      a removed input or a submission with no input loses nothing. A
+      failed copy is a logged warning, left pending and retried at the
+      next poll, never a failed run: the publication is durable in the
+      store either way.
+    - **The volume must take hard links.** Opening the workspace links a
+      probe file in each `Outputs/` and refuses, with a message naming
+      the folder, a volume that cannot (exFAT, say).
 
 12. **The memory and file stores stream artifacts.** Both implement
     `store.ArtifactOpener` (ADR 0028), the file store reading the
@@ -293,9 +365,16 @@ without changing what they decide.
 15. **First-run setup** is ADR 0022 item 4 generalized: with no
     configuration, the server serves only setup (behind the session):
     the model provider, model name and API key, and which linked agents
-    to configure. It writes the key to the secrets file (item 17) and
-    `.maestro-agents/config.json` exclusively, validates it, opens the
-    workspace and starts it without a restart.
+    to configure. It builds the candidate configuration and validates
+    it in full (the bundles' default configurations against their
+    schemas included) before writing anything; a candidate that does
+    not validate is shown with its errors and nothing is written. Then
+    it writes the key to the secrets file (item 17), writes the
+    configuration to a temporary file in `.maestro-agents/` and links it
+    to `config.json` without replacing one (a setup racing another
+    stops there), opens the workspace and starts it without a restart.
+    A crash before the link leaves no configuration, so the next start
+    serves setup again; an existing configuration is never touched.
 16. **Generic pages, rendered on the server, no JavaScript required.**
     The agents; each agent's runs with their derived status
     (`agent.Status`); open requests, rendering every `blocks` v1 block,
@@ -319,10 +398,10 @@ without changing what they decide.
 - **ADR 0024, item 16:** the app host is a second host in `standalone`
   beside ADR 0017's, which it does not amend (item 4); its
   configuration and layout are items 5 to 9, its server items 13 to 16.
-- **ADR 0031, item 7:** the app host's `folder` source is rooted at the
-  run's agent's inbox and checks the digest against
-  `<agent>.sha256-<hex>`; the app host passes no `one_shot` source
-  (item 9).
+- **ADR 0031, items 7 and 8:** the app host's `folder` source is
+  rooted at the run's agent's inbox and checks the digest against
+  `<agent>.sha256-<hex>`; the app host passes no `one_shot` source, and
+  its payloads carry no `FileTrigger` fields (item 9).
 - **ADR 0028:** the memory and file stores implement
   `store.ArtifactOpener` (item 12).
 - **ADR 0022, items 5 and 6** (with PR B): the secrets file lives under
@@ -339,7 +418,10 @@ without changing what they decide.
   store keeps the durable copy; deleting an output file loses nothing.
 - An existing `addepar serve` store does not carry over: its instance
   IDs have no prefix. The intake agent's move to the app host starts a
-  new workspace.
+  new workspace, after it reads its input with `Env.OpenInput`.
+- An agent's name, namespace and type are fixed for the store's life:
+  renaming or retyping an agent is a new agent, until a migration is
+  designed.
 - `standalone` links `bundle`; `bundle` links no host.
 
 ## Rejected alternatives
@@ -367,6 +449,8 @@ without changing what they decide.
 - Keychain storage of the model key, Poppler's bundling, signing and
   the app itself (`maestro-agents-macos`).
 - Re-running an input, and removing an agent's runs from the store.
+- Migrating an agent's bindings (item 8) to a new name, namespace or
+  type.
 - Unicode normalization of display names: validation does not
   normalize, so two names equal only after normalization pass it, and
   the open refuses them only on a volume that makes them one folder.
