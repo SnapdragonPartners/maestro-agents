@@ -170,20 +170,27 @@ identity, payload, log line or exit code of ADR 0017's host changes.
 ### 4a. Agent bindings (ADR 0032 item 8; Codex round 1, P1 x2)
 
 - `standalone/bindings.go`: record `{"store_id": "<32 hex>", "agents":
-  {"<name>": {"namespace", "agent_type"}}}`, object `bindings` in
+  {"<name>": {"namespace", "agent_type", "display_name"}}}`, object `bindings` in
   namespace `maestro-agents.host`, written on instance
   `maestro-agents-host` by claim → `Commit` (`put_json` with the
   version read, so a racing writer conflicts) → release, at
   `OpenWorkspace` after the store opens and before anything runs.
   Read with `Reader.Object`.
-- Check: every configured agent whose binding exists must match it;
-  a configured namespace bound to another name is refused; every
-  conflict named (`agents.intake: namespace "x" is bound to agent
-  "old"`). New agents are added; nothing is removed.
+- Check: every configured agent whose binding exists must match it
+  (namespace, type, display name); a configured namespace, or display
+  name ignoring case, bound to another name is refused; every conflict
+  named (`agents.intake: namespace "x" is bound to agent "old"`). New
+  agents are added; nothing is removed (round 2, P1: folders bound).
+- Newness (round 2, P1): before `filestore.Open`, `OpenWorkspace`
+  records whether the store directory is absent or empty. No bindings
+  record + not new → refused ("this store has no app-host bindings;
+  it was written by another host"). Memory store: always new.
 - The host instance is never claimable by the scheduler (it never has a
   run) and `Workspace.Submit` refuses it (no agent prefix).
 - Tests: first open writes it; reopen with the same config is a no-op
-  commit-free read; changed namespace refused; changed type refused;
+  commit-free read; an ADR 0017 store (unbound, non-empty) refused;
+  swapped display names refused; a removed agent's display name reused
+  by a new name refused (also with different case); changed namespace refused; changed type refused;
   removed agent's namespace reused by a new name refused; removed and
   re-added with the same binding accepted; memory store starts fresh;
   the store identity is stable across reopen (file store).
@@ -205,22 +212,39 @@ identity, payload, log line or exit code of ADR 0017's host changes.
   resolve paths; create each agent's `<display>/Inbox` and `Outputs`
   (0700, `os.Mkdir` per level; `Lstat` refuses a non-directory or
   symlink at either level); refuse two agents' folders that are
-  `os.SameFile`; open each agent folder and `.maestro-agents/` as an
-  `os.Root` (Codex round 1, P1) and do every later inbox scan, input
-  open, Outputs write and ledger write through them (`Root.OpenFile`
-  with `O_NOFOLLOW|O_NONBLOCK` on the final component, regular-file
-  check on the descriptor; `regularfile` gains nothing public unless
-  the refactor needs a root-relative open, which then goes in an
-  unexported helper); probe hard links in each `Outputs/`; then
-  `setup` (store, sink, controller), the bindings (4a) and the ledger
-  root `.maestro-agents/outputs/<store id>/`.
-- Test: replacing `Inbox` and `Outputs` with symlinks to a directory
-  outside after open redirects no scan, open or write there.
+  `os.SameFile`; sync each created directory and its parent (round 2,
+  P1). Directory handles (round 2, P1): for each of `Inbox`,
+  `Outputs` and the ledger directory, `Lstat` the entry (must be a
+  directory, not a link), `os.OpenRoot` it, `Stat` through the root
+  (`root.Stat(".")`) and require `os.SameFile` with the `Lstat` result
+  (a link swapped in between is refused); require `Inbox` and `Outputs`
+  not `SameFile`. The roots are held for the process's life, and every
+  later scan (`root.Open(".")` + `ReadDir`), input open, Outputs write
+  and ledger write is relative to the right root, the final component
+  opened with `O_NOFOLLOW|O_NONBLOCK` and a regular-file check on the
+  descriptor (an unexported root-relative helper beside `openRegular`).
+  Probe hard links in each `Outputs/`; then `setup` (store, sink,
+  controller), the bindings (4a) and the ledger root
+  `.maestro-agents/outputs/<store id>/` (created and synced with its
+  parents before use).
+- `OpenWorkspace` is split into `prepareWorkspace` (every check that
+  touches no store: config, folders, handles, probe; PR B's setup runs
+  it on the candidate before publishing) and the store-dependent rest.
+- Tests: after open, `Inbox` replaced by a link to `Outputs` (the
+  sibling case) and by a link outside; `Outputs` replaced likewise: no
+  scan, open or write follows either. `Inbox` already a link to
+  `Outputs` at open refused; `Inbox` and `Outputs` hard to make equal
+  without links, so the `SameFile` check is unit-tested via the hook.
 - `Workspace.Run(ctx) (int, error)`: the multi-scanner watch until ctx
   ends; `ErrWatching` for a second concurrent `Run` (as `Host.Watch`).
 - `Workspace.Submit`, `Workspace.Respond`: the existing `submit` and
   `respond`, with `Submit` refusing an instance whose prefix names no
-  agent (`ErrInvalid`). `Respond` needs no change beyond `serves`.
+  agent (`ErrInvalid`) and `Respond` checking `serves(requesting run)`.
+  Admission (round 2, P1): `submit` takes the instance lock, then the
+  slot, before `existingRun`/`drain`/`makeRun`, and holds the slot to
+  the end; a ctx ending during the slot wait returns its error with no
+  run made. Test: with the slot held, a cancelled `Submit` without a
+  `TriggerID` makes no run (the store's `Runs(instance)` stays empty).
 - `Workspace.Agents()`: `[]AgentInfo{Name, DisplayName, AgentType,
   Bundle, Namespace}` sorted by name (PR B's agents page).
 - `Workspace.Store()`, `Close()`.
@@ -228,38 +252,47 @@ identity, payload, log line or exit code of ADR 0017's host changes.
 
 ### 6. Outputs copy (ADR 0032 item 11)
 
-- `standalone/outputs.go`: `outputSink` with the agent folders' roots
-  and a `ledger` (interface over two impls: files under the ledger root,
-  `pending/<run>` and `copied/<run>`, each created exclusively and
-  synced with its directory; or an in-memory map for the memory store).
-- `pending`: recorded in `makeRun` before `CreateRun`, for every run the
-  app host makes (file runs, submissions, responses). The core calls a
-  sink hook, nil for ADR 0017's host.
-- `copyRun(ctx, run)`: for a terminal run with a pending entry and no
-  copied entry: `agent.Status` for the artifacts; for each, map the name
-  (leading `.` → `_`; over 200 bytes: keep `filepath.Ext` if ≤ 16
-  bytes, cut the stem at a UTF-8 boundary to fit), `OpenArtifact`,
-  stream into `.tmp-<random>` in `Outputs/` (owner-only) while hashing,
-  fsync, `Link` to the first free name (`name`, `stem (2)ext`, … up to
-  1000), an existing name with equal size and SHA-256 counted as
-  copied, remove the temp file; then fsync `Outputs/`, then create
-  `copied/<run>` and fsync the ledger directory, then remove
-  `pending/<run>` (Codex round 1, P1: durability order).
+- `standalone/outputs.go`: `outputSink` with the agents' `Outputs`
+  roots and a `ledger` (interface over two impls: files under the
+  ledger root, `pending/<run>` (content: the instance) and
+  `copied/<run>`, each created exclusively and synced with its
+  directory; or an in-memory map for the memory store).
+- `pending`: recorded in `makeRun` before `CreateRun`, under the
+  instance's lock (round 2, P1: the watch's `scanOnce` now takes the
+  instance lock around `makeFileRun` too, with `tryLock`, skipping a
+  held instance until the next scan), and not if `copied/<run>` exists
+  (round 2, P2). The core calls a sink hook, nil for ADR 0017's host.
+- `copyRun(ctx, run)`: for a terminal run with no copied entry:
+  `agent.Status` for the artifacts; for each, map the name (leading `.`
+  → `_`; over 180 bytes: keep `filepath.Ext` if ≤ 16 bytes, cut the
+  stem at a UTF-8 boundary to 160), `OpenArtifact`, stream into
+  `.tmp-<random>` in `Outputs/` (owner-only) while hashing, fsync,
+  `Link` to the first free of `name`, `stem (<12 hex>)ext`,
+  `stem (<64 hex>)ext` (round 2, P2: no counter to exhaust), an
+  existing name with equal size and SHA-256 counted as copied, remove
+  the temp file; then fsync `Outputs/`, then create `copied/<run>` and
+  fsync the ledger directory, then remove `pending/<run>`.
 - Sweep: at start-up and on every watch tick, list `pending/`; for each
-  run: `ErrNotFound` from the store and not in flight → drop the entry;
-  terminal → `copyRun`; else leave it. After each activation (watch
-  `done`, `submit`, `drain`) → `copyRun` for that run (Codex round 1,
-  P1: every activation path, restart without the inbox).
+  entry: `copied/<run>` exists → delete pending (round 2, P2); the store
+  says `ErrNotFound` → `tryLock` the entry's instance; held → leave it
+  for the next tick; got it → re-read the run, still absent → delete
+  the entry, unlock (round 2, P1); terminal → `copyRun`; else leave
+  it. After each activation (watch `done`, `submit`, `drain`) →
+  `copyRun` for that run.
 - A store without `store.ArtifactOpener` is refused at `OpenWorkspace`
   (the reference stores have it after step 7).
 - Hard-link probe in each `Outputs/` at open: create a temp file, link
   it, remove both; failure refuses the open naming the folder (Codex
   round 1, P2).
 - Tests: one and several publications; streaming (a store wrapper that
-  fails if `Artifact` is called); collisions (`a (2).csv`, `README (2)`,
-  `archive.tar (2).gz`); identical existing file counted as copied;
-  leading-dot name lands as `_name`; a 255-byte name with a collision
-  fits; copied entry stops a second copy; deleted output not recopied
+  fails if `Artifact` is called); collisions (`a (<12hex>).csv`,
+  `README (<12hex>)`, `archive.tar (<12hex>).gz`, the 64-hex fallback when
+  the 12-hex name is taken by other bytes); 1024 publications whose
+  long names all truncate alike all land; a sweep racing a `Submit`
+  paused between the pending write and `CreateRun` (test hook) keeps the
+  entry; pending beside copied is deleted; identical existing file counted as copied;
+  leading-dot name lands as `_name`; a 255-byte name with both
+  fallbacks fits; copied entry stops a second copy; deleted output not recopied
   after reopen; crash after commit, before copy (pending, no copied) is
   copied at start-up even with the input removed from the inbox; a
   submission's publication copied; a failing open leaves no copied
@@ -373,3 +406,22 @@ All fixed in the ADR and this plan; no pushback.
 | 12 | P2 visible, bounded filename mapping | Leading `.` → `_`, 200-byte cap leaving suffix room, nothing skipped (ADR item 11) |
 | 13 | P2 hard-link support on the volume | Probe at open, actionable refusal (ADR item 11) |
 | 14 | P2 optional title and default config | Explicitly optional, checked only when given (ADR item 1, plan step 2) |
+
+## Round 2 dispositions (Codex on 2f4c9d4)
+
+Round 1 #2, #3, #4, #5, #7, #11, #12, #13, #14: resolved per Codex.
+Round 1 #1, #6, #8, #9, #10 reopened in round 2 as the findings below.
+All fixed; no pushback.
+
+| # | Finding | Resolution |
+|---|---|---|
+| 1 | P1 existing unbound stores | A store without bindings accepted only if new (file store dir absent or empty before open; memory store); otherwise refused (ADR item 8, plan 4a) |
+| 2 | P1 folders reassigned on reopen | Display name joins the binding; swapping or reusing a bound one refused (ADR item 8) |
+| 3 | P1 rooting in Inbox and Outputs | Separate handles for Inbox, Outputs, ledger, each `Lstat`-then-open-then-`SameFile`; Inbox ≠ Outputs; sibling-link test (ADR item 9, plan 5) |
+| 4 | P1 pending cleanup vs run creation | Pending and `CreateRun` under the instance lock (the watch's too); orphan delete only holding the lock, re-reading first (ADR item 11, plan 6) |
+| 5 | P1 new directories durable | Created directories synced with their parents before use |
+| 6 | P1 admission cancel hides a run | Lock, then slot, before making the run; a cancelled wait makes nothing (ADR item 4, plan 5) |
+| 7 | P1 setup when open fails (PR B) | Open's checks run on the candidate first (`prepareWorkspace`); a failed open removes only the config this attempt linked (ADR item 15) |
+| 8 | P1 setup races on the key (PR B) | A secrets file per attempt, created exclusively; the loser removes its own (ADR items 15, 17) |
+| 9 | P2 collision suffixes exhaust | Digest suffixes (12 hex, then 64), stem capped at 160 bytes; no counter (ADR item 11) |
+| 10 | P2 stale pending beside copied | Copied is authoritative; pending not recorded and deleted when copied exists |
