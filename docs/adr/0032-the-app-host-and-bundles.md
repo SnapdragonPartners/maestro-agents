@@ -121,13 +121,15 @@ built as they stand (PR B).
    items 5 to 12 say so, and in one more way: every activation it makes
    (the watch's, `Submit`'s, `Respond`'s and the runnable run either
    drains first) takes a slot from one admission of `concurrency`
-   slots, so `concurrency` caps them all together. The watch takes a
-   slot without waiting, after the instance's lock; `Submit` and
-   `Respond` take the instance's lock and then wait for a slot, before
-   they make a run, and hold it through the drain and the activation.
-   A wait their context ends makes no run, so a caller never loses a
-   run it cannot see. The order (lock, then slot; a slot's holder never
-   waits for a lock) cannot deadlock. Internally both hosts are one core that
+   slots, so `concurrency` caps them all together, by one rule: an
+   operation that may activate takes the instance's lock and then a
+   slot, before anything it does that may activate or make a run, and
+   holds both to its end. The watch takes the slot without waiting;
+   `Submit` and `Respond` (an answered request's handler drained
+   included) wait for one at their start. A wait their context ends
+   has made no run, so a caller never loses a run it cannot see. An
+   activation itself takes no slot, and a slot's holder never waits for
+   a lock, so the order cannot deadlock. Internally both hosts are one core that
    takes an unexported trigger source (the folder scan or a one-shot
    input) and an unexported publication sink (the Outputs copy, item
    11, or none): unexported until a second implementation of each
@@ -145,6 +147,7 @@ built as they stand (PR B).
    func ParseWorkspaceConfig(data []byte) (*WorkspaceConfig, error)
    func (c *WorkspaceConfig) Validate(p *AppProgram) error
    func OpenWorkspace(ctx context.Context, p AppProgram, dir string, stderr io.Writer) (*Workspace, error)
+   func OpenWorkspaceConfig(ctx context.Context, p AppProgram, dir string, cfg *WorkspaceConfig, stderr io.Writer) (*Workspace, error)
    func (w *Workspace) Run(ctx context.Context) (int, error) // every agent's watch and the scheduler
    func (w *Workspace) Submit(ctx context.Context, s Submission) (Report, error)
    func (w *Workspace) Respond(ctx context.Context, a Answer) (Report, error)
@@ -154,7 +157,9 @@ built as they stand (PR B).
    ```
 
    `OpenWorkspace` with no configuration file returns
-   `ErrNotConfigured` (PR B's setup case). Its other refusals are ADR
+   `ErrNotConfigured` (PR B's setup case); `OpenWorkspaceConfig` opens
+   from a configuration already parsed, the file being the caller's
+   business (setup, item 15). Its other refusals are ADR
    0017 item 22's usage errors.
 
 ### The workspace (PR A)
@@ -259,12 +264,18 @@ built as they stand (PR B).
    are new, and refuses, with every conflict named, an agent whose
    namespace, type or display name differs from its binding, and a
    namespace or display name (ignoring case, as item 7 compares them)
-   bound to another name, a removed agent's included. A store with no
-   bindings record is accepted only when it is new: a file store whose
-   directory is absent or empty when the workspace opens it, or the
-   memory store. Any other store without one (one written by ADR
-   0017's host, say) is refused, since its namespaces may hold objects
-   a new agent must not inherit. Moving an
+   bound to another name, a removed agent's included; and, since a
+   volume may treat two names as one folder that `EqualFold` tells
+   apart (Unicode normalization), a configured agent's folder that is
+   the same directory (`os.SameFile`) as the folder of any display name
+   bound to another name. A store with no bindings record is accepted
+   only when it is new: the memory store, or a file store that, judged
+   while the host holds its lock, holds no record but its own
+   initialization metadata (`filestore.Store.Empty`, new: no instance,
+   object, artifact or trigger). So an interrupted first open, which
+   leaves only that metadata, is still new, and a store another host
+   wrote, ADR 0017's say, is refused, since its namespaces may hold
+   objects a new agent must not inherit. Moving an
    agent's data to another name or type is an explicit migration, not
    decided here; until then a new name is a new agent. With the memory
    store the record lives and dies with the store, as everything else
@@ -288,12 +299,15 @@ built as they stand (PR B).
    it takes no operator-named input.
 
    **The host's file I/O stays in the folders it checked.** Opening the
-   workspace opens each agent's `Inbox` and `Outputs`, and the ledger's
-   directory, each as a directory handle of its own, held for the
-   process's life: each is looked up without following a link, opened,
-   and accepted only if the opened directory is the one looked up
-   (`os.SameFile`), so a link swapped in between is refused; an agent's
-   `Inbox` and `Outputs` must be different directories. Every later
+   workspace opens the workspace folder, and then every directory the
+   host uses under it (each agent's folder, its `Inbox` and `Outputs`,
+   `.maestro-agents/` and the ledger's directories), as directory
+   handles held for the process's life, each opened by one rule:
+   relative to its parent's handle, already verified, it is looked up
+   without following a link, opened, and accepted only if the opened
+   directory is the one looked up (`os.SameFile`). A link swapped in at
+   any level, ancestors included, is refused rather than followed; an
+   agent's `Inbox` and `Outputs` must be different directories. Every later
    scan, input open, Outputs write and ledger write is relative to the
    right handle, its final component opened without following a link,
    and only a regular file accepted. A folder renamed or replaced by a
@@ -326,14 +340,17 @@ built as they stand (PR B).
       boundary. A name taken by a file with the same size and SHA-256
       is already copied; one taken by other bytes becomes
       `<stem> (<first 12 hex of the digest>)<ext>`, and if that is
-      taken by other bytes too, `<stem> (<the whole digest>)<ext>`,
-      which other bytes cannot take. The longest is 243 bytes, within a
-      255-byte component, and no count of publications runs out of
+      taken by other bytes too, `<stem> (<12 hex>-<n>)<ext>` for the
+      first free `n` from 2 to 999999. The longest is under 200 bytes,
+      within a 255-byte component, and no realistic folder runs out of
       names.
     - **A ledger says what is still to copy.** Before the host creates
       a run (any run it makes: a file run, a submission, a response) it
       records the run, with its instance, as pending, under the
-      instance's lock and unless the run is already recorded as copied;
+      instance's lock and unless the run is already recorded as copied
+      (every ledger record is written to a temporary file, synced,
+      renamed into place and its directory synced, so none is ever seen
+      half-written);
       once every publication of the terminal run is in place, it syncs
       `Outputs/` (the new directory entries, not only the files'
       content) and only then records the run as copied, durably, and
@@ -342,7 +359,9 @@ built as they stand (PR B).
       entry beside one is deleted. A pending entry whose run the store
       does not have is deleted only under its instance's lock (taken
       without waiting; held, the entry waits for the next poll), so a
-      run being made is never orphaned. A directory the host creates
+      run being made is never orphaned. Copying a run also holds its
+      instance's lock and first rechecks the copied entry, so two paths
+      never copy one run. A directory the host creates
       (an agent's folders, the ledger's) is synced with its parent
       before anything relies on it.
       With the file store the ledger is files under
@@ -391,23 +410,24 @@ without changing what they decide.
 15. **First-run setup** is ADR 0022 item 4 generalized: with no
     configuration, the server serves only setup (behind the session):
     the model provider, model name and API key, and which linked agents
-    to configure. It builds the candidate configuration and checks it
-    as opening would, before publishing it: validation in full (the
-    bundles' default configurations against their schemas included)
-    and the open's checks of the workspace (folders, directory
-    handles, the hard-link probe, the store's newness and bindings); a
-    candidate that fails is shown with its errors and no configuration
-    is written. It writes the key to a secrets file of the attempt's
-    own (item 17), so two racing attempts never write one file, then
-    the configuration to a temporary file in `.maestro-agents/`, and
-    links it to `config.json` without replacing one: the losing attempt
-    stops there and removes its own secrets file. It then opens the
-    workspace and starts it without a restart. If that open still
-    fails, the attempt removes `config.json` only if it is still the
-    file the attempt linked (`os.SameFile` with its temporary file), and
-    its own secrets file, so the next start serves setup again; a crash
-    before the link leaves no configuration. A configuration the
-    attempt did not write is never touched.
+    to configure. It builds the candidate configuration, validates it
+    in full (the bundles' default configurations against their schemas
+    included), writes the key to a secrets file of the attempt's own
+    (item 17), so two racing attempts never write one file, and opens
+    the workspace from the candidate in memory
+    (`standalone.OpenWorkspaceConfig`), which takes the store's lock
+    and writes the bindings. Only then does it publish the
+    configuration: written to a temporary file in `.maestro-agents/`
+    and linked to `config.json` without replacing one. A candidate
+    that fails validation or the open is shown with its errors and
+    nothing is published. Because the attempt holds the store's lock
+    from the open through the publication, no other process can run
+    the published configuration under it, and nothing is ever rolled
+    back: an attempt that loses the link closes its workspace and
+    removes its own secrets file; a crash before the link leaves no
+    configuration, so the next start serves setup again (with the
+    bindings it may have written, which the next candidate must match,
+    item 8), and at most an unreferenced secrets file.
 16. **Generic pages, rendered on the server, no JavaScript required.**
     The agents; each agent's runs with their derived status
     (`agent.Status`); open requests, rendering every `blocks` v1 block,

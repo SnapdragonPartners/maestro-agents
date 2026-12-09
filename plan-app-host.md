@@ -87,14 +87,21 @@ principal, budgets, instance config and trigger. Split it:
 - Payloads: the app host's file runs carry `{"input": {...}}` only, no
   `FileTrigger` fields (Codex round 1, P1; ADR item 9). `hashInput`
   takes a payload mode; ADR 0017's host keeps both forms.
-- Admission (Codex round 1, P1): an `admission` (a buffered-channel
-  semaphore of `concurrency`) in the core, nil for ADR 0017's host
-  (unchanged behavior there). The watch's `dispatch` takes a slot with a
-  non-blocking send; `submit`/`drain` take one blocking on ctx around
-  each `activate`, released when it returns. `inflight` accounting stays
-  the watch's. Test: `concurrency: 1`, a watched activation blocked in
-  a test state, `Respond` on another instance waits until it returns
-  (and returns ctx's error if cancelled meanwhile).
+- Admission (one rule, rounds 1 to 3): an `admission` (a
+  buffered-channel semaphore of `concurrency`) in the core, nil for ADR
+  0017's host (unchanged behavior there). `activate` takes no slot.
+  Every app-host operation that may activate takes the instance lock,
+  then a slot, at its start and holds both to its end: the watch's
+  `dispatch` (`tryLock`, then a non-blocking slot; neither → skip),
+  `submit` (lock, then a blocking slot, before `existingRun`, `drain` or
+  `makeRun`), and `respond`'s `answered` path (lock, then a blocking
+  slot, before `existingRun`, which may drain the handler's run). A
+  ctx ending during the slot wait returns its error with nothing made.
+  Tests: `concurrency: 1` with a watched activation blocked in a test
+  state: a `Respond` on another instance waits until it returns; a
+  repeated `Respond` for an answered request whose handler run is
+  runnable waits too; a cancelled `Submit` without a `TriggerID` makes
+  no run.
 - The watch generalizes to a list of scanners, one per agent with a
   folder trigger, each with its agent, pattern and settle time; one
   dispatch loop, ticking at the smallest poll interval. `makeFileRun`
@@ -181,10 +188,19 @@ identity, payload, log line or exit code of ADR 0017's host changes.
   name ignoring case, bound to another name is refused; every conflict
   named (`agents.intake: namespace "x" is bound to agent "old"`). New
   agents are added; nothing is removed (round 2, P1: folders bound).
-- Newness (round 2, P1): before `filestore.Open`, `OpenWorkspace`
-  records whether the store directory is absent or empty. No bindings
-  record + not new → refused ("this store has no app-host bindings;
-  it was written by another host"). Memory store: always new.
+- Newness (rounds 2 and 3, P1): judged after `filestore.Open`, under
+  its lock, with a new `(*filestore.Store).Empty(ctx) (bool, error)`
+  (storecore: no instance, object, artifact or trigger record; the
+  lock, format markers and journal excluded). No bindings record + not
+  empty → refused ("this store has no app-host bindings; another host
+  wrote it"). Memory store: always new. Tests: an interrupted first
+  open (store opened and closed, no bindings) is still new; a store
+  with one object and no bindings refused; `Empty` in filestore's own
+  tests (fresh, after each record kind, after the links marker).
+- Retired folders by identity (round 3, P1): for each display name
+  bound to another agent name, if `W.Lstat(name)` exists and is
+  `SameFile` with a configured agent's folder → refused. Test via the
+  injected `sameFile` hook (normalization-equal names).
 - The host instance is never claimable by the scheduler (it never has a
   run) and `Workspace.Submit` refuses it (no agent prefix).
 - Tests: first open writes it; reopen with the same config is a no-op
@@ -213,12 +229,17 @@ identity, payload, log line or exit code of ADR 0017's host changes.
   (0700, `os.Mkdir` per level; `Lstat` refuses a non-directory or
   symlink at either level); refuse two agents' folders that are
   `os.SameFile`; sync each created directory and its parent (round 2,
-  P1). Directory handles (round 2, P1): for each of `Inbox`,
-  `Outputs` and the ledger directory, `Lstat` the entry (must be a
-  directory, not a link), `os.OpenRoot` it, `Stat` through the root
-  (`root.Stat(".")`) and require `os.SameFile` with the `Lstat` result
-  (a link swapped in between is refused); require `Inbox` and `Outputs`
-  not `SameFile`. The roots are held for the process's life, and every
+  P1). Directory handles (rounds 2 and 3, P1), one helper,
+  `openVerifiedDir(parent *os.Root, name string, create bool)
+  (*os.Root, error)`: `parent.Mkdir` if asked and absent (synced with
+  the parent), `parent.Lstat(name)` (a directory, not a link),
+  `parent.OpenRoot(name)`, `child.Stat(".")` `SameFile` with the
+  `Lstat` result. The workspace folder `W` is opened by path (the
+  operator named it); every other directory (agent folder, `Inbox`,
+  `Outputs`, `.maestro-agents`, `outputs`, `<store id>`, `pending`,
+  `copied`) only through the helper from its verified parent, so an
+  ancestor swapped for a link is never followed. `Inbox` and `Outputs`
+  must not be `SameFile`. The roots are held for the process's life, and every
   later scan (`root.Open(".")` + `ReadDir`), input open, Outputs write
   and ledger write is relative to the right root, the final component
   opened with `O_NOFOLLOW|O_NONBLOCK` and a regular-file check on the
@@ -227,12 +248,15 @@ identity, payload, log line or exit code of ADR 0017's host changes.
   controller), the bindings (4a) and the ledger root
   `.maestro-agents/outputs/<store id>/` (created and synced with its
   parents before use).
-- `OpenWorkspace` is split into `prepareWorkspace` (every check that
-  touches no store: config, folders, handles, probe; PR B's setup runs
-  it on the candidate before publishing) and the store-dependent rest.
+- `OpenWorkspaceConfig(ctx, p, dir, cfg, stderr)`: opens from a parsed
+  configuration (PR B's setup opens the candidate, holding the store's
+  lock and writing bindings, before publishing it, ADR item 15);
+  `OpenWorkspace` reads the file and calls it.
 - Tests: after open, `Inbox` replaced by a link to `Outputs` (the
-  sibling case) and by a link outside; `Outputs` replaced likewise: no
-  scan, open or write follows either. `Inbox` already a link to
+  sibling case) and by a link outside, and the agent folder replaced by
+  a link (an ancestor); `Outputs` likewise: no scan, open or write
+  follows any. During open, an ancestor swap between two levels (a test
+  hook between `openVerifiedDir` calls) is refused. `Inbox` already a link to
   `Outputs` at open refused; `Inbox` and `Outputs` hard to make equal
   without links, so the `SameFile` check is unit-tested via the hook.
 - `Workspace.Run(ctx) (int, error)`: the multi-scanner watch until ctx
@@ -255,8 +279,12 @@ identity, payload, log line or exit code of ADR 0017's host changes.
 - `standalone/outputs.go`: `outputSink` with the agents' `Outputs`
   roots and a `ledger` (interface over two impls: files under the
   ledger root, `pending/<run>` (content: the instance) and
-  `copied/<run>`, each created exclusively and synced with its
-  directory; or an in-memory map for the memory store).
+  `copied/<run>`, each written by one helper, `atomicWrite(root, name,
+  data)`: temp file in the same directory, write, fsync, `root.Rename`
+  into place, fsync the directory (round 3, P1); or an in-memory map
+  for the memory store). A pending entry that does not decode (it
+  cannot, given the helper, but a foreign file might) is logged and
+  left.
 - `pending`: recorded in `makeRun` before `CreateRun`, under the
   instance's lock (round 2, P1: the watch's `scanOnce` now takes the
   instance lock around `makeFileRun` too, with `tryLock`, skipping a
@@ -267,8 +295,8 @@ identity, payload, log line or exit code of ADR 0017's host changes.
   → `_`; over 180 bytes: keep `filepath.Ext` if ≤ 16 bytes, cut the
   stem at a UTF-8 boundary to 160), `OpenArtifact`, stream into
   `.tmp-<random>` in `Outputs/` (owner-only) while hashing, fsync,
-  `Link` to the first free of `name`, `stem (<12 hex>)ext`,
-  `stem (<64 hex>)ext` (round 2, P2: no counter to exhaust), an
+  `Link` to the first free of `name`, `stem (<12 hex>)ext`, then
+  `stem (<12 hex>-<n>)ext` for n = 2 … 999999 (round 3, P2), an
   existing name with equal size and SHA-256 counted as copied, remove
   the temp file; then fsync `Outputs/`, then create `copied/<run>` and
   fsync the ledger directory, then remove `pending/<run>`.
@@ -277,8 +305,12 @@ identity, payload, log line or exit code of ADR 0017's host changes.
   says `ErrNotFound` → `tryLock` the entry's instance; held → leave it
   for the next tick; got it → re-read the run, still absent → delete
   the entry, unlock (round 2, P1); terminal → `copyRun`; else leave
-  it. After each activation (watch `done`, `submit`, `drain`) →
-  `copyRun` for that run.
+  it. After each activation (watch, `submit`, `drain`) → `copyRun` for
+  that run while the instance lock is still held (the watch copies in
+  the activation's goroutine before sending its result). `copyRun`
+  requires the instance lock (the sweep takes it with `tryLock`, skipping
+  a held instance until the next tick) and rechecks `copied/<run>` under
+  it (round 3, P2).
 - A store without `store.ArtifactOpener` is refused at `OpenWorkspace`
   (the reference stores have it after step 7).
 - Hard-link probe in each `Outputs/` at open: create a temp file, link
@@ -286,13 +318,15 @@ identity, payload, log line or exit code of ADR 0017's host changes.
   round 1, P2).
 - Tests: one and several publications; streaming (a store wrapper that
   fails if `Artifact` is called); collisions (`a (<12hex>).csv`,
-  `README (<12hex>)`, `archive.tar (<12hex>).gz`, the 64-hex fallback when
-  the 12-hex name is taken by other bytes); 1024 publications whose
+  `README (<12hex>)`, `archive.tar (<12hex>).gz`, the `-2` counter when
+  the digest name is taken by other bytes, and all three of name,
+  digest name and `-2` occupied → `-3`); 1024 publications whose
   long names all truncate alike all land; a sweep racing a `Submit`
   paused between the pending write and `CreateRun` (test hook) keeps the
   entry; pending beside copied is deleted; identical existing file counted as copied;
-  leading-dot name lands as `_name`; a 255-byte name with both
-  fallbacks fits; copied entry stops a second copy; deleted output not recopied
+  leading-dot name lands as `_name`; a 255-byte name with the longest
+  fallback fits; a sweep and a completion copy of one run never both
+  write (the run's output moved after the first copy stays moved); copied entry stops a second copy; deleted output not recopied
   after reopen; crash after commit, before copy (pending, no copied) is
   copied at start-up even with the input removed from the inbox; a
   submission's publication copied; a failing open leaves no copied
@@ -425,3 +459,27 @@ All fixed; no pushback.
 | 8 | P1 setup races on the key (PR B) | A secrets file per attempt, created exclusively; the loser removes its own (ADR items 15, 17) |
 | 9 | P2 collision suffixes exhaust | Digest suffixes (12 hex, then 64), stem capped at 160 bytes; no counter (ADR item 11) |
 | 10 | P2 stale pending beside copied | Copied is authoritative; pending not recorded and deleted when copied exists |
+
+## Round 3 dispositions (Codex on 4f72a3f)
+
+Class named (CLAUDE.md, *A repeated finding is a class*): **filesystem
+identity and atomicity at the workspace boundary** (round 1 #8, #9;
+round 2 #3, #5; round 3 #1, #3, #5). Fixed at three choke points, each
+with tests: `openVerifiedDir` (every directory, relative to a verified
+parent), `atomicWrite` (every ledger record), and `filestore.Store.Empty`
+judged under the store's lock (freshness). **Please enumerate every
+filesystem input at this boundary (each directory and file the app host
+opens, creates, renames, links or deletes, and every check against a
+name) and treat any not routed through those choke points as
+blocking.**
+
+| # | Finding | Resolution |
+|---|---|---|
+| 1 | P1 freshness under the store lock | `filestore.Store.Empty` after `Open`, under its lock; init metadata excluded; interrupted first open still new (ADR item 8, plan 4a) |
+| 2 | P1 retired folders by identity | `SameFile` against every display name bound to another agent, removed ones included (ADR item 8) |
+| 3 | P1 directories relative to verified parents | `openVerifiedDir` from `W` down, every level (ADR item 9, plan 5) |
+| 4 | P1 one admission rule | Lock then slot at each operation's start, `activate` takes none; `answered` path included; tests (ADR item 4, plan 3) |
+| 5 | P1 atomic pending entries | `atomicWrite` (temp, fsync, rename, fsync dir) for every ledger record (ADR item 11, plan 6) |
+| 6 | P1 setup publishes after open (PR B) | Open from the candidate (`OpenWorkspaceConfig`), holding the store lock, then link the config; no rollback (ADR item 15) |
+| 7 | P2 fallback beyond the digest name | `stem (<12hex>-<n>)ext`, n up to 999999 (ADR item 11) |
+| 8 | P2 serialize copies of one run | `copyRun` under the instance lock, rechecking `copied` (ADR item 11, plan 6) |
