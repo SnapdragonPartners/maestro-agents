@@ -137,6 +137,12 @@ type ActivationInput struct {
 	// must offer the same definitions (ReasonToolError otherwise). The
 	// runtime never closes a source.
 	ToolSources map[string]ToolSource
+	// Inputs are the input sources serving the runs' trigger inputs (ADR
+	// 0031), by source name, built by the host for the run's principal.
+	// The run's start requires the source its trigger's input names
+	// (ReasonConfigError otherwise); every activation passes it again, and
+	// Env.OpenInput reads through it. The runtime never closes a source.
+	Inputs map[string]InputSource
 	// Budgets are the run's budgets (BUD-1, ADR 0009), recorded when the
 	// run starts and fixed for the run: a later activation ignores this
 	// field. A zero token, turn or active-time budget takes the agent
@@ -225,8 +231,10 @@ type activation struct {
 	// definitions, recorded at its start (ADR 0025).
 	sources map[string]ToolSource
 	served  map[string]llms.ToolDefinition
-	run     store.Run
-	cs      checkpointState
+	// inputs are the host's input sources (ADR 0031).
+	inputs map[string]InputSource
+	run    store.Run
+	cs     checkpointState
 	// published are the run's publications as of the entries committed
 	// (ADR 0029, item 4): the checkpoint's and the tail's.
 	published []ArtifactStatus
@@ -296,7 +304,7 @@ func (c *Controller) begin(ctx context.Context, in *ActivationInput) (*activatio
 	}
 	a := &activation{
 		c: c, m: m, fence: in.Fence, run: run, scope: in.Scope, nextCk: 1, client: in.Client, maxSteps: max(in.MaxSteps, 0),
-		namespace: in.Namespace, principal: in.Principal, sources: in.ToolSources,
+		namespace: in.Namespace, principal: in.Principal, sources: in.ToolSources, inputs: in.Inputs,
 		// A run not yet started takes the agent type's defaults for the
 		// budgets the host leaves unset (ADR 0011, item 7), here, before
 		// the activation's clocks are installed from them; a started run
@@ -446,7 +454,7 @@ func (a *activation) env() *Env {
 	}
 	up, _ := a.c.store.(store.Uploader)
 	return &Env{
-		uploader: up, fence: a.fence,
+		uploader: up, fence: a.fence, inputs: a.inputs,
 		reader: a.c.store, templates: a.m.templates, namespace: a.namespace, config: a.config, run: a.run, state: state,
 		step: a.step1(), budget: a.budgetStatus(point),
 		logger: a.c.logger.With("run", a.run.ID, "instance", a.run.Instance, "state", state),
@@ -603,6 +611,7 @@ func (a *activation) startRun(ctx context.Context, config json.RawMessage) *endi
 	// 0024, item 5); they are refused after the host's inputs, and the
 	// configuration is recorded only if it is valid JSON.
 	problems := a.m.checkStart(a.run.TriggerKind, config, &a.budgets)
+	problems = append(problems, CheckTriggerInput(a.run.Trigger, a.inputs)...)
 	if config != nil && store.ValidJSON(config) == nil {
 		sum := sha256.Sum256(config)
 		start.entry.Config = hex.EncodeToString(sum[:])

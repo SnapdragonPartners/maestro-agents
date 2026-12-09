@@ -1,6 +1,6 @@
 # 0024. The external contract
 
-- **Status:** Proposed; amended by ADR-0026, ADR-0027, ADR-0028, ADR-0029, ADR-0030
+- **Status:** Proposed; amended by ADR-0026, ADR-0027, ADR-0028, ADR-0029, ADR-0030, ADR-0031
 - **Date:** 2026-11-19
 
 ## Context
@@ -664,6 +664,12 @@ Each takes effect with the issue that builds it.
 - **ADR 0021, item 11** (now morris-agents' addepar ADR 0005, item 11,
   changed there when the intake agent adopts the contract): an export is
   a published artifact (item 10), and the folder copy is the host's.
+- **ADR 0024 item 4, as built with ADR 0031:** the seams gain input
+  sources: `ActivationInput.Inputs` (`agent.InputSource`, keyed by
+  source name) and the trigger payload's top-level `input` member
+  (`agent.Input`), read by agent code only through `Env.OpenInput`;
+  item 5's checks gain `input_sources`. Agent code never sees a host
+  path.
 - **ADR 0022, item 6:** the session token's variable becomes
   `MAESTRO_AGENTS_SESSION_TOKEN`, and the sign-in link moves off
   stdout, which carries the ready line alone (item 15): a launcher

@@ -21,3 +21,11 @@ func StateKinds(r *Registry, agentType string) map[string]string {
 	}
 	return out
 }
+
+// SetStageTimings shortens StageInput's lease and release bound, so a test
+// can stall a renewal and a release; it returns a function restoring them.
+func SetStageTimings(lease, release time.Duration) (restore func()) {
+	oldLease, oldRelease := stageLease, releaseTimeout
+	stageLease, releaseTimeout = lease, release
+	return func() { stageLease, releaseTimeout = oldLease, oldRelease }
+}

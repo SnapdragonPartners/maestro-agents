@@ -25,9 +25,10 @@ type Type[D any] struct {
 	// like a code state, it must have no durable effect of its own: only
 	// its committed result is kept. Nil starts from D's zero value. An
 	// error fails the run with ReasonStateError, unless, as for a code
-	// state, it wraps a *ReadError (a store failure, ADR 0003 item 15) or
-	// the context has ended (the context's cause decides). A panic is
-	// recovered and treated as an error.
+	// state, it wraps a *ReadError (a store failure, ADR 0003 item 15, or
+	// an input source's transient one, ADR 0031 item 4) or the context
+	// has ended (the context's cause decides). A panic is recovered and
+	// treated as an error.
 	Init func(ctx context.Context, env *Env) (D, error)
 
 	// Migrate converts state data checkpointed by another version of this
@@ -120,9 +121,10 @@ type State[D any] struct {
 	// run modified.
 	//
 	// An error fails the run with ReasonStateError, unless it wraps a
-	// *ReadError (a store failure, ADR 0003 item 15) or the context has
-	// ended (the context's cause decides, ADR 0003 item 17). A panic is
-	// recovered and treated as an error.
+	// *ReadError (a store failure, ADR 0003 item 15, or an input source's
+	// transient one, ADR 0031 item 4) or the context has ended (the
+	// context's cause decides, ADR 0003 item 17). A panic is recovered and
+	// treated as an error.
 	Code func(ctx context.Context, env *Env, data D) (Transition[D], error)
 
 	// Model makes the state a model state (ADR 0008).

@@ -40,6 +40,7 @@ Contents:
 | Telemetry | `agent.Sink`, `agent.Redactor` | exists (ADR 0016) | One event per committed record entry: IDs, names, counts and codes, never content. Free text leaves only through the redactor. |
 | Logging | `*slog.Logger` | exists (ADR 0016) | One logger for the runtime, agent types and tools. |
 | Tool sources | `agent.ToolSource`, in `ActivationInput.ToolSources` | exists ([ADR 0025](adr/0025-mcp-served-tools.md)), with the MCP adapter `mcptools` | Serves an agent type's served tools (an MCP server, say). Built for the run's principal; the host owns its transport, token and renewal. See section 7. |
+| Input sources | `agent.InputSource`, in `ActivationInput.Inputs` | exists ([ADR 0031](adr/0031-input-sources.md)) | Serves a run's trigger input by reference (a folder, the host's store, its own database). Built for the run's principal; streams. See "Inputs" below. |
 
 ### What the host calls
 
@@ -47,7 +48,7 @@ Contents:
 |---|---|---|
 | `agent.NewRegistry`, `Registry.Register` | exists | Register each agent type explicitly (MAN-3). |
 | `Registry.Manifest(name)` | exists ([ADR 0011](adr/0011-manifests.md)) | The type's `Manifest` value (and whether the type exists), whose JSON form is the catalogue entry: name, version, triggers, configuration schema, default budgets, states, tools, skills, templates. Morris builds its catalogue and its "propose a run" tool from it. |
-| `Registry.CheckStart(agentType, triggerKind, config, budgets)` | exists ([ADR 0024](adr/0024-the-external-contract.md), item 5) | Checks a start without a run: the trigger kind, the configuration against the type's schema, and the budgets (the type's defaults filling zero ones), returning every problem as `[]agent.StartProblem` (`check`, `reason`, and `budget` or `pointer` where they apply, `detail`). `reason` is what the start would fail with: `config_error`, or `budget_unenforceable` for a cost budget; an unregistered type has none (`Activate` refuses the run). The namespace and principal are not checked: the host assigns them and checks them itself. Use it before a confirmation box or before saving a setup. The start itself checks again, with the same code. |
+| `Registry.CheckStart(agentType, triggerKind, config, budgets)` | exists ([ADR 0024](adr/0024-the-external-contract.md), item 5) | Checks a start without a run: the trigger kind, the configuration against the type's schema, and the budgets (the type's defaults filling zero ones), returning every problem as `[]agent.StartProblem` (`check`, `reason`, and `budget` or `pointer` where they apply, `detail`). `reason` is what the start would fail with: `config_error`, or `budget_unenforceable` for a cost budget; an unregistered type has none (`Activate` refuses the run). The namespace and principal are not checked: the host assigns them and checks them itself. Nor is the trigger payload's `input` (check `input_sources`): `agent.CheckTriggerInput(payload, sources)` makes that check, as `Registry.CheckToolSources` makes `tool_sources`. Use it before a confirmation box or before saving a setup. The start itself checks again, with the same code. |
 | `Registry.CheckToolSources(ctx, agentType, sources)` | exists ([ADR 0025](adr/0025-mcp-served-tools.md), item 4) | The start's check of the tool sources, without a run: each source the type declares present and listing its tools, and offering every served tool the type grants. Problems are `[]agent.StartProblem` with check `tool_sources` and reason `config_error`; an unregistered type is one problem with check `agent_type` and no reason, as from `CheckStart`. Unlike `CheckStart` it makes network calls. |
 | `ControlPlane.EnqueueTrigger`, `CreateRun`, `RemoveTrigger` | exists ([ADR 0005](adr/0005-storage-one-fenced-commit.md)) | Create a run, idempotently on (instance, trigger ID). |
 | `ControlPlane.Claim`, `Heartbeat`, `Release` | exists ([ADR 0003](adr/0003-run-model-identities-and-activation-results.md)) | Lease the instance before activating, and keep the lease alive. `Heartbeat` also returns the active run's cancel request, if any (below). |
@@ -65,7 +66,51 @@ Contents:
   which are recorded when the run starts and fixed for the run;
 - `MaxSteps`;
 - the tool sources, by the source names the type's served tools declare
-  (section 7).
+  (section 7);
+- the input sources, by source name (below).
+
+### Inputs (exists, ADR 0031)
+
+Agent code never sees a host path. A trigger that carries an input puts
+a reference in its payload's top-level `input` member, an `agent.Input`:
+
+```json
+{"input": {"source": "store", "key": "sha256:9f2c…", "sha256": "9f2c…",
+           "size": 48213, "name": "statement.pdf", "media_type": "application/pdf"}}
+```
+
+- `source` names one of the host's input sources (1 to 64 bytes of
+  `a-z`, `0-9`, `_`, `-`); `key` is opaque, meaningful only to that
+  source; `sha256` and `size` are the bytes' identity. One input per
+  trigger.
+- The agent reads it with `Env.OpenInput(ctx)`, which opens the run's
+  trigger input and nothing else, checking the bytes against `sha256`
+  and `size` as they stream (`agent.ErrInputChanged` otherwise).
+- A source's `Open` gets the run context (principal, run, instance),
+  the activation's fence and the reference. The run's failures, from
+  the open or a read: `agent.ErrInputNotFound` (the key names nothing),
+  `agent.ErrInputChanged` (the bytes are not the reference's, by the
+  runtime's check or the source's word) and `agent.ErrInvalidInput`
+  (the source refuses the reference as malformed). Any other error
+  (`agent.ErrInputUnreachable`, anything unclassified, any other
+  failure mid-stream, a store's own failed content check) is transient: the activation ends with
+  `agent.ErrStoreFailure` and the run stays runnable for the host to
+  retry. A key must keep naming the same bytes: recovery opens it again.
+- The start fails a run whose `input` is malformed or names a source the
+  host does not pass with `config_error`, check `input_sources`
+  (the constant `agent.CheckInputSources`);
+  `agent.CheckTriggerInput(payload, sources)` makes that check without
+  a run, which `Registry.CheckStart` does not.
+- `agent.StoreInputSource(reader)` serves keys `sha256:<hex>` from
+  artifacts linked to the run's instance, and `agent.StageInput` puts an
+  input there ahead of its run (claim, upload or commit, release),
+  returning the reference to put in the trigger. Morris, with the
+  Postgres store and its blobs, needs no source of its own.
+- The standalone host passes `folder` (a watched folder's base names)
+  and `one_shot` (an operator's files by absolute path) to its folder
+  and one-shot runs only, never a submitted run; its payloads
+  also carry the deprecated `standalone.FileTrigger` fields until
+  agents have moved.
 
 The **principal** is the host's opaque name for whose authority the run
 acts under. Morris passes the user who clicked Confirm.

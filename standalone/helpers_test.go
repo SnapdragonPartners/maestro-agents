@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -34,6 +35,9 @@ type probe struct {
 	running    int
 	maxRunning int
 	readErrs   int
+	// useInput reads the input with agent.Env.OpenInput (ADR 0031)
+	// instead of FileTrigger.Read.
+	useInput bool
 }
 
 func newProbe() *probe { return &probe{started: make(chan string, 64)} }
@@ -56,11 +60,7 @@ func (p *probe) typ() *agent.Type[probeData] {
 }
 
 func (p *probe) read(ctx context.Context, env *agent.Env, d probeData) (agent.Transition[probeData], error) {
-	t, err := ParseFileTrigger(env.Trigger())
-	if err != nil {
-		return agent.Transition[probeData]{}, err
-	}
-	data, err := t.Read()
+	data, err := p.input(ctx, env)
 	if err != nil {
 		p.mu.Lock()
 		p.readErrs++
@@ -92,6 +92,24 @@ func (p *probe) read(ctx context.Context, env *agent.Env, d probeData) (agent.Tr
 		}
 	}
 	return agent.Goto("done", d), nil
+}
+
+// input reads the run's input, through the input source or the
+// deprecated FileTrigger.
+func (p *probe) input(ctx context.Context, env *agent.Env) ([]byte, error) {
+	if p.useInput {
+		rc, _, err := env.OpenInput(ctx)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = rc.Close() }()
+		return io.ReadAll(rc)
+	}
+	t, err := ParseFileTrigger(env.Trigger())
+	if err != nil {
+		return nil, err
+	}
+	return t.Read()
 }
 
 // unixOnly skips a test that depends on Unix behavior: file modes,

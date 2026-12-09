@@ -3,6 +3,7 @@
 package regularfile
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,7 +17,7 @@ func TestOpenRefusesFIFOAndLink(t *testing.T) {
 	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
 		t.Skipf("mkfifo: %v", err)
 	}
-	if _, err := Open(fifo, false); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+	if _, err := Open(fifo, false); !errors.Is(err, ErrNotRegular) || !strings.Contains(err.Error(), "not a regular file") {
 		t.Fatalf("a FIFO: %v", err)
 	}
 	f := filepath.Join(dir, "f")

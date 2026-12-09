@@ -28,8 +28,10 @@ type Env struct {
 	reader store.Reader
 	// uploader is the run's store if it is a store.Uploader, and fence
 	// the activation's, for Publish (ADR 0029).
-	uploader  store.Uploader
-	fence     store.Fence
+	uploader store.Uploader
+	fence    store.Fence
+	// inputs are the host's input sources, for OpenInput (ADR 0031).
+	inputs    map[string]InputSource
 	namespace string
 	state     string
 	config    json.RawMessage

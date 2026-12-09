@@ -128,6 +128,7 @@ func (h *host) activate(ctx context.Context, run *store.Run) *result {
 		Config:    h.cfg.instanceConfig(),
 		Namespace: h.cfg.Namespace,
 		Principal: h.cfg.Principal,
+		Inputs:    h.inputSources(run.TriggerKind),
 		Budgets:   h.cfg.Budgets.budgets(h.now()),
 	}
 	if run.AgentType != h.cfg.AgentType {

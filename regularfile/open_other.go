@@ -22,16 +22,20 @@ func Open(path string, noFollow bool) (*os.File, error) {
 		return nil, err //nolint:wrapcheck // the PathError names the file
 	}
 	if !fi.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s is not a regular file", path)
+		return nil, fmt.Errorf("%s is %w", path, ErrNotRegular)
 	}
 	f, err := os.Open(path) //nolint:gosec // G304: the operator's file
 	if err != nil {
 		return nil, err //nolint:wrapcheck // the PathError names the file
 	}
 	opened, err := f.Stat()
-	if err != nil || !opened.Mode().IsRegular() {
+	if err != nil {
 		_ = f.Close()
-		return nil, fmt.Errorf("%s is not a regular file", path)
+		return nil, err //nolint:wrapcheck // the PathError names the file
+	}
+	if !opened.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, fmt.Errorf("%s is %w", path, ErrNotRegular)
 	}
 	// On Windows an Lstat result's file ID is read either at the Lstat or,
 	// lazily, here, from the path with FILE_FLAG_OPEN_REPARSE_POINT: it is

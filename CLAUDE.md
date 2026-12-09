@@ -41,12 +41,14 @@ artifact content and the wire form's streamed uploads (ADR 0028),
 and run-linked published artifacts (`Transition.Publish`,
 `Result.Publish`, ADR 0029), and generic requests and responses with
 display blocks (`Transition.Requests`, `Result.Requests`, the `blocks`
-package, `Host.Respond`, ADR 0030).
+package, `Host.Respond`, ADR 0030), and input sources (`agent.Input`,
+`ActivationInput.Inputs`, `Env.OpenInput`, `StageInput`, ADR 0031).
 Next are the multi-agent host with bundles and the app process
-contract (#32), the external contract's remaining gaps after it being
-schedule triggers (#33) and the in-run wait with headless hosts (#34),
-and a small example agent
-to exercise the standalone host end to end (#39). The
+contract (#32). After it, the external contract's remaining gaps are
+schedule triggers (#33), the in-run wait with headless hosts (#34) and
+holding a tool call for approval (TOOL-4, the policy's `pending`
+verdict). Pluggable execution environments are #56, and a small example
+agent to exercise the standalone host end to end is #39. The
 requirements are in [docs/requirements.md](docs/requirements.md), and
 what the MVP built of them in [docs/MVP.md](docs/MVP.md). The run model,
 execution record and storage design are ADRs 0003 to 0006, the
@@ -58,8 +60,8 @@ agent's CLI) wires against ADR 0024, with its reference in
 [docs/contract.md](docs/contract.md), MCP-served tools ADR 0025,
 the store's wire form ADR 0026, the Postgres store ADR 0027,
 its blob backend and streamed uploads ADR 0028, published
-artifacts ADR 0029, and requests, responses and display blocks ADR
-0030;
+artifacts ADR 0029, requests, responses and display blocks ADR
+0030, and input sources ADR 0031;
 the intake agent's design (ADRs
 0015, 0018, 0019 and the agent's parts of 0020 to 0022) moved with it to
 morris-agents. Further design arrives with the code, each piece with its
@@ -170,8 +172,10 @@ Load-bearing decisions so far:
   (never inferred from the model name); `run` and `config validate` read one
   strictly decoded JSON configuration (exact keys, no repeats), validated
   in full before anything runs; one instance and one run per input file,
-  both `sha256-<hex>` of its bytes, so a file is processed once per store
-  and `FileTrigger.Read` refuses changed bytes; every trigger becomes a
+  both `sha256-<hex>` of its bytes, so a file is processed once per store,
+  and its payload carries the input's reference in `input`, read with
+  `Env.OpenInput`, which refuses changed bytes, beside the deprecated
+  `FileTrigger` fields (ADR 0031, item 8); every trigger becomes a
   runnable run at once (enqueue, create, remove), and the scheduler claims
   `Claimable` runs up to `concurrency`; folder watch polls, skips dotfiles
   and symlinks, waits for a stable size and mtime and leaves files in
@@ -430,6 +434,32 @@ Load-bearing decisions so far:
   responder's makes it durable before the first activation), and
   validation refuses a handler not in `Program.Submitted`; `Bundle`
   moved to #32, headless to #34
+- Input sources (ADR 0031, Proposed): agent code never sees a host
+  path; a trigger carries its input as an `agent.Input` reference
+  (`source`, opaque `key`, `sha256`, `size`, `name`, `media_type`) in
+  its payload's top-level `input` member (`agent.TriggerInput`), and
+  agent code reads only that one with `Env.OpenInput(ctx)`, its bytes
+  checked as they stream (`ErrInputChanged`); the host passes
+  `ActivationInput.Inputs` (`agent.InputSource.Open(ctx, *InputOpen{Run,
+  Fence, Input})`, keyed by source name, built for the run's principal,
+  streaming, never closed by the runtime); `ErrNoInput`,
+  `ErrInputNotFound`, `ErrInputChanged` and `ErrInvalidInput` are the
+  run's, while `ErrInputUnreachable`, an unclassified source error, a
+  mid-read failure or a source missing later reach agent code as a
+  `*ReadError`, ending the activation with `ErrStoreFailure` (run left
+  runnable); the start fails a malformed `input` or an absent source
+  with `config_error`, check `input_sources` (`agent.CheckTriggerInput`
+  without a run); `agent.StoreInputSource` serves `sha256:<hex>` keys
+  from artifacts linked to the run's instance, and `agent.StageInput`
+  stages one there before its run (claim, inline commit or upload then
+  `put_artifact` `Uploaded`, release; reads `open` twice like
+  `Env.Publish`); the standalone host passes `folder` (base names under
+  the watched folder, no dotfiles or links) and `one_shot` (the
+  operator's absolute path, as `FileTrigger.Read` opens it) to its
+  folder and one-shot runs only, each refusing a reference whose digest
+  is not its run's instance, and its payloads keep the deprecated `FileTrigger` fields
+  until agents move; `regularfile.ErrNotRegular` tells a non-regular
+  file apart
 
 ### Related repositories
 
@@ -500,9 +530,9 @@ them and does not pin or bump them independently.
 
 ```
 doc.go               # Root package `agents`: package documentation
-agent/               # Agent types, registry, manifests, run controller, model states, budgets, wrap-up, namespaces, skills, templates, the model client, record entries, telemetry, logging, credentials, served tools, run status, published artifacts, requests and responses (ADR 0007-0014, 0016, 0024, 0025, 0029, 0030)
+agent/               # Agent types, registry, manifests, run controller, model states, budgets, wrap-up, namespaces, skills, templates, the model client, record entries, telemetry, logging, credentials, served tools, run status, published artifacts, requests and responses, input sources (ADR 0007-0014, 0016, 0024, 0025, 0029-0031)
 blocks/              # The display-block vocabulary a request's body is drawn from, version 1 (ADR 0030); public, no module dependencies
-standalone/          # The standalone host: config, triggers, scheduler, credentials, telemetry sinks, signals (ADR 0017); in process (ADR 0020); submitted runs (ADR 0021); in-process watch (ADR 0022); responses (ADR 0030)
+standalone/          # The standalone host: config, triggers, scheduler, credentials, telemetry sinks, signals (ADR 0017); in process (ADR 0020); submitted runs (ADR 0021); in-process watch (ADR 0022); responses (ADR 0030); file input sources (ADR 0031)
 scoring/             # The scoring harness (TEST-4): run inputs, compare with an answer key, report (ADR 0020)
 agent/agenttest/     # Stand-ins for the runtime's host seams in tests: a scripted tool source (ADR 0025)
 mcptools/            # Nested module (own go.mod, tags mcptools/vX.Y.Z): the MCP adapter, an agent.ToolSource over maestro-llms/mcp (ADR 0025, item 8)

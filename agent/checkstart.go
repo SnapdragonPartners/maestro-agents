@@ -34,13 +34,18 @@ const (
 	// Registry.CheckStart does not make it: Registry.CheckToolSources
 	// does, and the start does.
 	CheckToolSources = "tool_sources"
+	// CheckInputSources: the trigger's input member is malformed, or
+	// names an input source the host does not pass (ADR 0031, item 6).
+	// Registry.CheckStart does not make it, having no trigger payload:
+	// CheckTriggerInput does, and the start does.
+	CheckInputSources = "input_sources"
 )
 
 // StartProblem is one reason a run's start would be refused (ADR 0024,
 // item 5).
 type StartProblem struct {
 	// Check is the check that failed: CheckAgentType, CheckTriggerKind,
-	// CheckConfig, CheckBudgets or CheckToolSources.
+	// CheckConfig, CheckBudgets, CheckToolSources or CheckInputSources.
 	Check string `json:"check"`
 	// Reason is the RUN-3 reason the start would fail the run with:
 	// ReasonConfigError, or ReasonBudgetUnenforceable for a budget the
@@ -70,7 +75,10 @@ type StartProblem struct {
 // a host checks those itself, and the start fails a run with
 // ReasonConfigError for them. It does not check what only a model
 // attempt shows, such as a hard token budget on a request with no
-// known-safe bound (BUD-3, ADR 0014), nor a budget's deadline.
+// known-safe bound (BUD-3, ADR 0014), nor a budget's deadline. Nor does it
+// check the trigger payload's input, having no payload: CheckTriggerInput
+// makes the start's input_sources check (ADR 0031, item 6), as
+// Registry.CheckToolSources makes its tool_sources check.
 func (r *Registry) CheckStart(agentType, triggerKind string, config json.RawMessage, budgets Budgets) []StartProblem { //nolint:gocritic // hugeParam: a value, as ActivationInput carries it
 	m, ok := r.lookup(agentType)
 	if !ok {

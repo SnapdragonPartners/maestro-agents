@@ -129,8 +129,11 @@ var (
 	ErrInvalidType = errors.New("agent: invalid agent type")
 )
 
-// ReadError wraps a failure of a store read made through an Env, or of the
-// upload Env.Publish makes (ADR 0029). An upload refused for the fence
+// ReadError wraps a failure of a store read made through an Env, of the
+// upload Env.Publish makes (ADR 0029), or an input source's transient
+// failure from Env.OpenInput or its reader (ADR 0031, item 4: an
+// unreachable source, an error it does not classify, a failure mid-read,
+// a source missing at a later activation). An upload refused for the fence
 // wraps store.ErrOwnership and ends the activation with ErrOwnershipLost;
 // an upload refused as invalid is the agent's and never one. A code state
 // that returns an error wrapping one ends the activation with a store

@@ -16,6 +16,12 @@ import (
 // ErrTooLarge is returned by ReadCapped for a file over its limit.
 var ErrTooLarge = errors.New("file too large")
 
+// ErrNotRegular is wrapped by Open's error for a path that is not a
+// regular file (a directory, a FIFO, a device; on platforms without
+// O_NOFOLLOW, a symbolic link refused by noFollow). On unix a link refused
+// by O_NOFOLLOW is the open's own error, syscall.ELOOP.
+var ErrNotRegular = errors.New("not a regular file")
+
 // Check returns f if it is a regular file, checked on the open descriptor;
 // otherwise it closes f and returns an error.
 func Check(f *os.File, path string) (*os.File, error) {
@@ -26,7 +32,7 @@ func Check(f *os.File, path string) (*os.File, error) {
 	}
 	if !fi.Mode().IsRegular() {
 		_ = f.Close()
-		return nil, fmt.Errorf("%s is not a regular file", path)
+		return nil, fmt.Errorf("%s is %w", path, ErrNotRegular)
 	}
 	return f, nil
 }

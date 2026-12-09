@@ -25,8 +25,12 @@
 // A one_shot trigger processes the -input file and exits; a folder trigger
 // watches a folder and processes each new file until SIGINT or SIGTERM.
 // Each input is one instance and one run, identified by the file's SHA-256,
-// so a file is processed once per store. The run's trigger payload is a
-// FileTrigger; an agent type reads the input with FileTrigger.Read.
+// so a file is processed once per store. The run's trigger payload carries
+// the input's reference in its "input" member, and an agent type reads the
+// input with agent.Env.OpenInput through the host's input sources ("folder"
+// for a watched folder's files, "one_shot" for an operator's): agent code
+// opens no host path (ADR 0031). The payload also carries the deprecated
+// FileTrigger fields until agents have moved.
 //
 // Exit codes: ExitComplete (0), ExitIncomplete (1) and ExitUsage (2).
 //
