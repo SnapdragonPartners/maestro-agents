@@ -1,0 +1,384 @@
+# 0032. The app host and bundles
+
+- **Status:** Proposed
+- **Date:** 2026-12-08
+
+## Context
+
+ADR 0024 item 14 says an agent module exports a `Bundle`, and items 15
+and 16 fix the process the macOS app launches: one host executable with
+several agent modules linked in, running every linked agent type over
+one store, with generic request and status pages and each module's
+optional renderer. Issue #32 builds them, extracted from `addepar serve`
+(ADR 0022, now morris-agents' addepar ADR 0006). ADR 0024 left this
+ADR the multi-agent host's configuration format and its workspace
+layout.
+
+The human operator settled the shape on 2026-12-02:
+
+- Two PRs in sequence under this one ADR. **PR A**: the `bundle`
+  package, the multi-agent host over one store, and the workspace's
+  configuration and layout. **PR B**: the HTTP server package
+  (sessions, request checks, setup, generic request and status pages,
+  the renderer mount) and the app process contract's entry point.
+- ADR 0017's single-type configuration stays as it is: it is the one
+  agent case, and every agent's CLI keeps it.
+- One workspace, one configuration file inside it, shared settings plus
+  an `agents` map keyed by a short name, and a visible folder per agent
+  with an `Inbox` and an `Outputs`.
+- Execution environments (#56) are a different thing from the host's
+  workspace and must stay so: agent code never sees a host path (ADR
+  0031), the host's workspace is never an agent's execution
+  environment, and nothing agent-facing (a bundle, an agent's
+  configuration, a renderer's environment) carries a directory or is
+  called a workspace. A per-agent `environment` key is reserved for #56.
+- Configuration is parsed from bytes, so a host that keeps it in a
+  database or any other store is not coupled to a file; the workspace
+  host reads it from a file because its workspace is one.
+
+### What this ADR changes in accepted and proposed ADRs
+
+Inventoried up front; each is restated under *Amendments*:
+
+- **ADR 0024 items 14 and 16** (Proposed): built, with the bundle's
+  fields fixed (item 1); item 16's "That amends ADR 0017 when built" is
+  replaced: the app host is a second host beside ADR 0017's, which it
+  leaves unamended (item 4).
+- **ADR 0031 item 7** (Proposed): the app host's `folder` source is
+  rooted at the run's agent's inbox, and refuses a reference whose
+  digest is not its run's instance as the app host names it (item 9).
+- **ADR 0028** (Proposed): the memory and file stores implement
+  `store.ArtifactOpener` (item 12).
+- **ADR 0022 items 5 and 6** (Accepted; take effect with PR B): the
+  credential's secrets file and the session cookie are named for
+  `maestro-agents`, not `addepar` (items 17 and 18).
+
+No item of ADR 0017, 0021 or 0030 changes. ADR 0022 items 7 and 8 are
+built as they stand (PR B).
+
+## Decision
+
+### The bundle (PR A)
+
+1. **`bundle.Bundle` is what an agent module exports** (ADR 0024 item
+   14), in a new public package `bundle` that imports `agent` and the
+   standard library only, never `standalone`, so a module's agent
+   packages do not link a host:
+
+   ```go
+   type Bundle struct {
+       Name     string             // the module's short name
+       Version  string             // the module's version, for display
+       Agents   []Agent            // the types a host may configure as agents
+       Handlers []agent.Definition // the submitted types acting on responses
+   }
+
+   type Agent struct {
+       Type   agent.Definition
+       Title  string          // a display name for the agent's folder and pages
+       Config json.RawMessage // the default instance configuration
+   }
+   ```
+
+   `Name` is 1 to 32 bytes of `[a-z0-9-]`, starting with a letter: it
+   is the renderer's mount point (`/agents/<name>/`, item 16) and a log
+   attribute. `Bundle.Check` refuses a malformed name, an empty
+   version, no agents, a nil type, a type listed twice within the
+   bundle, an `Agent.Config` that is not JSON, and a title that is not
+   a folder name (item 7's rule). `bundle.Register(reg, bundles...)`
+   registers every agent and handler type of every bundle, refusing a
+   bundle name or type name that two bundles share; whether a default
+   configuration validates against its type's schema is the host's
+   check (item 6), which has the registry.
+
+2. **The renderer is PR B's field.** PR B adds
+   `Bundle.Renderer func(bundle.RendererEnv) http.Handler` (nil for
+   none) with the environment item 16 describes. Adding a field is not
+   a break, so PR A does not fix its shape early.
+
+3. **A single-type CLI is unchanged.** `cmd/<agent>` keeps
+   `standalone.Main` and ADR 0017's configuration; a module may build
+   its `standalone.Program` from its bundle's types, but nothing
+   requires it.
+
+### The app host (PR A)
+
+4. **The app host is a second host in `standalone`, not an amendment
+   of ADR 0017.** It runs the configured agents of linked bundles over
+   one store, sharing ADR 0017's machinery: the strict decoder (item 5),
+   the model route and client (item 2), credentials (item 19),
+   telemetry and logs (item 20), the store's handling (items 9 and 10),
+   making runs (item 12), processing each once (item 13), the scheduler
+   and its retries (items 14, 17 and 18), the folder watch's rules
+   (item 16), signals and exit codes (items 21 and 22), submitted runs
+   (ADR 0021 items 1 to 3) and responses (ADR 0030). ADR 0017's host
+   becomes the case of one agent with no prefix (item 8) and keeps every
+   behavior and identity it has. Internally both are one core that
+   takes an unexported trigger source (the folder scan or a one-shot
+   input) and an unexported publication sink (the Outputs copy, item
+   11, or none): unexported until a second implementation of each
+   exists outside the package.
+
+   ```go
+   type AppProgram struct {
+       Name, Version string
+       Bundles   []bundle.Bundle
+       Providers map[llms.ProviderID]Provider
+       Policy    agent.Policy
+       Redactor  agent.Redactor
+   }
+
+   func ParseWorkspaceConfig(data []byte) (*WorkspaceConfig, error)
+   func (c *WorkspaceConfig) Validate(p *AppProgram) error
+   func OpenWorkspace(ctx context.Context, p AppProgram, dir string, stderr io.Writer) (*Workspace, error)
+   func (w *Workspace) Run(ctx context.Context) (int, error) // every agent's watch and the scheduler
+   func (w *Workspace) Submit(ctx context.Context, s Submission) (Report, error)
+   func (w *Workspace) Respond(ctx context.Context, a Answer) (Report, error)
+   func (w *Workspace) Agents() []AgentInfo // name, display name, agent type, bundle, namespace
+   func (w *Workspace) Store() store.Reader
+   func (w *Workspace) Close() error
+   ```
+
+   `OpenWorkspace` with no configuration file returns
+   `ErrNotConfigured` (PR B's setup case). Its other refusals are ADR
+   0017 item 22's usage errors.
+
+### The workspace (PR A)
+
+5. **The configuration is `<workspace>/.maestro-agents/config.json`**,
+   decoded with ADR 0017 item 5's strict decoder (exact keys, no repeats
+   anywhere, the instance configurations included). The shared settings
+   are ADR 0017's, with the same types and checks: `model`, `principal`,
+   `credentials`, `store`, `telemetry`, `log`, `concurrency` and
+   `max_input_bytes`. One model route and one credential serve every
+   agent; `concurrency` caps the activations of all agents together.
+   `store` defaults to `{"kind": "file", "dir": "store"}`. A relative
+   path (`store.dir`, `credentials.file`, `telemetry.path`) resolves
+   against `.maestro-agents/`. Then `agents`, an object keyed by the
+   agent's name:
+
+   ```json
+   {
+     "model": {"provider": "anthropic", "name": "…", "credential": "model"},
+     "credentials": {"file": "/Users/…/Library/Application Support/maestro-agents/workspace-….json"},
+     "telemetry": {"sink": "store"},
+     "agents": {
+       "intake": {
+         "agent_type": "addepar-intake",
+         "display_name": "Addepar Intake",
+         "trigger": {"kind": "folder", "pattern": "*.pdf"},
+         "config": {},
+         "budgets": {"turns": 40}
+       }
+     }
+   }
+   ```
+
+6. **An agent's entry** is `agent_type` (required: a type some bundle
+   lists in `Agents`, not a handler), `display_name`, `namespace`
+   (default: the agent's name), `trigger`, `config` (default: the
+   bundle's `Agent.Config`, else JSON null) and `budgets` (ADR 0017 item
+   6; zero takes the type's defaults). `environment` is reserved for
+   execution environments (#56): the decoder refuses it with a message
+   saying so, so no configuration written today means something else
+   when #56 gives it a meaning. Validation is ADR 0017 item 7's per
+   agent, every problem named by its path (`agents.intake.config: …`),
+   plus: the agent's name is 1 to 32 bytes of `[a-z0-9-]` starting with
+   a letter; `agents` is not empty; two agents may run one agent type
+   (each with its own name, folder and namespace); two agents may not
+   share a namespace, since a namespace is the confinement between
+   them (ADR 0012); the handlers of every bundle are checked as ADR
+   0021 item 1 checks `Program.Submitted`, and every request kind of
+   every configured and handler type names a handler some bundle lists
+   (ADR 0030's check, across bundles).
+
+7. **The layout.** Each agent has a visible folder,
+   `<workspace>/<display name>/`, with `Inbox/` and `Outputs/`; the
+   hidden `.maestro-agents/` holds the configuration, the store and the
+   host's own records. `display_name` defaults to the bundle's
+   `Agent.Title`, else the agent's name. It must be a folder name on
+   macOS, Linux and Windows alike: 1 to 100 bytes of UTF-8, no control
+   character and none of `/ \ : * ? " < > |`, not starting with `.` or
+   a space, not ending with `.` or a space. Two agents' display names
+   may not be equal ignoring case (`strings.EqualFold`; macOS volumes
+   are case-insensitive by default). Opening the workspace creates
+   each agent's folders, owner-only, and refuses one that exists as
+   anything but a directory (a symbolic link included, as the watch
+   refuses links), and two agents whose folders are the same directory
+   (`os.SameFile`: names a volume treats as equal after Unicode
+   normalization, say). `-workspace` is required: the app host has no default
+   workspace (PR B). The app host refuses to open on Windows, whose
+   file store cannot lock (ADR 0017 item 9), as `addepar serve` did.
+
+8. **An agent's runs are named for the agent.** A folder input's
+   instance and run are `<agent>.sha256-<hex>`, its trigger ID
+   `sha256:<hex>` as in ADR 0017 item 11. The prefix is how the host
+   knows, for any run in the store (a resumed one, a handler's on the
+   same instance), which agent's namespace, configuration and budgets
+   it runs under. So the same file dropped into two agents' inboxes is
+   two runs, and a store written by ADR 0017's host (unprefixed
+   `sha256-<hex>`) is not one the app host continues: an existing
+   single-type store is not migrated, and its agent starts a new
+   workspace. A run whose instance names no configured agent, or whose
+   agent type is neither the agent's nor a handler, is another
+   configuration's: left alone, as ADR 0017 item 9 leaves it, and
+   logged once. Changing an agent's `agent_type` therefore leaves its
+   earlier runs alone; removing an agent leaves its runs in the store.
+
+9. **Inputs.** Each agent's inbox is a folder watch with ADR 0017 item
+   16's rules (`trigger.kind` `folder` is the only kind, its `dir` fixed
+   by the layout and so refused; `pattern` and `poll_interval` as
+   there). A run's payload is ADR 0031's: the reference in `input`,
+   source `folder`, key the base name, beside the deprecated
+   `FileTrigger` fields. The `folder` source the host passes a run is
+   rooted at the inbox of the run's agent, and refuses a reference
+   whose digest is not its run's instance as item 8 names it
+   (`<agent>.sha256-<hex>`). The app host passes no `one_shot` source:
+   it takes no operator-named input.
+
+10. **Handler runs** (responses and other submissions) run on the
+    requesting run's instance, so under its agent's namespace and
+    principal, with no configuration and the handler type's default
+    budgets (ADR 0021 item 1). `Workspace.Submit` refuses an instance
+    that names no configured agent with `ErrInvalid`.
+
+### Outputs (PR A)
+
+11. **The host copies each publication into the agent's `Outputs/`.**
+    When a run of an agent's instance reaches a terminal status (its
+    file run or a handler run), the host copies every artifact the run
+    published (ADR 0029: `RunStatus.artifacts`, the whole record for a
+    terminal run) to `Outputs/<name>`, streaming from the store
+    (item 12), through a temporary dotfile in `Outputs/` linked into
+    place without replacing anything. A name already taken by a file
+    with the same size and SHA-256 is already copied; one taken by
+    other bytes gets the first free `<stem> (2)<ext>`, `(3)`, and so on.
+    After every publication of a run is in place, the host writes a
+    marker, `.maestro-agents/outputs/<run>`, and copies nothing for that
+    run again, so a file the operator moves or deletes stays gone.
+    The copy runs after the activation that ended the run, and for every
+    terminal run without a marker on an instance the inbox scan finds
+    (start-up included), so a crash between the commit and the copy
+    loses nothing whose input is still in the inbox. A failed copy is a
+    logged warning and retried at the next scan, never a failed run:
+    the publication is durable in the store either way.
+
+12. **The memory and file stores stream artifacts.** Both implement
+    `store.ArtifactOpener` (ADR 0028), the file store reading the
+    artifact's file rather than the whole content, so the copy never
+    holds a publication in memory. `storetest` covers it for every
+    store that implements it.
+
+### The HTTP server and the process (PR B)
+
+These are decided here and built in PR B, whose plan may sharpen them
+without changing what they decide.
+
+13. **`apphost` is a library package** holding the HTTP server over a
+    `*standalone.Workspace` and the process entry point,
+    `apphost.Main(standalone.AppProgram)`, which a launcher's executable
+    (the macOS app's, in `maestro-agents-macos`) calls. It takes
+    `-workspace DIR` (required) and `-addr HOST:PORT` (loopback only,
+    port 0 allowed) and implements ADR 0024 item 15's process contract:
+    the session token from `MAESTRO_AGENTS_SESSION_TOKEN` or drawn, one
+    JSON ready line on stdout after the bind and, in a configured
+    workspace, the store's open, logs on stderr, `GET /healthz`
+    unauthenticated, and SIGTERM or SIGINT stopping at the next step
+    boundary.
+14. **Sessions and request checks are ADR 0022 items 6 to 8**, as ADR
+    0024 amended item 6: the token valid for the process's life, at most
+    64 sessions, a per-port cookie, bearer tokens for `/api/`, the typed
+    operator name as attribution, the Host check, CSRF and `Origin`
+    checks, and the response headers.
+15. **First-run setup** is ADR 0022 item 4 generalized: with no
+    configuration, the server serves only setup (behind the session):
+    the model provider, model name and API key, and which linked agents
+    to configure. It writes the key to the secrets file (item 17) and
+    `.maestro-agents/config.json` exclusively, validates it, opens the
+    workspace and starts it without a restart.
+16. **Generic pages, rendered on the server, no JavaScript required.**
+    The agents; each agent's runs with their derived status
+    (`agent.Status`); open requests, rendering every `blocks` v1 block,
+    with a form generated from the response schema for `approval`,
+    `choice` and simple `input` schemas and a raw-JSON field for any
+    other; JSON routes under `/api/` running the same code. A bundle's
+    renderer is mounted at `/agents/<bundle name>/` behind the same
+    session and checks, built from a `bundle.RendererEnv` carrying a
+    `store.Reader`, a `Respond` function and the request's operator
+    name, never a directory.
+17. **The model credential's secrets file** is ADR 0022 item 5's,
+    under `<user config dir>/maestro-agents/` instead of `addepar/`,
+    never in the workspace.
+18. **The session cookie** is `maestro_agents_session_<port>`.
+
+### Amendments
+
+- **ADR 0024, item 14:** the bundle is `bundle.Bundle` with `Agents`
+  (type, title and default configuration) and `Handlers`; its renderer
+  arrives with PR B (items 1 and 2).
+- **ADR 0024, item 16:** the app host is a second host in `standalone`
+  beside ADR 0017's, which it does not amend (item 4); its
+  configuration and layout are items 5 to 9, its server items 13 to 16.
+- **ADR 0031, item 7:** the app host's `folder` source is rooted at the
+  run's agent's inbox and checks the digest against
+  `<agent>.sha256-<hex>`; the app host passes no `one_shot` source
+  (item 9).
+- **ADR 0028:** the memory and file stores implement
+  `store.ArtifactOpener` (item 12).
+- **ADR 0022, items 5 and 6** (with PR B): the secrets file lives under
+  `<user config dir>/maestro-agents/` and the cookie is
+  `maestro_agents_session_<port>` (items 17 and 18).
+
+## Consequences
+
+- An agent module exports one value, and a launcher links several and
+  calls one function; nothing in the host is agent-specific.
+- The same file dropped into two agents' inboxes is two runs, and each
+  agent's state stays in its own namespace.
+- An agent's outputs appear in a folder an operator can see, while the
+  store keeps the durable copy; deleting an output file loses nothing.
+- An existing `addepar serve` store does not carry over: its instance
+  IDs have no prefix. The intake agent's move to the app host starts a
+  new workspace.
+- `standalone` links `bundle`; `bundle` links no host.
+
+## Rejected alternatives
+
+- **Generalizing ADR 0017's `Config` with an optional `agents` list**:
+  every single-type configuration and check would grow a second shape,
+  and the one-agent case would stop being the plain one the CLIs use.
+- **A separate package for the multi-agent host**: it would need the
+  scheduler, activation, credential and telemetry code `standalone`
+  keeps unexported, so either exporting all of it or copying it.
+- **Instance IDs without the agent prefix**, with a run's agent read
+  from its trigger or its namespace: a handler run's trigger is a
+  response, and a run record carries no namespace, so the host could not
+  route a resumed run without reading its execution record.
+- **Copying outputs after every step**: an operator's folder would
+  fill with a run's partial work; a terminal run's publications are its
+  result.
+- **A ledger of copied outputs keyed by content alone**: a file the
+  operator deleted would be copied back at every start.
+
+## Not decided here
+
+- Schedule triggers (#33), the in-run wait and headless hosts (#34),
+  execution environments (#56).
+- Keychain storage of the model key, Poppler's bundling, signing and
+  the app itself (`maestro-agents-macos`).
+- Re-running an input, and removing an agent's runs from the store.
+- Unicode normalization of display names: validation does not
+  normalize, so two names equal only after normalization pass it, and
+  the open refuses them only on a volume that makes them one folder.
+
+## References
+
+- [ADR 0012](0012-namespace-confinement.md), [ADR 0017](0017-the-standalone-host.md),
+  [ADR 0021](0021-review-writes-approval-and-export.md),
+  [ADR 0022](0022-the-review-ui.md), [ADR 0024](0024-the-external-contract.md),
+  [ADR 0028](0028-artifact-blobs-and-uploads.md),
+  [ADR 0029](0029-published-artifacts.md),
+  [ADR 0030](0030-requests-responses-and-display-blocks.md),
+  [ADR 0031](0031-input-sources.md)
+- [docs/contract.md](../contract.md), sections 5 and 6
+- Issues #32, #33, #34, #56
