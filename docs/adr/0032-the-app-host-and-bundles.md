@@ -164,15 +164,30 @@ built as they stand (PR B).
 
 ### The workspace (PR A)
 
+**Threat model.** A workspace is one OS user's folder on their own
+disk, and the app host is that user's process; `.maestro-agents/` is
+owner-only. The host refuses symbolic links and files of the wrong type
+wherever it looks, when it opens the workspace and on every file it
+reads or writes, and no path, link or `..` takes its file I/O outside
+the workspace. It does not defend against that same user renaming or
+swapping folders inside the workspace while it runs: the file store
+itself works by path (ADR 0005), so such a swap could redirect it
+anyway. The workspace, not the store, is what this model scopes: a
+multi-user host (Morris's worker over the Postgres store, say) has no
+workspace folder, takes its triggers and keeps its publications through
+the core's trigger source and publication sink (item 4), and runs none
+of items 7, 9 and 11's folder code.
+
 5. **The configuration is `<workspace>/.maestro-agents/config.json`**,
    decoded with ADR 0017 item 5's strict decoder (exact keys, no repeats
    anywhere, the instance configurations included). The shared settings
    are ADR 0017's, with the same types and checks: `model`, `principal`,
-   `credentials`, `store`, `telemetry`, `log`, `concurrency` and
+   `credentials`, `telemetry`, `log`, `concurrency` and
    `max_input_bytes`. One model route and one credential serve every
    agent; `concurrency` caps the activations of all agents together.
-   `store` defaults to `{"kind": "file", "dir": "store"}`. A relative
-   `store.dir` or `telemetry.path` resolves against `.maestro-agents/`.
+   There is no `store` setting: the store is always the file store at
+   `.maestro-agents/store`. `telemetry.sink` is `none` or `store`
+   (`jsonl`, with its path, is refused).
    `credentials.file` must be absolute and, with symbolic links
    resolved, outside the workspace: the model key is never in the
    workspace (ADR 0024 item 15), whoever wrote the configuration, so
@@ -269,17 +284,19 @@ built as they stand (PR B).
    apart (Unicode normalization), a configured agent's folder that is
    the same directory (`os.SameFile`) as the folder of any display name
    bound to another name. A store with no bindings record is accepted
-   only when it is new: the memory store, or a file store that, judged
-   while the host holds its lock, holds no record but its own
-   initialization metadata (`filestore.Store.Empty`, new: no instance,
-   object, artifact or trigger). So an interrupted first open, which
-   leaves only that metadata, is still new, and a store another host
-   wrote, ADR 0017's say, is refused, since its namespaces may hold
-   objects a new agent must not inherit. Moving an
+   only when it is new: judged while the host holds its lock, it holds
+   no run, object, artifact or trigger, only its initialization
+   metadata and instance ownership records (`filestore.Store.Empty`,
+   new). So an interrupted first open, which leaves at most that
+   metadata and the host instance's claim, is still new, and a store
+   another host wrote, ADR 0017's say, is refused, since its namespaces
+   may hold objects a new agent must not inherit. An agent getting its
+   first binding must have an empty `Inbox` (no entry but dotfiles,
+   which the watch ignores): files there were left for another agent,
+   one whose binding a replaced store lost, say, and a new agent must
+   not process them. Moving an
    agent's data to another name or type is an explicit migration, not
-   decided here; until then a new name is a new agent. With the memory
-   store the record lives and dies with the store, as everything else
-   in it does.
+   decided here; until then a new name is a new agent.
 
 9. **Inputs.** Each agent's inbox is a folder watch with ADR 0017 item
    16's rules (`trigger.kind` `folder` is the only kind, its `dir` fixed
@@ -298,21 +315,18 @@ built as they stand (PR B).
    (`<agent>.sha256-<hex>`). The app host passes no `one_shot` source:
    it takes no operator-named input.
 
-   **The host's file I/O stays in the folders it checked.** Opening the
-   workspace opens the workspace folder, and then every directory the
-   host uses under it (each agent's folder, its `Inbox` and `Outputs`,
-   `.maestro-agents/` and the ledger's directories), as directory
-   handles held for the process's life, each opened by one rule:
-   relative to its parent's handle, already verified, it is looked up
-   without following a link, opened, and accepted only if the opened
-   directory is the one looked up (`os.SameFile`). A link swapped in at
-   any level, ancestors included, is refused rather than followed; an
-   agent's `Inbox` and `Outputs` must be different directories. Every later
-   scan, input open, Outputs write and ledger write is relative to the
-   right handle, its final component opened without following a link,
-   and only a regular file accepted. A folder renamed or replaced by a
-   link while the host runs therefore redirects nothing: not outside
-   the workspace, and not from `Inbox` to `Outputs`.
+   **The host's file I/O stays in the workspace** (the threat model,
+   above). The host opens the workspace folder as an `os.Root` and does
+   every file operation through it, so nothing it reads or writes is
+   outside the workspace. Opening the workspace checks that every
+   directory the host uses (each agent's folder, its `Inbox` and
+   `Outputs`, `.maestro-agents/` and the ledger's directory) is a
+   directory and not a link, and that an agent's `Inbox` and `Outputs`
+   are different directories. Every scan, input open, Outputs write
+   and ledger write opens its final component without following a link
+   and accepts only a regular file, checking that the file opened is
+   the one looked up (`os.SameFile`), as ADR 0031's `folder` source
+   does.
 
 10. **Handler runs** (responses and other submissions) run on the
     requesting run's instance, so under its agent's namespace and
@@ -338,12 +352,19 @@ built as they stand (PR B).
       keeps its extension (`filepath.Ext`, if at most 16 bytes) and the
       longest prefix of its stem that fits 160 bytes, cut at a UTF-8
       boundary. A name taken by a file with the same size and SHA-256
-      is already copied; one taken by other bytes becomes
+      is already copied (and is synced before the run is recorded as
+      copied, below); one taken by other bytes becomes
       `<stem> (<first 12 hex of the digest>)<ext>`, and if that is
       taken by other bytes too, `<stem> (<12 hex>-<n>)<ext>` for the
       first free `n` from 2 to 999999. The longest is under 200 bytes,
       within a 255-byte component, and no realistic folder runs out of
       names.
+    - **Each publication gets its own file.** A run's publications are
+      copied in their record order, and a destination an earlier
+      publication of the same run took counts as taken whatever its
+      bytes, so two publications that map to one name (`.report` and
+      `_report`, identical or not) never share a file. The order is the
+      record's, so a retried copy picks the same destinations.
     - **A ledger says what is still to copy.** Before the host creates
       a run (any run it makes: a file run, a submission, a response) it
       records the run, with its instance, as pending, under the
@@ -364,10 +385,9 @@ built as they stand (PR B).
       never copy one run. A directory the host creates
       (an agent's folders, the ledger's) is synced with its parent
       before anything relies on it.
-      With the file store the ledger is files under
+      The ledger is files under
       `.maestro-agents/outputs/<store identity>/` (item 8's identity, so
-      a replaced store never inherits another's ledger); with the
-      memory store it is kept in memory and dies with the store.
+      a replaced store never inherits another's ledger).
     - **When.** After each activation that ends a run, from whatever
       path made it (the watch, `Submit`, `Respond`, or the runnable run
       either drains), and at start-up and every poll for each pending
@@ -412,13 +432,19 @@ without changing what they decide.
     the model provider, model name and API key, and which linked agents
     to configure. It builds the candidate configuration, validates it
     in full (the bundles' default configurations against their schemas
-    included), writes the key to a secrets file of the attempt's own
-    (item 17), so two racing attempts never write one file, and opens
+    included), checks the secrets directory (an owner-only directory,
+    not a link, created owner-only if absent) before the key is written
+    anywhere, writes the key to a secrets file of the attempt's own
+    (item 17), so two racing attempts never write one file, and syncs
+    the file and its directory, so a published configuration never
+    names a secrets file a crash could lose. Any failure before the
+    publication removes the attempt's secrets file. It then opens
     the workspace from the candidate in memory
     (`standalone.OpenWorkspaceConfig`), which takes the store's lock
     and writes the bindings. Only then does it publish the
-    configuration: written to a temporary file in `.maestro-agents/`
-    and linked to `config.json` without replacing one. A candidate
+    configuration: written to a temporary file in `.maestro-agents/`,
+    synced, linked to `config.json` without replacing one, and the
+    directory synced. A candidate
     that fails validation or the open is shown with its errors and
     nothing is published. Because the attempt holds the store's lock
     from the open through the publication, no other process can run
@@ -497,6 +523,15 @@ without changing what they decide.
   result.
 - **A ledger of copied outputs keyed by content alone**: a file the
   operator deleted would be copied back at every start.
+- **A configurable store (memory, another directory) and `jsonl`
+  telemetry**: each adds a case to the bindings and the ledger
+  (a memory store forgets the bindings its folders depend on) for no
+  operator need; the single-type host keeps them.
+- **Defending against the workspace's own user swapping folders while
+  the host runs** (directory handles verified at every level, held for
+  the process's life): the file store works by path and could be
+  redirected anyway, and the user can already read and write
+  everything the host can (the threat model, above).
 
 ## Not decided here
 

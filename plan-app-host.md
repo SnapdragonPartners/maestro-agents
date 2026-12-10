@@ -122,8 +122,8 @@ identity, payload, log line or exit code of ADR 0017's host changes.
 
 - `standalone/workspace_config.go`:
   ```go
-  type SharedConfig struct { Model, Log, Store, Credentials, Principal,
-      Telemetry, Concurrency, MaxInputBytes } // the fields of Config today
+  type SharedConfig struct { Model, Log, Credentials, Principal,
+      Telemetry, Concurrency, MaxInputBytes } // Config's, less Store (round 4)
   type WorkspaceConfig struct {
       SharedConfig
       Agents map[string]AgentConfig `json:"agents"`
@@ -145,14 +145,16 @@ identity, payload, log line or exit code of ADR 0017's host changes.
   over the field values, called from both `Validate`s. (Embedding
   `SharedConfig` into `Config` would change `Config`'s Go literal
   syntax for callers; `strictjson` supports either.)
-- `ParseWorkspaceConfig(data []byte)`: strict decode, then defaults
-  (store file `store`); no path resolution (the bytes do not know the
-  workspace). `Validate` refuses a relative `credentials.file`.
-  `OpenWorkspace` resolves `store.dir` and `telemetry.path` against
-  `<dir>/.maestro-agents/` and refuses a `credentials.file` that, with
+- `ParseWorkspaceConfig(data []byte)`: strict decode (a `store` key is
+  unknown and so refused); no path resolution (the bytes do not know the
+  workspace). `Validate` refuses a relative `credentials.file` and a
+  telemetry sink other than `none` or `store` (round 4). The store is
+  always the file store at `<dir>/.maestro-agents/store`.
+  `OpenWorkspace` refuses a `credentials.file` that, with
   `filepath.EvalSymlinks` on it and the workspace, lies inside the
-  workspace (Codex round 1, P1; tests: relative, inside directly,
-  inside through a symlinked parent, outside).
+  workspace (Codex round 1, P1; a path check is enough under the
+  threat model, round 4; tests: relative, inside directly, inside
+  through a symlinked parent, outside).
 - Namespaces may not start with `maestro-agents.` (the host's). Reserved `environment` refused at decode
   time with "agents.<name>.environment is reserved for execution
   environments (#56)".
@@ -171,7 +173,7 @@ identity, payload, log line or exit code of ADR 0017's host changes.
   every problem is reported at once; reserved key; repeated agent key;
   unknown key in an agent entry; `trigger.dir` refused; defaults
   (namespace = name, display name = title then name, config = bundle
-  default then null, store default); a default config that fails the
+  default then null); `store` and `telemetry.sink: jsonl` refused; a default config that fails the
   type's schema is reported against `agents.<n>.config`.
 
 ### 4a. Agent bindings (ADR 0032 item 8; Codex round 1, P1 x2)
@@ -190,13 +192,21 @@ identity, payload, log line or exit code of ADR 0017's host changes.
   agents are added; nothing is removed (round 2, P1: folders bound).
 - Newness (rounds 2 and 3, P1): judged after `filestore.Open`, under
   its lock, with a new `(*filestore.Store).Empty(ctx) (bool, error)`
-  (storecore: no instance, object, artifact or trigger record; the
-  lock, format markers and journal excluded). No bindings record + not
-  empty → refused ("this store has no app-host bindings; another host
-  wrote it"). Memory store: always new. Tests: an interrupted first
-  open (store opened and closed, no bindings) is still new; a store
-  with one object and no bindings refused; `Empty` in filestore's own
-  tests (fresh, after each record kind, after the links marker).
+  (storecore: no run, object, artifact or trigger record; the lock,
+  format markers, journal and instance ownership records excluded, so
+  a crash after claiming `maestro-agents-host` and before committing
+  is still new, round 4, P1). No bindings record + not empty → refused
+  ("this store has no app-host bindings; another host wrote it").
+  Tests: an interrupted first open (store opened and closed, no
+  bindings) is still new; one interrupted after the claim (test hook
+  between claim and commit) is still new; a store with one object and
+  no bindings refused; `Empty` in filestore's own tests (fresh, after
+  each record kind, after a claim alone, after the links marker).
+- Empty Inbox on first binding (round 4, P1): an agent being added to
+  the bindings must have an `Inbox` with no entry but dotfiles (if it
+  exists); else refused, naming the folder. Tests: a replaced store
+  with a populated Inbox refused; dotfile-only Inbox accepted; an
+  already-bound agent with files in its Inbox opens.
 - Retired folders by identity (round 3, P1): for each display name
   bound to another agent name, if `W.Lstat(name)` exists and is
   `SameFile` with a configured agent's folder → refused. Test via the
@@ -208,7 +218,7 @@ identity, payload, log line or exit code of ADR 0017's host changes.
   swapped display names refused; a removed agent's display name reused
   by a new name refused (also with different case); changed namespace refused; changed type refused;
   removed agent's namespace reused by a new name refused; removed and
-  re-added with the same binding accepted; memory store starts fresh;
+  re-added with the same binding accepted;
   the store identity is stable across reopen (file store).
 - `Respond` check (ADR item 10): `respond` reads the request's run
   (`req.Run`) and refuses with `ErrInvalid` if `serves(run)` is false
@@ -229,21 +239,19 @@ identity, payload, log line or exit code of ADR 0017's host changes.
   (0700, `os.Mkdir` per level; `Lstat` refuses a non-directory or
   symlink at either level); refuse two agents' folders that are
   `os.SameFile`; sync each created directory and its parent (round 2,
-  P1). Directory handles (rounds 2 and 3, P1), one helper,
-  `openVerifiedDir(parent *os.Root, name string, create bool)
-  (*os.Root, error)`: `parent.Mkdir` if asked and absent (synced with
-  the parent), `parent.Lstat(name)` (a directory, not a link),
-  `parent.OpenRoot(name)`, `child.Stat(".")` `SameFile` with the
-  `Lstat` result. The workspace folder `W` is opened by path (the
-  operator named it); every other directory (agent folder, `Inbox`,
-  `Outputs`, `.maestro-agents`, `outputs`, `<store id>`, `pending`,
-  `copied`) only through the helper from its verified parent, so an
-  ancestor swapped for a link is never followed. `Inbox` and `Outputs`
-  must not be `SameFile`. The roots are held for the process's life, and every
-  later scan (`root.Open(".")` + `ReadDir`), input open, Outputs write
-  and ledger write is relative to the right root, the final component
-  opened with `O_NOFOLLOW|O_NONBLOCK` and a regular-file check on the
-  descriptor (an unexported root-relative helper beside `openRegular`).
+  P1). Under the threat model (round 4: one OS user, no defence
+  against that user's concurrent swaps), the workspace folder `W` is
+  one `os.Root`, opened by path (the operator named it); every file
+  operation goes through it, so nothing escapes the workspace. At open
+  each directory the host uses (agent folder, `Inbox`, `Outputs`,
+  `.maestro-agents`, the ledger directory) is checked with `W.Lstat`:
+  a directory, not a link; `Inbox` and `Outputs` must not be
+  `SameFile`. Every scan, input open, Outputs write and ledger write
+  opens its final component through `W` with `O_NOFOLLOW|O_NONBLOCK`
+  and a regular-file and `SameFile` check on the descriptor (an
+  unexported root-relative helper beside `openRegular`). The
+  per-level `openVerifiedDir` machinery of rounds 2 and 3 is dropped.
+  `config.json` is read through `W` the same way.
   Probe hard links in each `Outputs/`; then `setup` (store, sink,
   controller), the bindings (4a) and the ledger root
   `.maestro-agents/outputs/<store id>/` (created and synced with its
@@ -252,13 +260,11 @@ identity, payload, log line or exit code of ADR 0017's host changes.
   configuration (PR B's setup opens the candidate, holding the store's
   lock and writing bindings, before publishing it, ADR item 15);
   `OpenWorkspace` reads the file and calls it.
-- Tests: after open, `Inbox` replaced by a link to `Outputs` (the
-  sibling case) and by a link outside, and the agent folder replaced by
-  a link (an ancestor); `Outputs` likewise: no scan, open or write
-  follows any. During open, an ancestor swap between two levels (a test
-  hook between `openVerifiedDir` calls) is refused. `Inbox` already a link to
-  `Outputs` at open refused; `Inbox` and `Outputs` hard to make equal
-  without links, so the `SameFile` check is unit-tested via the hook.
+- Tests: at open, `Inbox` a link (to `Outputs`, to outside), the agent
+  folder a link, `Outputs` a link: each refused; a link to outside the
+  workspace swapped in after open is not followed out of it (the
+  `os.Root`); a file in `Inbox` that is a link is skipped; the
+  `Inbox`/`Outputs` `SameFile` check unit-tested via the hook.
 - `Workspace.Run(ctx) (int, error)`: the multi-scanner watch until ctx
   ends; `ErrWatching` for a second concurrent `Run` (as `Host.Watch`).
 - `Workspace.Submit`, `Workspace.Respond`: the existing `submit` and
@@ -277,12 +283,11 @@ identity, payload, log line or exit code of ADR 0017's host changes.
 ### 6. Outputs copy (ADR 0032 item 11)
 
 - `standalone/outputs.go`: `outputSink` with the agents' `Outputs`
-  roots and a `ledger` (interface over two impls: files under the
-  ledger root, `pending/<run>` (content: the instance) and
-  `copied/<run>`, each written by one helper, `atomicWrite(root, name,
-  data)`: temp file in the same directory, write, fsync, `root.Rename`
-  into place, fsync the directory (round 3, P1); or an in-memory map
-  for the memory store). A pending entry that does not decode (it
+  directories and a `ledger`: files under the ledger directory,
+  `pending/<run>` (content: the instance) and `copied/<run>`, each
+  written by one helper, `atomicWrite(name, data)`: temp file in the
+  same directory, write, fsync, rename into place, fsync the directory
+  (round 3, P1). A pending entry that does not decode (it
   cannot, given the helper, but a foreign file might) is logged and
   left.
 - `pending`: recorded in `makeRun` before `CreateRun`, under the
@@ -291,14 +296,17 @@ identity, payload, log line or exit code of ADR 0017's host changes.
   held instance until the next scan), and not if `copied/<run>` exists
   (round 2, P2). The core calls a sink hook, nil for ADR 0017's host.
 - `copyRun(ctx, run)`: for a terminal run with no copied entry:
-  `agent.Status` for the artifacts; for each, map the name (leading `.`
+  `agent.Status` for the artifacts; for each, in record order, map the name (leading `.`
   → `_`; over 180 bytes: keep `filepath.Ext` if ≤ 16 bytes, cut the
   stem at a UTF-8 boundary to 160), `OpenArtifact`, stream into
   `.tmp-<random>` in `Outputs/` (owner-only) while hashing, fsync,
   `Link` to the first free of `name`, `stem (<12 hex>)ext`, then
   `stem (<12 hex>-<n>)ext` for n = 2 … 999999 (round 3, P2), an
-  existing name with equal size and SHA-256 counted as copied, remove
-  the temp file; then fsync `Outputs/`, then create `copied/<run>` and
+  existing name with equal size and SHA-256 counted as copied (and
+  fsynced, round 4, P2) unless an earlier publication of this run took
+  that destination in this pass (round 4, P2: a taken set per copy, so
+  `.report` and `_report` with identical bytes land in two files),
+  remove the temp file; then fsync `Outputs/`, then create `copied/<run>` and
   fsync the ledger directory, then remove `pending/<run>`.
 - Sweep: at start-up and on every watch tick, list `pending/`; for each
   entry: `copied/<run>` exists → delete pending (round 2, P2); the store
@@ -324,6 +332,8 @@ identity, payload, log line or exit code of ADR 0017's host changes.
   long names all truncate alike all land; a sweep racing a `Submit`
   paused between the pending write and `CreateRun` (test hook) keeps the
   entry; pending beside copied is deleted; identical existing file counted as copied;
+  `.report` and `_report` with identical bytes → two files, and a
+  retried copy of that run makes no third;
   leading-dot name lands as `_name`; a 255-byte name with the longest
   fallback fits; a sweep and a completion copy of one run never both
   write (the run's output moved after the first copy stays moved); copied entry stops a second copy; deleted output not recopied
@@ -331,8 +341,7 @@ identity, payload, log line or exit code of ADR 0017's host changes.
   copied at start-up even with the input removed from the inbox; a
   submission's publication copied; a failing open leaves no copied
   entry and no visible partial file, and is retried at the next tick;
-  memory store: reopen with a new store does not suppress a new run's
-  copy; file store replaced by a new one (new store id) does not
+  file store replaced by a new one (new store id) does not
   inherit the ledger; handler-run publications land in the requesting
   agent's Outputs; link probe failure (an injected link function).
 
@@ -355,7 +364,7 @@ identity, payload, log line or exit code of ADR 0017's host changes.
 ### 8. End-to-end tests (`standalone/workspace_test.go`)
 
 With test agent types in two test bundles (one agent type with a
-request kind and a handler; one plain), memory and file stores:
+request kind and a handler; one plain), over the file store:
 
 - two agents, one file each → runs `<a>.sha256-…` and `<b>.sha256-…`,
   each with its namespace and config, and their publications in their
@@ -432,7 +441,7 @@ All fixed in the ADR and this plan; no pushback.
 | 4 | P1 folder source only for watch-made runs | Trigger-kind gate kept, with a test (plan step 3) |
 | 5 | P1 activation cap across submissions | One admission for every app-host activation path (ADR item 4, plan step 3) |
 | 6 | P1 Outputs recovery independent of scans | Pending ledger written before `CreateRun`, swept at start-up and every tick, hooks on every activation path (ADR item 11, plan step 6) |
-| 7 | P1 markers scoped to the store | Ledger under the store identity (file store) or in memory (memory store) |
+| 7 | P1 markers scoped to the store | Ledger under the store identity (memory store dropped in round 4) |
 | 8 | P1 durability of links before the marker | fsync `Outputs/`, then the copied entry and its directory |
 | 9 | P1 I/O rooted after validation | `os.Root` handles for agent folders and `.maestro-agents/` (ADR item 9, plan step 5) |
 | 10 | P1 failed setup retryable (PR B) | Validate before writing; config linked into place exclusively (ADR item 15) |
@@ -483,3 +492,29 @@ blocking.**
 | 6 | P1 setup publishes after open (PR B) | Open from the candidate (`OpenWorkspaceConfig`), holding the store lock, then link the config; no rollback (ADR item 15) |
 | 7 | P2 fallback beyond the digest name | `stem (<12hex>-<n>)ext`, n up to 999999 (ADR item 11) |
 | 8 | P2 serialize copies of one run | `copyRun` under the instance lock, rechecking `copied` (ADR item 11, plan 6) |
+
+## Round 4 dispositions (Codex on c7af533)
+
+Escalated to the human operator, who approved: (1) a threat model in
+the ADR (one OS user's workspace, `.maestro-agents/` owner-only; links
+and wrong file types refused at open and on every file read or
+written; no file I/O escapes the workspace (`os.Root`); no defence
+against that same user swapping folders while the host runs, since the
+file store works by path anyway), which replaces round 2 and 3's
+per-level directory handles; (2) configuration narrowed to the agreed
+design: the store is always the file store at `.maestro-agents/store`,
+telemetry `none` or `store`; (3) the real defects below fixed; then
+implementation without a fifth plan round, the code reviews catching
+what remains. Rounds 2 and 3's items 3 (per-level handles) are
+superseded by the threat model.
+
+| # | Finding | Resolution |
+|---|---|---|
+| 1 | P1 crash between host claim and bindings commit | Ownership records excluded from `Empty`; test hook between claim and commit (ADR item 8, plan 4a) |
+| 2 | P1 config and store/telemetry paths by pathname | `config.json` read through the workspace `os.Root`; store and telemetry paths no longer configurable (ADR items 5 and 9, threat model) |
+| 3 | P1 memory store / replaced store loses folder bindings | Memory store dropped; an agent getting its first binding needs an empty `Inbox` (ADR item 8, plan 4a) |
+| 4 | P1 credential containment by identity | Path check kept, scoped by the threat model (same user, no concurrent swaps) (ADR item 5) |
+| 5 | P1 setup secret location verified, cleaned up (PR B) | Secrets directory checked before writing; attempt's file removed on any pre-publication failure (ADR item 15) |
+| 6 | P1 setup fsync ordering (PR B) | Secret and its directory synced before the open and publication; config temp synced, linked, directory synced (ADR item 15) |
+| 7 | P2 distinct publications sharing one output | Record order, per-copy taken set: a destination an earlier publication of the run took is taken whatever its bytes (ADR item 11, plan 6) |
+| 8 | P2 existing matching file not synced | Synced before the copied entry (ADR item 11, plan 6) |
