@@ -88,7 +88,7 @@ func (f *sinkFixture) place(t *testing.T, name, content string, taken *takenSet)
 	t.Helper()
 	art := agent.ArtifactStatus{Name: name, Digest: sum(content), Size: int64(len(content))}
 	op, _ := f.st.(store.ArtifactOpener)
-	if err := f.sink.place(context.Background(), op, "Outputs", "a.x", &art, taken); err != nil {
+	if err := f.sink.place(context.Background(), op, "Outputs", "a.x", &art, taken, nil); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -160,3 +160,87 @@ func TestRetriedCopyKeepsPlacements(t *testing.T) {
 		t.Fatalf("outputs after the retry = %v, want %v", got, want)
 	}
 }
+
+// A crash between an output's link and its record leaves the intent: the
+// retry finds the linked file and keeps it rather than copying again.
+func TestRetryAfterLinkBeforeRecord(t *testing.T) {
+	w := newWSAgent()
+	dir := t.TempDir()
+	writeWSConfig(t, dir, wsConfig(map[string]any{"intake": folder("reader")}))
+	ws := openWS(t, wsProgram(w), dir)
+	out := filepath.Join(dir, "Reader Agent", "Outputs")
+	writeFile(t, filepath.Join(out, "report.txt"), "an older report")
+	crashed := false
+	ws.h.sink.link = func(r *os.Root, oldname, newname string) error {
+		if err := r.Link(oldname, newname); err != nil {
+			return err
+		}
+		if !crashed && strings.Contains(newname, "report (") {
+			crashed = true
+			return errors.New("injected crash after the link")
+		}
+		return nil
+	}
+	stop := runWS(t, ws)
+	writeFile(t, filepath.Join(dir, "Reader Agent", "Inbox", "p.txt"), "pair")
+	digestName := "report (" + sum("report.txt of pair")[:12] + ").txt"
+	eventually(t, "the linked report", fileIs(filepath.Join(out, digestName), "report.txt of pair"))
+	stop()
+	if err := os.Remove(filepath.Join(out, "report.txt")); err != nil {
+		t.Fatal(err)
+	}
+	ws.h.sink.sweep(context.Background(), ws.h)
+	got := visible(t, out)
+	want := []string{"notes.txt", digestName}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("outputs after the retry = %v, want %v", got, want)
+	}
+}
+
+// A pending entry at its largest (the most publications, each with the
+// longest name and characters JSON escapes) is written and read back.
+func TestLedgerEntryAtItsLargest(t *testing.T) {
+	w := newWSAgent()
+	dir := t.TempDir()
+	writeWSConfig(t, dir, wsConfig(map[string]any{"intake": folder("reader")}))
+	ws := openWS(t, wsProgram(w), dir)
+	sink := ws.h.sink
+	e := ledgerEntry{Run: "intake.big", Instance: "intake.big", Placed: map[int]string{}, Intent: map[int]string{}}
+	name := strings.Repeat("&\" ", 180/6) + strings.Repeat("x", 180%6)
+	for i := range 1024 {
+		e.Placed[i] = name + " (" + strings.Repeat("f", 12) + "-999999).txt"
+	}
+	e.Intent[1023] = e.Placed[1023]
+	if err := sink.writePending(&e); err != nil {
+		t.Fatal(err)
+	}
+	got, err := sink.readEntry(sink.pendingDir(), "intake.big")
+	if err != nil || len(got.Placed) != 1024 {
+		t.Fatalf("readEntry = %d placed, %v", len(got.Placed), err)
+	}
+}
+
+// Something other than a valid entry at a pending entry's name refuses
+// the run rather than letting it start with an unreadable ledger.
+func TestRecordPendingValidatesExisting(t *testing.T) {
+	w := newWSAgent()
+	dir := t.TempDir()
+	writeWSConfig(t, dir, wsConfig(map[string]any{"intake": folder("reader")}))
+	ws := openWS(t, wsProgram(w), dir)
+	sink := ws.h.sink
+	if err := os.Mkdir(filepath.Join(dir, filepath.FromSlash(sink.pendingDir()), ledgerName("intake.d")), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := sink.recordPending("intake.d", "intake.d"); err == nil {
+		t.Fatal("a directory at the pending entry's name was accepted")
+	}
+	if err := sink.recordPending("intake.e", "intake.e"); err != nil {
+		t.Fatal(err)
+	}
+	if err := sink.recordPending("intake.e", "intake.e"); err != nil {
+		t.Fatalf("a valid pending entry refused: %v", err)
+	}
+	if err := sink.recordPending("intake.e", "intake.other"); err == nil {
+		t.Fatal("an entry for another instance was reused")
+	}
+}

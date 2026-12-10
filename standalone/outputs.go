@@ -1,6 +1,7 @@
 package standalone
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -53,9 +54,57 @@ type ledgerEntry struct {
 	// file name it was placed at, for a copy that failed part way: a
 	// retry keeps each placed publication where it is (ADR 0032, item
 	// 11).
-	Placed   map[int]string `json:"placed,omitempty"`
+	Placed map[int]string `json:"placed,omitempty"`
+	// Intent maps a publication's index to the name it is about to be
+	// linked at, recorded before the link: a retry finds a link a crash
+	// left unrecorded (the name holds the publication's bytes) and
+	// counts nothing it never linked.
+	Intent   map[int]string `json:"intent,omitempty"`
 	Run      string         `json:"run"`
 	Instance string         `json:"instance"`
+}
+
+// maxLedgerBytes bounds a ledger entry, written and read: a run's at most
+// agent.MaxPublished publications, each name at most 200 bytes, escaped
+// at most twofold (HTML escaping off), in two maps, with room to spare.
+const maxLedgerBytes = 4 << 20
+
+// encodeEntry encodes a ledger entry within maxLedgerBytes.
+func encodeEntry(e *ledgerEntry) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(e); err != nil {
+		return nil, fmt.Errorf("encode a ledger entry: %w", err)
+	}
+	if buf.Len() > maxLedgerBytes {
+		return nil, fmt.Errorf("run %s's ledger entry is %d bytes, over %d", e.Run, buf.Len(), maxLedgerBytes)
+	}
+	return bytes.TrimSpace(buf.Bytes()), nil
+}
+
+// readEntry reads a ledger entry: a regular file, within
+// maxLedgerBytes, decoding to the run's entry, its names plain file
+// names. A missing entry is fs.ErrNotExist; anything else is an error.
+func (o *outputSink) readEntry(dir, run string) (ledgerEntry, error) {
+	f, err := openInRoot(o.w, path.Join(dir, ledgerName(run)))
+	if err != nil {
+		return ledgerEntry{}, err //nolint:wrapcheck // fs.ErrNotExist is the caller's to test
+	}
+	data, err := readLimited(f, maxLedgerBytes)
+	_ = f.Close()
+	var e ledgerEntry
+	if err != nil || json.Unmarshal(data, &e) != nil || e.Run != run {
+		return ledgerEntry{}, fmt.Errorf("the outputs ledger's entry for run %s does not decode", run)
+	}
+	for _, m := range []map[int]string{e.Placed, e.Intent} {
+		for i, name := range m {
+			if i < 0 || name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\") {
+				return ledgerEntry{}, fmt.Errorf("the outputs ledger's entry for run %s names %q", run, name)
+			}
+		}
+	}
+	return e, nil
 }
 
 // ledgerName is a run's ledger file name: a run ID may hold uppercase
@@ -74,19 +123,12 @@ func (o *outputSink) copiedDir() string  { return path.Join(o.ledger, "copied") 
 // still lose never ends the run's copy. Anything else at the marker's
 // name is an error, and the run stays pending.
 func (o *outputSink) copied(run string) (bool, error) {
-	name := path.Join(o.copiedDir(), ledgerName(run))
-	f, err := openInRoot(o.w, name)
+	_, err := o.readEntry(o.copiedDir(), run)
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("read the outputs ledger: %w", err)
-	}
-	data, err := readLimited(f, maxConfigBytes)
-	_ = f.Close()
-	var e ledgerEntry
-	if err != nil || json.Unmarshal(data, &e) != nil || e.Run != run {
-		return false, fmt.Errorf("the outputs ledger's copied entry for run %s does not decode", run)
+		return false, err
 	}
 	if err := syncDir(o.w, o.copiedDir()); err != nil {
 		return false, err
@@ -102,15 +144,22 @@ func (o *outputSink) recordPending(run, instance string) error {
 	if err != nil || done {
 		return err
 	}
-	if _, err := o.w.Lstat(path.Join(o.pendingDir(), ledgerName(run))); err == nil {
-		// Already pending: keep its record of placed destinations.
-		if o.beforeCreate != nil {
-			o.beforeCreate()
+	e, err := o.readEntry(o.pendingDir(), run)
+	switch {
+	case err == nil && e.Instance == instance:
+		// Already pending: kept, with its record of placements, once its
+		// directory is synced so it is durable before the run exists.
+		if serr := syncDir(o.w, o.pendingDir()); serr != nil {
+			return serr
 		}
-		return nil
-	}
-	if err := o.writePending(&ledgerEntry{Run: run, Instance: instance}); err != nil {
+	case err == nil:
+		return fmt.Errorf("the outputs ledger's entry for run %s names another instance", run)
+	case !errors.Is(err, fs.ErrNotExist):
 		return err
+	default:
+		if err := o.writePending(&ledgerEntry{Run: run, Instance: instance}); err != nil {
+			return err
+		}
 	}
 	if o.beforeCreate != nil {
 		o.beforeCreate()
@@ -118,32 +167,11 @@ func (o *outputSink) recordPending(run, instance string) error {
 	return nil
 }
 
-// placed reads the destinations a run's pending entry records, if any.
-func (o *outputSink) placed(run string) map[int]string {
-	out := map[int]string{}
-	f, err := openInRoot(o.w, path.Join(o.pendingDir(), ledgerName(run)))
-	if err != nil {
-		return out
-	}
-	data, err := readLimited(f, maxConfigBytes)
-	_ = f.Close()
-	var e ledgerEntry
-	if err != nil || json.Unmarshal(data, &e) != nil || e.Run != run {
-		return out
-	}
-	for i, name := range e.Placed {
-		if i >= 0 && name != "" && !strings.ContainsAny(name, "/\\") && name != "." && name != ".." {
-			out[i] = name
-		}
-	}
-	return out
-}
-
 // writePending writes a run's pending entry.
 func (o *outputSink) writePending(e *ledgerEntry) error {
-	data, err := json.Marshal(e)
+	data, err := encodeEntry(e)
 	if err != nil {
-		return fmt.Errorf("encode a ledger entry: %w", err)
+		return err
 	}
 	if err := atomicWrite(o.w, o.pendingDir(), ledgerName(e.Run), data); err != nil {
 		return fmt.Errorf("record run %s's outputs: %w", e.Run, err)
@@ -155,33 +183,72 @@ func (o *outputSink) writePending(e *ledgerEntry) error {
 // earlier attempt placed (its pending entry's record) and recording each
 // new placement once its file is durable.
 func (o *outputSink) placeAll(ctx context.Context, opener store.ArtifactOpener, dir string, run *store.Run, arts []agent.ArtifactStatus) error {
-	var err error
+	entry, err := o.readEntry(o.pendingDir(), run.ID)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		entry = ledgerEntry{Run: run.ID, Instance: run.Instance}
+	case err != nil:
+		return err
+	}
+	if entry.Placed == nil {
+		entry.Placed = map[int]string{}
+	}
+	if entry.Intent == nil {
+		entry.Intent = map[int]string{}
+	}
 	taken := &takenSet{names: map[string]bool{}}
-	entry := ledgerEntry{Run: run.ID, Instance: run.Instance, Placed: o.placed(run.ID)}
-	for i, art := range arts {
+	for i := range arts {
+		art := &arts[i]
 		if name, ok := entry.Placed[i]; ok {
 			// Placed by an earlier attempt: it stays where it is, and
 			// stays gone if the operator has removed it since.
-			target := path.Join(dir, name)
 			taken.names[name] = true
-			if fi, lerr := o.w.Lstat(target); lerr == nil {
+			if fi, lerr := o.w.Lstat(path.Join(dir, name)); lerr == nil {
 				taken.files = append(taken.files, fi)
 			}
 			continue
 		}
-		if err = o.place(ctx, opener, dir, run.Instance, &art, taken); err != nil {
+		if name, ok := entry.Intent[i]; ok {
+			// About to be linked when an attempt stopped: placed if the
+			// name holds the publication's bytes, else placed afresh.
+			delete(entry.Intent, i)
+			target := path.Join(dir, name)
+			same, _, herr := o.holds(target, art)
+			if herr != nil {
+				return herr
+			}
+			if same {
+				if err := o.take(taken, name, target); err != nil {
+					return err
+				}
+				if err := o.recordPlaced(&entry, dir, i, name); err != nil {
+					return err
+				}
+				continue
+			}
+		}
+		intend := func(name string) error {
+			entry.Intent[i] = name
+			return o.writePending(&entry)
+		}
+		if err := o.place(ctx, opener, dir, run.Instance, art, taken, intend); err != nil {
 			return fmt.Errorf("copy %q of run %s: %w", art.Name, run.ID, err)
 		}
-		// The new entry durable first, then the record naming it.
-		if err = syncDir(o.w, dir); err != nil {
-			return err
-		}
-		entry.Placed[i] = taken.last
-		if err = o.writePending(&entry); err != nil {
+		delete(entry.Intent, i)
+		if err := o.recordPlaced(&entry, dir, i, taken.last); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// recordPlaced records a placement once its directory entry is durable.
+func (o *outputSink) recordPlaced(e *ledgerEntry, dir string, i int, name string) error {
+	if err := syncDir(o.w, dir); err != nil {
+		return err
+	}
+	e.Placed[i] = name
+	return o.writePending(e)
 }
 
 // copyRun copies a terminal run's publications into its agent's Outputs,
@@ -219,9 +286,9 @@ func (o *outputSink) copyRun(ctx context.Context, h *host, run *store.Run) error
 	if err = syncDir(o.w, dir); err != nil {
 		return err
 	}
-	data, err := json.Marshal(ledgerEntry{Run: run.ID, Instance: run.Instance})
+	data, err := encodeEntry(&ledgerEntry{Run: run.ID, Instance: run.Instance})
 	if err != nil {
-		return fmt.Errorf("encode a ledger entry: %w", err)
+		return err
 	}
 	if err := atomicWrite(o.w, o.copiedDir(), ledgerName(run.ID), data); err != nil {
 		return fmt.Errorf("record run %s's outputs as copied: %w", run.ID, err)
@@ -267,7 +334,9 @@ func (o *outputSink) take(t *takenSet, name, target string) error {
 // that is free (linked from a temporary copy, never replacing anything)
 // or holds its bytes already (synced, then counted as copied), skipping
 // a destination an earlier publication of the run took.
-func (o *outputSink) place(ctx context.Context, opener store.ArtifactOpener, dir, instance string, art *agent.ArtifactStatus, taken *takenSet) error {
+//
+// intend, if not nil, records the name before it is linked.
+func (o *outputSink) place(ctx context.Context, opener store.ArtifactOpener, dir, instance string, art *agent.ArtifactStatus, taken *takenSet, intend func(name string) error) error {
 	tmp := ""
 	defer func() {
 		if tmp != "" {
@@ -298,17 +367,36 @@ func (o *outputSink) place(ctx context.Context, opener store.ArtifactOpener, dir
 					return err
 				}
 			}
-			err = o.link(o.w, tmp, target)
-			if err == nil {
-				return o.take(taken, name, target)
+			linked, err := o.linkAt(tmp, target, name, intend)
+			if err != nil {
+				return err
 			}
-			if !errors.Is(err, fs.ErrExist) {
-				return fmt.Errorf("link %s: %w", target, err)
+			if linked {
+				return o.take(taken, name, target)
 			}
 			// Taken since the check: look again.
 		}
 	}
 	return fmt.Errorf("no free name for %q", art.Name)
+}
+
+// linkAt links the staged copy at target, never replacing a file, after
+// recording the intent when intend is not nil. It reports false for a
+// name taken since it was checked.
+func (o *outputSink) linkAt(tmp, target, name string, intend func(string) error) (bool, error) {
+	if intend != nil {
+		if err := intend(name); err != nil {
+			return false, err
+		}
+	}
+	err := o.link(o.w, tmp, target)
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, fs.ErrExist):
+		return false, nil
+	}
+	return false, fmt.Errorf("link %s: %w", target, err)
 }
 
 // holds reports whether target exists and whether it is a regular file
@@ -447,7 +535,7 @@ func (o *outputSink) sweepOne(ctx context.Context, h *host, name string) {
 	if err != nil {
 		return // removed since the listing
 	}
-	data, err := readLimited(f, maxConfigBytes)
+	data, err := readLimited(f, maxLedgerBytes)
 	_ = f.Close()
 	var e ledgerEntry
 	if err != nil || json.Unmarshal(data, &e) != nil || e.Run == "" || ledgerName(e.Run) != name {
