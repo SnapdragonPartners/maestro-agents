@@ -111,7 +111,9 @@ a reference in its payload's top-level `input` member, an `agent.Input`:
   and `one_shot` (an operator's files by absolute path) to its folder
   and one-shot runs only, never a submitted run; its payloads
   also carry the deprecated `standalone.FileTrigger` fields until
-  agents have moved.
+  agents have moved. The app host (section 6) passes only `folder`,
+  rooted at the run's agent's inbox, to its watch's runs, and its
+  payloads carry the reference alone.
 
 The **principal** is the host's opaque name for whose authority the run
 acts under. Morris passes the user who clicked Confirm.
@@ -729,20 +731,40 @@ Each block has a `type` and only that type's fields:
   SharePoint items, for example). Boxes are in PDF points, from the
   page's top-left corner. A `url` is absolute `http` or `https`.
 
-## 5. What an agent module exports (planned, #32)
+## 5. What an agent module exports (exists, `bundle`, ADR 0032)
 
 Each agent is a Go module of its own (in `morris-agents`). It exports a
-`Bundle`:
+`bundle.Bundle` ([ADR 0032](adr/0032-the-app-host-and-bundles.md),
+items 1 to 3), from the package `bundle`, which imports only `agent`
+and the standard library, so a module's agent packages link no host:
 
-- the module's **name** and **version**;
-- its **agent types** (`agent.Definition`). The host registers them, so
-  registration stays explicit (MAN-3);
-- its **handler types**, the submitted types that act on responses;
-- a **default configuration** per type;
-- optionally a **renderer**: an `http.Handler` that draws the module's
-  requests better than the generic pages do. Hosts with a web UI mount
-  it under `/agents/<module>/`, and it answers through the same request
-  and response path.
+```go
+bundle.Bundle{
+    Name:     "intake",         // 1 to 32 bytes of [a-z0-9-], starting with a letter
+    Version:  "v1.2.3",         // for display
+    Agents:   []bundle.Agent{{Type: intake.Type(), Title: "Addepar Intake", Config: defaults}},
+    Handlers: []agent.Definition{intake.ReviewHandler()}, // submitted types acting on responses
+}
+```
+
+- An agent's **type** is an `agent.Definition`; the host registers it
+  (`bundle.Register`), so registration stays explicit (MAN-3).
+- Its **title** (optional) names the agent's folder and pages when the
+  configuration gives none; it must be a folder name
+  (`bundle.ValidFolderName`).
+- Its **default configuration** (optional) is used when the
+  configuration gives none; the host checks it against the type's
+  schema.
+- `Bundle.Check` refuses a malformed name, an empty version, no agents,
+  a nil type, a type listed twice, a configuration that is not JSON and
+  a bad title; `bundle.Register` also refuses a bundle name or type name
+  two bundles share.
+- **Planned (PR B):** an optional **renderer**,
+  `func(bundle.RendererEnv) http.Handler`, that draws the module's
+  requests better than the generic pages do, mounted under
+  `/agents/<bundle name>/` behind the host's session, given a
+  `store.Reader`, a `Respond` function and the operator's name, never a
+  directory.
 
 Everything a host reads is a public package of the module, and nothing
 a consumer needs is under `internal/`. `cmd/<agent>` is a thin `main`
@@ -750,7 +772,7 @@ over the standalone host. A host that wants the agent's data for a
 richer view reads it through the module's public packages over
 `store.Reader`. Answers still go through requests.
 
-## 6. The app process (planned, #32)
+## 6. The app process (planned, #32 PR B; the workspace exists)
 
 The macOS app (or any launcher) starts one host executable, which has
 agent bundles linked in:
@@ -771,7 +793,54 @@ agent bundles linked in:
 The host runs every linked agent type over one store. Each type has its
 own namespace, trigger, inbox and configuration under the workspace. It
 serves generic request and status pages, plus each bundle's renderer.
-Its configuration format and workspace layout come with its ADR.
+
+### The workspace (exists, `standalone.OpenWorkspace`, ADR 0032)
+
+The process above is PR B; the host it runs exists in process:
+`standalone.OpenWorkspace(ctx, standalone.AppProgram{Bundles: ...}, dir,
+stderr)` returns a `*standalone.Workspace` (`Run`, `Submit`, `Respond`,
+`Agents`, `Store`, `Close`), and `ErrNotConfigured` when the workspace
+has no configuration yet (PR B's setup case). `OpenWorkspaceConfig`
+opens from a configuration already parsed (`ParseWorkspaceConfig`).
+
+- **Configuration:** `<workspace>/.maestro-agents/config.json`, decoded
+  strictly. Shared settings are ADR 0017's (`model`, `principal`,
+  `credentials`, `telemetry`, `log`, `concurrency`, `max_input_bytes`):
+  one model route and key for every agent, `concurrency` capping every
+  agent's activations together. There is no `store` setting (the store
+  is the file store at `.maestro-agents/store`), telemetry is `none` or
+  `store`, and `credentials.file` is an absolute path outside the
+  workspace. Then `agents`, keyed by a name of 1 to 32 bytes of
+  `[a-z0-9-]`: `agent_type` (a type a bundle lists in `Agents`),
+  `display_name` (default: the bundle's title, else the name),
+  `namespace` (default: the name; unique, not starting
+  `maestro-agents.`), `trigger` (`{"kind": "folder"}` with optional
+  `pattern` and `poll_interval`), `config` (default: the bundle's) and
+  `budgets`. `environment` is reserved for execution environments
+  (#56) and refused.
+- **Layout:** `<workspace>/<display name>/Inbox` and `/Outputs`, created
+  owner-only. Symbolic links and wrong file types are refused wherever
+  the host looks, and its file I/O never leaves the workspace; these
+  are sanity checks for one OS user's own folder, not guarantees
+  against that user. The app host does not run on Windows.
+- **Identities:** a file in an agent's inbox makes the instance and run
+  `<agent>.sha256-<hex>`, trigger ID `sha256:<hex>`. Its payload is the
+  input reference alone (`{"input": {...}}`, source `folder`, key the
+  base name), with none of `FileTrigger`'s fields: an agent must read
+  its input with `Env.OpenInput` to run on the app host. A handler run
+  is on the requesting run's instance, so under its agent. A run whose
+  instance names no configured agent, or whose type is neither the
+  agent's nor a handler, is left alone.
+- **Bindings:** each agent's name, namespace, type and display name are
+  bound for the store's life: renaming, retyping or moving an agent is
+  a new agent. A store another host wrote is refused, and an agent new
+  to the store must have an empty inbox.
+- **Outputs:** when a run of an agent's instance ends, each artifact it
+  published is copied into the agent's `Outputs`, streamed from the
+  store, never replacing a file: a taken name becomes
+  `<stem> (<12 hex of the digest>)<ext>`. A copied run is never copied
+  again, so a file the operator moves or deletes stays gone; the store
+  keeps the durable copy.
 
 ## 7. MCP tools
 

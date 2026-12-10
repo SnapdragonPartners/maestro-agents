@@ -606,3 +606,39 @@ func TestWorkspaceFolderSourceIdentity(t *testing.T) {
 		}
 	}
 }
+
+// A sweep that runs between a submission's pending entry and its run's
+// creation (the instance's lock held) keeps the entry, and the run's
+// publication is copied (ADR 0032, item 11).
+func TestWorkspaceSweepDuringRunCreation(t *testing.T) {
+	w := newWSAgent()
+	dir := t.TempDir()
+	writeWSConfig(t, dir, wsConfig(map[string]any{"intake": folder("reader")}))
+	ws := openWS(t, wsProgram(w), dir)
+	sink := ws.h.sink
+	swept, kept := false, 0
+	sink.beforeCreate = func() {
+		if swept {
+			return
+		}
+		swept = true
+		sink.sweep(context.Background(), ws.h)
+		entries, err := os.ReadDir(filepath.Join(dir, filepath.FromSlash(sink.pendingDir())))
+		if err != nil {
+			t.Error(err)
+		}
+		kept = len(entries)
+	}
+	rep, err := ws.Submit(context.Background(), Submission{AgentType: "handle", Instance: "intake.s", Payload: json.RawMessage(`{}`)})
+	if err != nil || !swept {
+		t.Fatalf("Submit = %+v, %v (swept %v)", rep, err, swept)
+	}
+	if kept != 1 {
+		t.Fatalf("the sweep left %d pending entries; want the run's, kept", kept)
+	}
+	// The handler fails on a payload that is no response, after its run
+	// exists: its terminal run is then copied (it published nothing).
+	if done, _ := sink.copied(rep.Run); !done {
+		t.Fatalf("run %s (%s) was not recorded as copied: its pending entry was lost", rep.Run, rep.Status)
+	}
+}

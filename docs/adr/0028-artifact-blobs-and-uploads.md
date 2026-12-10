@@ -1,6 +1,6 @@
 # 0028. Artifact content in a blob backend, and streamed uploads
 
-- **Status:** Proposed; amended by ADR-0029
+- **Status:** Proposed; amended by ADR-0029, ADR-0032
 - **Date:** 2026-11-29
 
 ## Context

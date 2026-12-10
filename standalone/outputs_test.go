@@ -96,9 +96,7 @@ func (f *sinkFixture) place(t *testing.T, name, content string, taken map[string
 // A name taken by other bytes falls back to the digest name, then to the
 // counter; a name holding the same bytes counts as copied.
 func TestOutputCollisions(t *testing.T) {
-	f := newSinkFixture(t, "mine")
 	short := sum("mine")[:12]
-	out := func(n string) string { return filepath.Join(f.dir, "Outputs", n) }
 	for name, tc := range map[string]struct {
 		publication string
 		occupied    []string
@@ -114,6 +112,8 @@ func TestOutputCollisions(t *testing.T) {
 		"same bytes too": {"d.csv", nil, "d.csv"},
 	} {
 		t.Run(name, func(t *testing.T) {
+			f := newSinkFixture(t, "mine")
+			out := func(n string) string { return filepath.Join(f.dir, "Outputs", n) }
 			for _, o := range tc.occupied {
 				writeFile(t, out(o), "other bytes")
 			}
@@ -129,10 +129,10 @@ func TestOutputCollisions(t *testing.T) {
 					t.Fatalf("%s was replaced", o)
 				}
 			}
+			if left := visibleAndHidden(t, filepath.Join(f.dir, "Outputs")); left != "" {
+				t.Fatalf("temporary files left: %s", left)
+			}
 		})
-	}
-	if left := visibleAndHidden(t, filepath.Join(f.dir, "Outputs")); left != "" {
-		t.Fatalf("temporary files left: %s", left)
 	}
 }
 
