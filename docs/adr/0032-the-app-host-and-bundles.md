@@ -166,7 +166,11 @@ built as they stand (PR B).
 
 **Threat model.** A workspace is one OS user's folder on their own
 disk, and the app host is that user's process; `.maestro-agents/` is
-owner-only. The host refuses symbolic links and files of the wrong type
+owner-only. That user can already do anything to their own files, so
+the host's checks on the workspace are sanity checks, catching mistakes
+and surprises, not guarantees against its own user; where guarantees
+are needed, in a multi-user host, triggers and inputs do not come
+through a shared filesystem at all. The host refuses symbolic links and files of the wrong type
 wherever it looks, when it opens the workspace and on every file it
 reads or writes, and no path, link or `..` takes its file I/O outside
 the workspace. It does not defend against that same user renaming or
