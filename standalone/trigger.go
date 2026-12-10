@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"unicode/utf8"
 
@@ -121,15 +122,10 @@ func hashInput(path string, limit int64, noFollow bool) (*input, error) {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
-	h := sha256.New()
-	n, err := io.Copy(h, io.LimitReader(f, plusOne(limit)))
+	sum, n, err := hashFile(f, limit)
 	if err != nil {
-		return nil, err //nolint:wrapcheck // the PathError names the file
+		return nil, err
 	}
-	if n > limit {
-		return nil, errTooLarge
-	}
-	sum := hex.EncodeToString(h.Sum(nil))
 	t := FileTrigger{Path: abs, Name: filepath.Base(abs), SHA256: sum, Size: n}
 	// The input reference agents read through Env.OpenInput (ADR 0031,
 	// item 7), beside the deprecated FileTrigger fields.
@@ -140,15 +136,75 @@ func hashInput(path string, limit int64, noFollow bool) (*input, error) {
 	if !validInputName(ref.Name) {
 		ref.Name = "" // a display name only; the key still names the file
 	}
-	if err := ref.Check(); err != nil {
+	if err = ref.Check(); err != nil {
 		return nil, fmt.Errorf("its input reference: %w", err)
 	}
-	payload := filePayload{Input: ref, FileTrigger: t}
+	payload, err := encodePayload(filePayload{Input: ref, FileTrigger: t})
+	if err != nil {
+		return nil, err
+	}
+	return &input{trigger: t, payload: payload, id: triggerIDPrefix + sum, instance: instanceIDPrefix + sum}, nil
+}
+
+// appPayload is the app host's file run payload: the input reference
+// alone, with none of FileTrigger's fields, whose absolute path would
+// show agent code a host path (ADR 0032, item 9).
+type appPayload struct {
+	Input agent.Input `json:"input"`
+}
+
+// hashAppInput reads and hashes a file in an app host agent's inbox, of
+// at most limit bytes, opened as openInRoot opens it. Its instance and run
+// are the agent's, <agent>.sha256-<hex>, and its trigger ID sha256:<hex>
+// (ADR 0032, item 8).
+func hashAppInput(inbox *os.Root, name string, a *agentConf, limit int64) (*input, error) {
+	f, err := openInRoot(inbox, name)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	sum, n, err := hashFile(f, limit)
+	if err != nil {
+		return nil, err
+	}
+	ref := agent.Input{Source: sourceFolder, Key: name, SHA256: sum, Size: n, Name: name}
+	if !validInputName(ref.Name) {
+		ref.Name = ""
+	}
+	if err = ref.Check(); err != nil {
+		return nil, fmt.Errorf("its input reference: %w", err)
+	}
+	payload, err := encodePayload(appPayload{Input: ref})
+	if err != nil {
+		return nil, err
+	}
+	return &input{
+		trigger: FileTrigger{Name: name, SHA256: sum, Size: n}, payload: payload,
+		id: triggerIDPrefix + sum, instance: a.prefix() + instanceIDPrefix + sum,
+	}, nil
+}
+
+// hashFile hashes at most limit bytes of r, refusing more with
+// errTooLarge.
+func hashFile(r io.Reader, limit int64) (sum string, n int64, err error) {
+	h := sha256.New()
+	n, err = io.Copy(h, io.LimitReader(r, plusOne(limit)))
+	if err != nil {
+		return "", 0, err //nolint:wrapcheck // the PathError names the file
+	}
+	if n > limit {
+		return "", 0, errTooLarge
+	}
+	return hex.EncodeToString(h.Sum(nil)), n, nil
+}
+
+// encodePayload encodes a file run's payload, without HTML escaping.
+func encodePayload(v any) (json.RawMessage, error) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
-	if err := enc.Encode(payload); err != nil {
+	if err := enc.Encode(v); err != nil {
 		return nil, err //nolint:wrapcheck // strings and an integer always encode
 	}
-	return &input{trigger: t, payload: bytes.TrimSpace(buf.Bytes()), id: triggerIDPrefix + sum, instance: instanceIDPrefix + sum}, nil
+	return bytes.TrimSpace(buf.Bytes()), nil
 }

@@ -33,11 +33,16 @@ type fileState struct {
 	done bool
 }
 
-// scanner finds the watched folder's new files (ADR 0017, item 16).
+// scanner finds the watched folder's new files (ADR 0017, item 16): ADR
+// 0017's host's folder, by path (dir), or an app host agent's inbox,
+// held as a root (ADR 0032, item 9).
 type scanner struct {
 	files map[string]*fileState
 	now   func() time.Time
 	dir   string
+	root  *os.Root
+	// agent is the agent whose runs the folder's files make.
+	agent *agentConf
 	// pattern selects the files watched.
 	pattern string
 	// settle is how long a file's size and modification time must hold
@@ -51,9 +56,9 @@ type scanner struct {
 // not on scans, because the watch also scans after each activation, which
 // can be milliseconds apart.
 func (s *scanner) scan() ([]string, error) {
-	entries, err := os.ReadDir(s.dir)
+	entries, err := s.readDir()
 	if err != nil {
-		return nil, err //nolint:wrapcheck // the PathError names the folder
+		return nil, err
 	}
 	present := map[string]bool{}
 	ready := make([]string, 0, len(entries))
@@ -66,7 +71,7 @@ func (s *scanner) scan() ([]string, error) {
 		if ok, _ := filepath.Match(s.pattern, name); !ok {
 			continue
 		}
-		fi, err := e.Info()
+		fi, err := s.info(e)
 		if err != nil {
 			continue // removed since the listing
 		}
@@ -90,10 +95,46 @@ func (s *scanner) scan() ([]string, error) {
 	return ready, nil
 }
 
+// readDir lists the folder.
+func (s *scanner) readDir() ([]os.DirEntry, error) {
+	if s.root == nil {
+		return os.ReadDir(s.dir) //nolint:wrapcheck // the PathError names the folder
+	}
+	f, err := s.root.Open(".")
+	if err != nil {
+		return nil, err //nolint:wrapcheck // the PathError names the folder
+	}
+	defer func() { _ = f.Close() }()
+	return f.ReadDir(-1) //nolint:wrapcheck // the PathError names the folder
+}
+
+// info is a listed file's information, looked up in the root for an
+// inbox, without following a link.
+func (s *scanner) info(e os.DirEntry) (os.FileInfo, error) {
+	if s.root == nil {
+		return e.Info() //nolint:wrapcheck // the caller skips the file
+	}
+	fi, err := s.root.Lstat(e.Name())
+	if err != nil {
+		return nil, err //nolint:wrapcheck // the caller skips the file
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fs.ErrNotExist // replaced since the listing
+	}
+	return fi, nil
+}
+
+// hash reads and hashes a file the scan found ready.
+func (s *scanner) hash(name string, limit int64) (*input, error) {
+	if s.root == nil {
+		return hashInput(filepath.Join(s.dir, name), limit, true)
+	}
+	return hashAppInput(s.root, name, s.agent, limit)
+}
+
 // watcher is a folder watch's scheduler state.
 type watcher struct {
 	*host
-	scan *scanner
 	// inflight holds the instances this process is activating.
 	inflight map[string]bool
 	// notBefore holds each instance's retry time, and backoff its delay.
@@ -107,6 +148,7 @@ type watcher struct {
 	// other activation does (Codex round 1 on 85a8abb).
 	expedited map[string]bool
 	results   chan *result
+	scans     []*scanner
 	// interrupted counts activations a shutdown or a store failure left
 	// unfinished.
 	interrupted int
@@ -117,11 +159,8 @@ type watcher struct {
 // reopened, and returns the exit code (ADR 0017, items 16, 21 and 22).
 func (h *host) watch(ctx context.Context) int {
 	w := &watcher{
-		host: h,
-		scan: &scanner{
-			dir: h.cfg.Trigger.Dir, pattern: h.cfg.Trigger.pattern(), files: map[string]*fileState{},
-			now: time.Now, settle: h.cfg.Trigger.pollInterval(),
-		},
+		host:      h,
+		scans:     h.scanners(),
 		inflight:  map[string]bool{},
 		notBefore: map[string]time.Time{},
 		backoff:   map[string]time.Duration{},
@@ -131,9 +170,13 @@ func (h *host) watch(ctx context.Context) int {
 	}
 	wctx, stop := context.WithCancelCause(ctx)
 	defer stop(nil)
-	tick := time.NewTicker(h.cfg.Trigger.pollInterval())
+	tick := time.NewTicker(w.pollInterval())
 	defer tick.Stop()
-	h.logger.Info("standalone: watching", "agent_type", h.cfg.AgentType, "concurrency", h.concurrency())
+	if h.agents == nil {
+		h.logger.Info("standalone: watching", "agent_type", h.cfg.AgentType, "concurrency", h.concurrency())
+	} else {
+		h.logger.Info("standalone: watching", "agents", len(h.agents), "folders", len(w.scans), "concurrency", h.concurrency())
+	}
 	for {
 		if !w.fatal && wctx.Err() == nil {
 			w.dispatch(wctx) // claimable runs first: unfinished work resumes at once
@@ -156,7 +199,48 @@ func (h *host) watch(ctx context.Context) int {
 	}
 }
 
-func (h *host) concurrency() int { return max(h.cfg.Concurrency, 1) }
+// scanners are the watch's folders: ADR 0017's host's one, or one per
+// app host agent with an inbox, in name order.
+func (h *host) scanners() []*scanner {
+	if h.agents == nil {
+		a, _ := h.agentOf("")
+		return []*scanner{{
+			dir: h.cfg.Trigger.Dir, pattern: h.cfg.Trigger.pattern(), files: map[string]*fileState{},
+			now: time.Now, settle: h.cfg.Trigger.pollInterval(), agent: a,
+		}}
+	}
+	out := make([]*scanner, 0, len(h.agents))
+	for _, name := range sortedKeys(h.agents) {
+		a := h.agents[name]
+		if a.inbox == nil {
+			continue
+		}
+		out = append(out, &scanner{
+			root: a.inbox, agent: a, pattern: a.trigger.pattern(), files: map[string]*fileState{},
+			now: time.Now, settle: a.trigger.pollInterval(),
+		})
+	}
+	return out
+}
+
+// pollInterval is how often the watch ticks: its folders' shortest poll
+// interval.
+func (w *watcher) pollInterval() time.Duration {
+	d := DefaultPollInterval
+	for i, s := range w.scans {
+		if i == 0 || s.settle < d {
+			d = s.settle
+		}
+	}
+	return d
+}
+
+func (h *host) concurrency() int {
+	if h.cfg != nil {
+		return max(h.cfg.Concurrency, 1)
+	}
+	return max(h.appConcurrency, 1)
+}
 
 func (w *watcher) exitCode() int {
 	if w.fatal || w.interrupted > 0 {
@@ -165,19 +249,33 @@ func (w *watcher) exitCode() int {
 	return ExitComplete
 }
 
-// scanOnce makes a run for each new stable file.
+// scanOnce makes a run for each new stable file of each folder.
 func (w *watcher) scanOnce(ctx context.Context) {
-	names, err := w.scan.scan()
+	for _, s := range w.scans {
+		if w.fatal || ctx.Err() != nil {
+			return
+		}
+		w.scanFolder(ctx, s)
+	}
+}
+
+// scanFolder makes a run for each new stable file of one folder.
+func (w *watcher) scanFolder(ctx context.Context, s *scanner) {
+	names, err := s.scan()
 	if err != nil {
-		w.logger.Warn("standalone: cannot scan the watched folder", "error_class", scanErrorClass(err))
+		if s.agent.name == "" {
+			w.logger.Warn("standalone: cannot scan the watched folder", "error_class", scanErrorClass(err))
+		} else {
+			w.logger.Warn("standalone: cannot scan an agent's inbox", "agent", s.agent.name, "error_class", scanErrorClass(err))
+		}
 		return
 	}
 	for _, name := range names {
 		if ctx.Err() != nil {
 			return
 		}
-		st := w.scan.files[name]
-		in, err := hashInput(filepath.Join(w.scan.dir, name), w.maxInput, true)
+		st := s.files[name]
+		in, err := s.hash(name, w.maxInput)
 		if err != nil {
 			if errors.Is(err, errTooLarge) || errors.Is(err, fs.ErrNotExist) {
 				st.done = true
@@ -185,7 +283,7 @@ func (w *watcher) scanOnce(ctx context.Context) {
 			w.logger.Warn("standalone: input refused", "error_class", inputErrorClass(err))
 			continue
 		}
-		if _, err := w.makeFileRun(context.WithoutCancel(ctx), in, agent.TriggerFolder); err != nil {
+		if _, err := w.makeFileRun(context.WithoutCancel(ctx), in, agent.TriggerFolder, s.agent); err != nil {
 			w.logger.Error("standalone: cannot make the input's run", "instance", in.instance, "error_class", errorClass(err))
 			switch {
 			case errors.Is(err, store.ErrUnusable):
@@ -222,25 +320,46 @@ func (w *watcher) dispatch(ctx context.Context) {
 		if w.delayed(ctx, c, now) {
 			continue
 		}
-		run, err := w.st.Run(ctx, c.Run)
-		if err != nil {
-			w.logger.Error("standalone: cannot read a claimable run", "run", c.Run, "error_class", errorClass(err))
-			if errors.Is(err, store.ErrUnusable) {
-				w.fatal = true
-				return
-			}
-			continue
+		run, ok := w.claimableRun(ctx, c)
+		if w.fatal {
+			return
 		}
-		if !w.serves(run.AgentType) {
-			w.refused[c.Run] = true // another configuration's (ADR 0017 item 9, ADR 0021 item 4)
+		if !ok {
 			continue
 		}
 		if !w.locks.tryLock(c.Instance) {
 			continue // a submission is running on it (ADR 0021, item 3)
 		}
+		if !w.slots.tryAcquire() {
+			// Every slot is taken by a submission or a response (ADR 0032,
+			// item 4): try again at the next tick.
+			w.locks.unlock(c.Instance)
+			return
+		}
 		w.inflight[c.Instance] = true
 		go func() { w.results <- w.activate(ctx, &run) }()
 	}
+}
+
+// claimableRun reads a claimable run, reporting false for one it cannot
+// read (marking a store that must be reopened fatal) and for one this host
+// does not serve, which it refuses for the process's life (ADR 0017 item
+// 9, ADR 0021 item 4, ADR 0032 item 8).
+func (w *watcher) claimableRun(ctx context.Context, c store.Claimable) (store.Run, bool) {
+	run, err := w.st.Run(ctx, c.Run)
+	if err != nil {
+		w.logger.Error("standalone: cannot read a claimable run", "run", c.Run, "error_class", errorClass(err))
+		w.fatal = w.fatal || errors.Is(err, store.ErrUnusable)
+		return store.Run{}, false
+	}
+	if !w.serves(run.Instance, run.AgentType) {
+		w.refused[c.Run] = true
+		if w.agents != nil {
+			w.logger.Info("standalone: leaving another configuration's run alone", "run", c.Run, "agent_type", run.AgentType)
+		}
+		return store.Run{}, false
+	}
+	return run, true
 }
 
 // delayed reports whether a claimable run waits out its retry delay. A
@@ -277,6 +396,7 @@ func (w *watcher) cancelRequested(ctx context.Context, run string) bool {
 func (w *watcher) done(r *result, shuttingDown bool) {
 	instance := r.Instance
 	delete(w.inflight, instance)
+	w.slots.release()
 	w.locks.unlock(instance)
 	if r.Fatal {
 		w.fatal = true
