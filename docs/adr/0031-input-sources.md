@@ -1,6 +1,6 @@
 # 0031. Input sources
 
-- **Status:** Proposed
+- **Status:** Proposed; amended by ADR-0032
 - **Date:** 2026-12-02
 
 ## Context

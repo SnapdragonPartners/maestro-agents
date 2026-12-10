@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -98,6 +99,23 @@ func WithLegacyArtifactLinks(refs func(ctx context.Context, r store.Reader, inst
 // which a legacy store still fails to open with [ErrMigrationRequired].
 func WithArtifactOwners(owners map[string][]string) Option {
 	return func(c *config) { c.links.Owners = owners }
+}
+
+// Empty reports whether a store this package opened holds no run, object,
+// artifact, trigger or telemetry record, nor any instance record but an
+// ownership record: one just created, or one where an instance was
+// claimed and nothing committed (ADR 0032, item 8). It is judged under
+// the store's lock, which the store holds while it is open. Any other
+// store is an error wrapping store.ErrInvalid.
+func Empty(ctx context.Context, s store.Store) (bool, error) {
+	e, ok := s.(*storecore.Engine)
+	if ok {
+		_, ok = e.Backend().(*backend)
+	}
+	if !ok {
+		return false, fmt.Errorf("%w: not a file store", store.ErrInvalid)
+	}
+	return e.Empty(ctx) //nolint:wrapcheck // the engine's errors are the store's
 }
 
 // errUnsupported refuses to open a file store where this package cannot
@@ -225,15 +243,56 @@ func (b *backend) fail(point string) error {
 
 func local(p string) string { return filepath.FromSlash(p) }
 
+// Read reads a record only if it is a regular file (openRecord), so a
+// FIFO or link in the store's directory never blocks or redirects a read
+// made under the engine's lock.
 func (b *backend) Read(p string) ([]byte, bool, error) {
-	data, err := b.root.ReadFile(local(p))
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, false, nil
+	f, ok, err := b.openRecord(p)
+	if err != nil || !ok {
+		return nil, ok, err
 	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(f)
 	if err != nil {
 		return nil, false, fmt.Errorf("filestore: read %s: %w", p, err)
 	}
 	return data, true, nil
+}
+
+// Open implements storecore.Opener: an artifact's content streams from its
+// file (ADR 0032, item 12), opened only if it is a regular file: never
+// through a final symbolic link (os.Root follows one even with
+// O_NOFOLLOW, so the name is looked up first and the descriptor must be
+// that file) and never blocking on a FIFO while the engine's lock is
+// held.
+func (b *backend) Open(p string) (io.ReadCloser, bool, error) {
+	return b.openRecord(p)
+}
+
+// openRecord opens a store file for reading only if it is a regular file:
+// looked up without following a link, opened without blocking, and the
+// descriptor checked to be the file looked up. A missing file is ok false.
+func (b *backend) openRecord(p string) (*os.File, bool, error) {
+	fi, err := b.root.Lstat(local(p))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("filestore: open %s: %w", p, err)
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, false, fmt.Errorf("filestore: open %s: not a regular file", p)
+	}
+	f, err := b.root.OpenFile(local(p), os.O_RDONLY|openNonblock, 0)
+	if err != nil {
+		return nil, false, fmt.Errorf("filestore: open %s: %w", p, err)
+	}
+	got, err := f.Stat()
+	if err != nil || !got.Mode().IsRegular() || !os.SameFile(fi, got) {
+		_ = f.Close()
+		return nil, false, fmt.Errorf("filestore: open %s: not the regular file looked up", p)
+	}
+	return f, true, nil
 }
 
 func (b *backend) List(dir string) ([]string, error) {

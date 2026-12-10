@@ -62,11 +62,12 @@ template.
 | [0021](0021-review-writes-approval-and-export.md) | Review writes, approval and export | Amended by ADR-0022, ADR-0023, ADR-0030; host items here, review and export moved to morris-agents (addepar ADR 0005) |
 | [0022](0022-the-review-ui.md) | The review UI: `addepar serve` | Accepted; `Host.Watch` and items 5 to 8 here, review UI moved to morris-agents (addepar ADR 0006) |
 | [0023](0023-public-strictjson-and-regularfile.md) | Public `strictjson` and `regularfile` for agents in other modules | Amended by ADR-0031 |
-| [0024](0024-the-external-contract.md) | The external contract | Proposed; amended by ADR-0026, ADR-0027, ADR-0028, ADR-0029, ADR-0030, ADR-0031 |
+| [0024](0024-the-external-contract.md) | The external contract | Proposed; amended by ADR-0026, ADR-0027, ADR-0028, ADR-0029, ADR-0030, ADR-0031, ADR-0032 |
 | [0025](0025-mcp-served-tools.md) | MCP-served tools | Proposed |
 | [0026](0026-the-store-wire-form.md) | The store's wire form | Proposed; amended by ADR-0028, ADR-0029, ADR-0030 |
 | [0027](0027-the-postgres-store.md) | The Postgres store | Proposed; amended by ADR-0028 |
-| [0028](0028-artifact-blobs-and-uploads.md) | Artifact content in a blob backend, and streamed uploads | Proposed; amended by ADR-0029 |
+| [0028](0028-artifact-blobs-and-uploads.md) | Artifact content in a blob backend, and streamed uploads | Proposed; amended by ADR-0029, ADR-0032 |
 | [0029](0029-published-artifacts.md) | Published artifacts | Proposed |
 | [0030](0030-requests-responses-and-display-blocks.md) | Requests, responses and display blocks | Proposed |
-| [0031](0031-input-sources.md) | Input sources | Proposed |
+| [0031](0031-input-sources.md) | Input sources | Proposed; amended by ADR-0032 |
+| [0032](0032-the-app-host-and-bundles.md) | The app host and bundles | Proposed |

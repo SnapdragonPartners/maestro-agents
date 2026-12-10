@@ -23,7 +23,9 @@ import (
 // publication links it; a publication no commit carries (one made in Init
 // or a Prompt, say) is never published, and the store's sweep removes its
 // upload (ADR 0028). Agent code never names a namespace: the host assigns
-// one per run, and the runtime refuses an operation outside it.
+// one per run, and the runtime refuses an operation outside it. Nor does
+// it see a host path: OpenInput reads the run's trigger input by its
+// reference, through the host's input source (ADR 0031).
 type Env struct {
 	reader store.Reader
 	// uploader is the run's store if it is a store.Uploader, and fence

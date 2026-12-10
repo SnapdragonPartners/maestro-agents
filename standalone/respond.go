@@ -54,6 +54,18 @@ func (h *host) respond(ctx context.Context, a Answer) (Report, error) {
 	case !h.submitted[req.Handler]:
 		return Report{}, fmt.Errorf("%w: request %q's handler %q is not one the program submits", ErrInvalid, req.ID, req.Handler)
 	}
+	// The app host never answers a request left open by a run it does not
+	// serve (another configuration's, or a removed agent's) (ADR 0032,
+	// item 10). ADR 0017's host keeps its behavior: its handler answers.
+	if h.agents != nil {
+		run, rerr := h.st.Run(ctx, req.Run)
+		switch {
+		case rerr != nil:
+			return Report{}, fmt.Errorf("standalone: read request %q's run: %w", a.Request, rerr)
+		case !h.serves(run.Instance, run.AgentType):
+			return Report{}, fmt.Errorf("%w: request %q's run %s is not one this host serves", ErrInvalid, req.ID, run.ID)
+		}
+	}
 	// A request already answered reports its handler's run, whatever this
 	// answer holds (submit checks again under the lock before making one).
 	if rep, ok, aerr := h.answered(ctx, &req); aerr != nil || ok {
@@ -63,7 +75,7 @@ func (h *host) respond(ctx context.Context, a Answer) (Report, error) {
 		return Report{}, fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
 	payload, err := json.Marshal(agent.Response{
-		Request: req, Value: a.Value, By: h.cfg.Principal, At: h.now().UTC(), Operator: a.Operator,
+		Request: req, Value: a.Value, By: h.principal(), At: h.now().UTC(), Operator: a.Operator,
 	})
 	if err != nil {
 		return Report{}, fmt.Errorf("%w: encode the response: %w", ErrInvalid, err)
@@ -78,5 +90,11 @@ func (h *host) answered(ctx context.Context, req *agent.Request) (Report, bool, 
 		return Report{}, false, fmt.Errorf("standalone: waiting for instance %s: %w", req.Instance, err)
 	}
 	defer h.locks.unlock(req.Instance)
+	// existingRun may drain the handler's run: the app host's admission,
+	// lock then slot (ADR 0032, item 4).
+	if err := h.slots.acquire(ctx); err != nil {
+		return Report{}, false, fmt.Errorf("standalone: waiting for an activation slot: %w", err)
+	}
+	defer h.slots.release()
 	return h.existingRun(ctx, &Submission{AgentType: req.Handler, Instance: req.Instance, TriggerID: req.ID})
 }

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"sync"
 	"testing"
@@ -37,6 +38,7 @@ func cases() []testCase {
 		{name: "UpdateRun", fn: testUpdateRun},
 		{name: "Artifacts", fn: testArtifacts},
 		{name: "ArtifactLinks", fn: testArtifactLinks},
+		{name: "OpenArtifact", fn: testOpenArtifact},
 		{name: "Objects", fn: testObjects},
 		{name: "ObjectVersionsNeverRepeat", fn: testObjectVersionsNeverRepeat},
 		{name: "DeleteAndRecreateInOneCommit", fn: testDeleteAndRecreateInOneCommit},
@@ -461,6 +463,49 @@ func testArtifacts(t testing.TB, h Harness) {
 	}
 	if _, _, err := e.s.Artifact(ctx, "", d); !errors.Is(err, store.ErrInvalid) {
 		t.Fatalf("Artifact(empty instance) = %v, want ErrInvalid", err)
+	}
+}
+
+// testOpenArtifact checks store.ArtifactOpener, for a store that is one
+// (ADR 0028; ADR 0032, item 12): the content streams whole, with
+// Artifact's metadata and link rule.
+func testOpenArtifact(t testing.TB, h Harness) {
+	e := setup(t, h)
+	op, ok := e.s.(store.ArtifactOpener)
+	if !ok {
+		t.Skip("store is not a store.ArtifactOpener")
+	}
+	ctx := context.Background()
+	content := bytes.Repeat([]byte("streamed artifact "), 4096)
+	d := digest(content)
+	commit(t, e.s, e.own.Fence(), store.PutArtifactOp(store.Artifact{Digest: d, MediaType: "text/plain", Content: content}))
+	meta, rc, err := op.OpenArtifact(ctx, instance, d)
+	if err != nil {
+		t.Fatalf("OpenArtifact = %v", err)
+	}
+	got, err := io.ReadAll(rc)
+	_ = rc.Close()
+	want := store.ArtifactMeta{Digest: d, MediaType: "text/plain", Size: int64(len(content))}
+	if err != nil || !bytes.Equal(got, content) || meta != want {
+		t.Fatalf("OpenArtifact read %d bytes, %+v, %v; want %+v", len(got), meta, err, want)
+	}
+	empty := digest(nil)
+	commit(t, e.s, e.own.Fence(), store.PutArtifactOp(store.Artifact{Digest: empty, MediaType: "text/plain"}))
+	if _, rc, err := op.OpenArtifact(ctx, instance, empty); err != nil {
+		t.Fatalf("OpenArtifact(empty) = %v", err)
+	} else if got, err := io.ReadAll(rc); err != nil || len(got) != 0 {
+		t.Fatalf("OpenArtifact(empty) read %q, %v", got, err)
+	} else {
+		_ = rc.Close()
+	}
+	if _, _, err := op.OpenArtifact(ctx, "inst-unknown", d); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("OpenArtifact(unlinked instance) = %v, want ErrNotFound", err)
+	}
+	if _, _, err := op.OpenArtifact(ctx, instance, digest([]byte("never"))); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("OpenArtifact(never stored) = %v, want ErrNotFound", err)
+	}
+	if _, _, err := op.OpenArtifact(ctx, instance, "../etc/passwd"); !errors.Is(err, store.ErrInvalid) {
+		t.Fatalf("OpenArtifact(bad digest) = %v, want ErrInvalid", err)
 	}
 }
 
