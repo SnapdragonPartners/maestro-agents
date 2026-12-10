@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -98,6 +99,20 @@ func WithLegacyArtifactLinks(refs func(ctx context.Context, r store.Reader, inst
 // which a legacy store still fails to open with [ErrMigrationRequired].
 func WithArtifactOwners(owners map[string][]string) Option {
 	return func(c *config) { c.links.Owners = owners }
+}
+
+// Empty reports whether a store this package opened holds no run, object,
+// artifact, trigger or telemetry record, nor any instance record but an
+// ownership record: one just created, or one where an instance was
+// claimed and nothing committed (ADR 0032, item 8). It is judged under
+// the store's lock, which the store holds while it is open. Any other
+// store is an error wrapping store.ErrInvalid.
+func Empty(ctx context.Context, s store.Store) (bool, error) {
+	e, ok := s.(*storecore.Engine)
+	if !ok {
+		return false, fmt.Errorf("%w: not a file store", store.ErrInvalid)
+	}
+	return e.Empty(ctx) //nolint:wrapcheck // the engine's errors are the store's
 }
 
 // errUnsupported refuses to open a file store where this package cannot
@@ -234,6 +249,19 @@ func (b *backend) Read(p string) ([]byte, bool, error) {
 		return nil, false, fmt.Errorf("filestore: read %s: %w", p, err)
 	}
 	return data, true, nil
+}
+
+// Open implements storecore.Opener: an artifact's content streams from its
+// file (ADR 0032, item 12).
+func (b *backend) Open(p string) (io.ReadCloser, bool, error) {
+	f, err := b.root.Open(local(p))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("filestore: open %s: %w", p, err)
+	}
+	return f, true, nil
 }
 
 func (b *backend) List(dir string) ([]string, error) {
