@@ -52,8 +52,8 @@ func TestEmpty(t *testing.T) {
 	if !empty(t, s) {
 		t.Fatal("a claim and release made the store not empty")
 	}
-	if _, err := Empty(ctx, memstore.New()); err != nil {
-		t.Fatalf("Empty(memory store) = %v; the engine is the same", err)
+	if _, err := Empty(ctx, memstore.New()); !errors.Is(err, store.ErrInvalid) {
+		t.Fatalf("Empty(memory store) = %v, want ErrInvalid: the engine is shared, the backend is not", err)
 	}
 	if _, err := Empty(ctx, noEngine{s}); !errors.Is(err, store.ErrInvalid) {
 		t.Fatalf("Empty(another store) = %v, want ErrInvalid", err)

@@ -283,6 +283,11 @@ func resolveAgent(p *Program, types map[string]bundleAgent, name string, e *Agen
 	if err := checkAgentName(name); err != nil {
 		add("name: %q %v", name, err)
 	}
+	if e.Environment != nil {
+		// Parsing refuses it too; a configuration built in Go meets it
+		// here (ADR 0032, item 6).
+		add("environment is reserved for execution environments (#56)")
+	}
 	ba, known := types[e.AgentType]
 	switch {
 	case e.AgentType == "":

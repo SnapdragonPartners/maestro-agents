@@ -332,7 +332,8 @@ func (w *watcher) dispatch(ctx context.Context) {
 		if w.inflight[c.Instance] || w.refused[c.Run] {
 			continue
 		}
-		if w.delayed(ctx, c, now) {
+		wait, expedite := w.delayed(ctx, c, now)
+		if wait {
 			continue
 		}
 		run, ok := w.claimableRun(ctx, c)
@@ -350,6 +351,11 @@ func (w *watcher) dispatch(ctx context.Context) {
 			// item 4): try again at the next tick.
 			w.locks.unlock(c.Instance)
 			return
+		}
+		if expedite {
+			// Spent only once the activation starts: a run left waiting
+			// for a lock or a slot keeps its bypass (ADR 0024, item 6).
+			w.expedited[c.Run] = true
 		}
 		w.inflight[c.Instance] = true
 		go func() { w.results <- w.activate(ctx, &run) }()
@@ -377,19 +383,20 @@ func (w *watcher) claimableRun(ctx context.Context, c store.Claimable) (store.Ru
 	return run, true
 }
 
-// delayed reports whether a claimable run waits out its retry delay. A
-// run with a cancel request is claimed past it once (ADR 0024, item 6);
-// after that the delay holds, so a cancellation that keeps failing backs
-// off like any other activation (Codex round 1 on 85a8abb).
-func (w *watcher) delayed(ctx context.Context, c store.Claimable, now time.Time) bool {
+// delayed reports whether a claimable run waits out its retry delay, and
+// whether it is claimed past it for a cancel request. Such a run is
+// claimed past it once (ADR 0024, item 6), the bypass spent when its
+// activation starts; after that the delay holds, so a cancellation that
+// keeps failing backs off like any other activation (Codex round 1 on
+// 85a8abb).
+func (w *watcher) delayed(ctx context.Context, c store.Claimable, now time.Time) (wait, expedite bool) {
 	if !now.Before(w.notBefore[c.Instance]) {
-		return false
+		return false, false
 	}
 	if w.expedited[c.Run] || !w.cancelRequested(ctx, c.Run) {
-		return true
+		return true, false
 	}
-	w.expedited[c.Run] = true
-	return false
+	return false, true
 }
 
 // cancelRequested reports whether a run has a cancel request: such a run

@@ -84,7 +84,7 @@ func newSinkFixture(t *testing.T, contents ...string) *sinkFixture {
 	return &sinkFixture{sink: &outputSink{w: w, link: rootLink, logger: slog.New(slog.DiscardHandler)}, st: st, dir: dir}
 }
 
-func (f *sinkFixture) place(t *testing.T, name, content string, taken map[string]bool) {
+func (f *sinkFixture) place(t *testing.T, name, content string, taken *takenSet) {
 	t.Helper()
 	art := agent.ArtifactStatus{Name: name, Digest: sum(content), Size: int64(len(content))}
 	op, _ := f.st.(store.ArtifactOpener)
@@ -120,7 +120,7 @@ func TestOutputCollisions(t *testing.T) {
 			if name == "same bytes too" {
 				writeFile(t, out("d.csv"), "mine")
 			}
-			f.place(t, tc.publication, "mine", map[string]bool{})
+			f.place(t, tc.publication, "mine", &takenSet{names: map[string]bool{}})
 			if !fileIs(out(tc.want), "mine")() {
 				t.Fatalf("%s does not hold the publication", tc.want)
 			}
@@ -160,7 +160,7 @@ func TestOutputManyLongNames(t *testing.T) {
 	}
 	f := newSinkFixture(t, contents...)
 	long := strings.Repeat("n", 300) + ".txt"
-	taken := map[string]bool{}
+	taken := &takenSet{names: map[string]bool{}}
 	for _, c := range contents {
 		f.place(t, long, c, taken)
 	}

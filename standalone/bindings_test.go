@@ -189,10 +189,10 @@ func TestBindingsRetiredFolderByIdentity(t *testing.T) {
 	}
 	agents := []resolvedAgent{{name: "new", namespace: "new", agentType: "reader", displayName: "New"}}
 	same := func(_, _ fs.FileInfo) bool { return true }
-	if _, err := bindAgents(context.Background(), st, w, agents, "test", same); !errors.Is(err, errBindings) || !strings.Contains(err.Error(), `agent "old"'s folder "Old"`) {
+	if err := bindAgents(context.Background(), st, w, agents, "test", same); !errors.Is(err, errBindings) || !strings.Contains(err.Error(), `agent "old"'s folder "Old"`) {
 		t.Fatalf("bindAgents = %v", err)
 	}
-	if _, err := bindAgents(context.Background(), st, w, agents, "test", os.SameFile); err != nil {
+	if err := bindAgents(context.Background(), st, w, agents, "test", os.SameFile); err != nil {
 		t.Fatalf("distinct folders: %v", err)
 	}
 }

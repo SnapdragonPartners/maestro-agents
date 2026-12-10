@@ -528,3 +528,7 @@ func link(t *tx, inst, digest string) error {
 	}
 	return t.putJSON(linkPath(inst, digest), linkFile{})
 }
+
+// Backend is the engine's backend, for a store package to tell its own
+// engines apart.
+func (e *Engine) Backend() Backend { return e.b }

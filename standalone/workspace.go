@@ -163,8 +163,13 @@ func openWorkspace(ctx context.Context, p *AppProgram, w *os.Root, abs string, c
 	if err = credentialsOutside(cfg.Credentials.File, abs); err != nil {
 		return nil, err
 	}
-	if err = ensureDir(w, workspaceHidden); err != nil {
-		return nil, fmt.Errorf("standalone: %w", err)
+	// The store's folder is checked through the root before the file
+	// store, which works by path, opens it: never a link out of the
+	// workspace.
+	for _, d := range []string{workspaceHidden, workspaceStore} {
+		if err = ensureDir(w, d); err != nil {
+			return nil, fmt.Errorf("standalone: %w", err)
+		}
 	}
 	h, cleanup, err := setupCore(r.prog, &cfg.SharedConfig, stderr, func() error { return nil },
 		func() (store.Store, error) { //nolint:contextcheck // filestore.Open takes no context
@@ -176,7 +181,10 @@ func openWorkspace(ctx context.Context, p *AppProgram, w *os.Root, abs string, c
 	if _, ok := h.st.(store.ArtifactOpener); !ok {
 		return nil, errors.New("standalone: the store does not stream artifacts, which copying outputs needs")
 	}
-	b, err := bindAgents(ctx, h.st, w, r.agents, h.owner, os.SameFile)
+	// Bindings are checked, then the layout made and checked, and only
+	// then are new bindings committed: an open that fails reserves
+	// nothing.
+	b, commit, err := checkBindings(ctx, h.st, w, r.agents, os.SameFile)
 	if err != nil {
 		return nil, fmt.Errorf("standalone: %w", err)
 	}
@@ -184,6 +192,10 @@ func openWorkspace(ctx context.Context, p *AppProgram, w *os.Root, abs string, c
 	if err = ws.layout(r, b, rootLink); err != nil {
 		closeInboxes(h)
 		return nil, err
+	}
+	if err = commit(h.owner); err != nil {
+		closeInboxes(h)
+		return nil, fmt.Errorf("standalone: %w", err)
 	}
 	ws.cleanup = func() {
 		cleanup()
@@ -211,12 +223,7 @@ func (ws *Workspace) layout(r *resolved, b *bindings, link func(*os.Root, string
 	for i := range r.agents {
 		ra := &r.agents[i]
 		inbox, outbox := path.Join(ra.displayName, inboxFolder), path.Join(ra.displayName, outputsFolder)
-		for _, d := range []string{ra.displayName, inbox, outbox} {
-			if err := ensureDir(w, d); err != nil {
-				return fmt.Errorf("standalone: agents.%s: %w", ra.name, err)
-			}
-		}
-		fi, err := w.Lstat(ra.displayName)
+		fi, err := prepareFolders(w, ra.displayName, link)
 		if err != nil {
 			return fmt.Errorf("standalone: agents.%s: %w", ra.name, err)
 		}
@@ -226,14 +233,6 @@ func (ws *Workspace) layout(r *resolved, b *bindings, link func(*os.Root, string
 			}
 		}
 		folders = append(folders, seen{fi, ra.name})
-		in, _ := w.Lstat(inbox)
-		out, _ := w.Lstat(outbox)
-		if in == nil || out == nil || os.SameFile(in, out) {
-			return fmt.Errorf("standalone: agents.%s: its Inbox and Outputs must be different folders", ra.name)
-		}
-		if err = probeLinks(w, outbox, link); err != nil {
-			return fmt.Errorf("standalone: agents.%s: %w", ra.name, err)
-		}
 		root, err := w.OpenRoot(inbox)
 		if err != nil {
 			return fmt.Errorf("standalone: agents.%s: open the inbox: %w", ra.name, err)
@@ -253,8 +252,42 @@ func (ws *Workspace) layout(r *resolved, b *bindings, link func(*os.Root, string
 			return fmt.Errorf("standalone: %w", err)
 		}
 	}
+	for _, d := range []string{sink.pendingDir(), sink.copiedDir()} {
+		if err := reclaimTemps(w, d); err != nil {
+			return fmt.Errorf("standalone: %w", err)
+		}
+	}
 	h.sink = sink
 	return nil
+}
+
+// prepareFolders makes and checks an agent's folder, Inbox and Outputs:
+// directories, never links; Inbox and Outputs different; Outputs cleared
+// of an interrupted copy's temporary files and able to take hard links.
+// It returns the agent's folder's information.
+func prepareFolders(w *os.Root, display string, link func(*os.Root, string, string) error) (fs.FileInfo, error) {
+	inbox, outbox := path.Join(display, inboxFolder), path.Join(display, outputsFolder)
+	for _, d := range []string{display, inbox, outbox} {
+		if err := ensureDir(w, d); err != nil {
+			return nil, err
+		}
+	}
+	in, ierr := w.Lstat(inbox)
+	out, oerr := w.Lstat(outbox)
+	if ierr != nil || oerr != nil || os.SameFile(in, out) {
+		return nil, errors.New("its Inbox and Outputs must be different folders")
+	}
+	if err := reclaimTemps(w, outbox); err != nil {
+		return nil, err
+	}
+	if err := probeLinks(w, outbox, link); err != nil {
+		return nil, err
+	}
+	fi, err := w.Lstat(display)
+	if err != nil {
+		return nil, fmt.Errorf("check %s: %w", display, err)
+	}
+	return fi, nil
 }
 
 func closeInboxes(h *host) {
@@ -268,30 +301,52 @@ func closeInboxes(h *host) {
 // credentialsOutside refuses a secrets file inside the workspace, with
 // symbolic links resolved (ADR 0032, item 5): the model key is never in
 // it, so copying a workspace never carries it.
+//
+// Containment is judged by directory identity, not spelling, so another
+// spelling of the workspace on a case- or normalization-insensitive volume
+// is caught: every directory the file's path resolves through, links
+// followed as the loader's open follows them, is compared with the
+// workspace (os.SameFile).
 func credentialsOutside(file, workspace string) error {
 	if file == "" {
 		return nil
 	}
-	target := resolveExisting(file)
-	ws := resolveExisting(workspace)
-	rel, err := filepath.Rel(ws, target)
-	if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return fmt.Errorf("standalone: credentials.file %s is inside the workspace; the model key must be kept outside it", file)
+	wsInfo, err := os.Stat(workspace)
+	if err != nil {
+		return fmt.Errorf("standalone: workspace: %w", err)
 	}
-	return nil
+	for p := resolvedParent(file); ; p = filepath.Dir(p) {
+		if fi, err := os.Stat(p); err == nil && os.SameFile(fi, wsInfo) {
+			return fmt.Errorf("standalone: credentials.file %s is inside the workspace; the model key must be kept outside it", file)
+		}
+		if filepath.Dir(p) == p {
+			return nil
+		}
+	}
 }
 
-// resolveExisting resolves symbolic links in p's longest existing prefix.
-func resolveExisting(p string) string {
-	p = filepath.Clean(p)
-	if r, err := filepath.EvalSymlinks(p); err == nil {
-		return r
+// resolvedParent is the directory a file's path opens it in, symbolic
+// links resolved as an open resolves them: the file itself if it is a
+// link resolves to its target's directory. Components are resolved
+// before any ".." after them, as the kernel does.
+func resolvedParent(file string) string {
+	if r, err := filepath.EvalSymlinks(file); err == nil {
+		return filepath.Dir(r)
 	}
-	parent := filepath.Dir(p)
-	if parent == p {
-		return p
+	// The file is absent (the loader will say so): the longest prefix of
+	// its path that resolves, cut textually component by component
+	// (filepath.Dir would clean a ".." away before a link it follows is
+	// resolved). An absent folder is judged by the folder it would be in.
+	for p := file; ; {
+		i := strings.LastIndexByte(p, filepath.Separator)
+		if i <= 0 {
+			return string(filepath.Separator)
+		}
+		p = p[:i]
+		if r, err := filepath.EvalSymlinks(p); err == nil {
+			return r
+		}
 	}
-	return filepath.Join(resolveExisting(parent), filepath.Base(p))
 }
 
 // Run watches every agent's inbox and runs the scheduler until ctx ends

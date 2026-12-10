@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"strings"
 )
 
 // The workspace's file I/O (ADR 0032, items 7, 9 and 11): every operation
@@ -17,32 +18,35 @@ import (
 // before anything relies on it. Within the workspace these are sanity
 // checks, not guarantees against its own user (the ADR's threat model).
 
+// tempPrefix starts every temporary file the host makes in the workspace.
+const tempPrefix = ".tmp-"
+
 // workspaceDirPerm is the mode of every directory the host creates.
 const workspaceDirPerm = 0o700
 
 // ensureDir makes rel a directory under w, creating it owner-only if
-// absent and syncing its parent, and refuses one that exists as anything
-// else, a symbolic link included.
+// absent, and refuses one that exists as anything else, a symbolic link
+// included. It syncs the directory and its parent whether it created it
+// or found it, so one an interrupted open created and never synced is
+// durable before anything relies on it (as filestore's createRoot does).
 func ensureDir(w *os.Root, rel string) error {
 	fi, err := w.Lstat(rel)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
+	if errors.Is(err, fs.ErrNotExist) {
 		if err = w.Mkdir(rel, workspaceDirPerm); err != nil && !errors.Is(err, fs.ErrExist) {
 			return fmt.Errorf("create %s: %w", rel, err)
 		}
-		if fi, err = w.Lstat(rel); err != nil {
-			return fmt.Errorf("check %s: %w", rel, err)
-		}
-		if err = syncDir(w, path.Dir(rel)); err != nil {
-			return err
-		}
-	case err != nil:
+		fi, err = w.Lstat(rel)
+	}
+	if err != nil {
 		return fmt.Errorf("check %s: %w", rel, err)
 	}
 	if fi.Mode()&fs.ModeSymlink != 0 || !fi.IsDir() {
 		return fmt.Errorf("%s is not a directory (a symbolic link is refused)", rel)
 	}
-	return nil
+	if err = syncDir(w, rel); err != nil {
+		return err
+	}
+	return syncDir(w, path.Dir(rel))
 }
 
 // syncDir syncs a directory under w, so the entries made in it survive a
@@ -66,7 +70,7 @@ func syncDir(w *os.Root, rel string) error {
 func tempName(dir string) string {
 	var b [8]byte
 	_, _ = rand.Read(b[:])
-	return path.Join(dir, ".tmp-"+hex.EncodeToString(b[:]))
+	return path.Join(dir, tempPrefix+hex.EncodeToString(b[:]))
 }
 
 // atomicWrite writes data to dir/name under w so no reader ever sees it
@@ -123,3 +127,31 @@ func probeLinks(w *os.Root, dir string, link func(r *os.Root, oldname, newname s
 
 // rootLink is os.Root.Link, the probe's and the copy's default.
 func rootLink(r *os.Root, oldname, newname string) error { return r.Link(oldname, newname) } //nolint:wrapcheck // the caller names the files
+
+// reclaimTemps removes the temporary dotfiles a process stopped mid-copy
+// or mid-write left in dir (ADR 0032, item 11). The caller holds the
+// store's lock, so no other host is writing there.
+func reclaimTemps(w *os.Root, dir string) error {
+	d, err := w.Open(dir)
+	if err != nil {
+		return fmt.Errorf("open %s: %w", dir, err)
+	}
+	names, err := d.Readdirnames(-1)
+	_ = d.Close()
+	if err != nil {
+		return fmt.Errorf("list %s: %w", dir, err)
+	}
+	for _, n := range names {
+		if !strings.HasPrefix(n, tempPrefix) {
+			continue
+		}
+		p := path.Join(dir, n)
+		if fi, err := w.Lstat(p); err != nil || !fi.Mode().IsRegular() {
+			continue // not one of ours
+		}
+		if err := w.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("remove %s: %w", p, err)
+		}
+	}
+	return nil
+}

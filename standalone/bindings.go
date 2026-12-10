@@ -50,10 +50,22 @@ var errBindings = errors.New("the workspace's store binds its agents otherwise")
 // store without one is accepted only if new (filestore.Empty), and an
 // agent getting its first binding must have an empty inbox. sameFile is
 // os.SameFile, replaced in tests.
-func bindAgents(ctx context.Context, st store.Store, w *os.Root, agents []resolvedAgent, owner string, sameFile func(a, b fs.FileInfo) bool) (*bindings, error) {
+func bindAgents(ctx context.Context, st store.Store, w *os.Root, agents []resolvedAgent, owner string, sameFile func(a, b fs.FileInfo) bool) error {
+	_, commit, err := checkBindings(ctx, st, w, agents, sameFile)
+	if err != nil {
+		return err
+	}
+	return commit(owner)
+}
+
+// checkBindings is bindAgents without the write: it returns the record
+// with the new agents added and a commit that writes it (a no-op when
+// nothing is new), so the caller can check the layout first and bind
+// nothing for an open that fails (ADR 0032, item 8).
+func checkBindings(ctx context.Context, st store.Store, w *os.Root, agents []resolvedAgent, sameFile func(a, b fs.FileInfo) bool) (*bindings, func(owner string) error, error) {
 	b, version, found, err := loadBindings(ctx, st)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var errs []error
 	added := make([]string, 0, len(agents))
@@ -69,10 +81,10 @@ func bindAgents(ctx context.Context, st store.Store, w *os.Root, agents []resolv
 		added = append(added, a.name)
 	}
 	if err := errors.Join(errs...); err != nil {
-		return nil, fmt.Errorf("%w:\n%w", errBindings, err)
+		return nil, nil, fmt.Errorf("%w:\n%w", errBindings, err)
 	}
 	if found && len(added) == 0 {
-		return b, nil
+		return b, func(string) error { return nil }, nil
 	}
 	for i := range agents {
 		a := &agents[i]
@@ -80,10 +92,7 @@ func bindAgents(ctx context.Context, st store.Store, w *os.Root, agents []resolv
 			b.Agents[a.name] = binding{Namespace: a.namespace, AgentType: a.agentType, DisplayName: a.displayName}
 		}
 	}
-	if err := writeBindings(ctx, st, b, version, owner); err != nil {
-		return nil, err
-	}
-	return b, nil
+	return b, func(owner string) error { return writeBindings(ctx, st, b, version, owner) }, nil
 }
 
 // loadBindings reads the store's bindings and their version; a store with

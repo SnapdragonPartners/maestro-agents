@@ -54,15 +54,17 @@ func (h *host) respond(ctx context.Context, a Answer) (Report, error) {
 	case !h.submitted[req.Handler]:
 		return Report{}, fmt.Errorf("%w: request %q's handler %q is not one the program submits", ErrInvalid, req.ID, req.Handler)
 	}
-	// A request left open by a run this host does not serve (another
-	// configuration's, or an agent's whose type has changed) is never
-	// answered under this one (ADR 0032, item 10).
-	run, err := h.st.Run(ctx, req.Run)
-	switch {
-	case err != nil:
-		return Report{}, fmt.Errorf("standalone: read request %q's run: %w", a.Request, err)
-	case !h.serves(run.Instance, run.AgentType):
-		return Report{}, fmt.Errorf("%w: request %q's run %s is not one this host serves", ErrInvalid, req.ID, run.ID)
+	// The app host never answers a request left open by a run it does not
+	// serve (another configuration's, or a removed agent's) (ADR 0032,
+	// item 10). ADR 0017's host keeps its behavior: its handler answers.
+	if h.agents != nil {
+		run, rerr := h.st.Run(ctx, req.Run)
+		switch {
+		case rerr != nil:
+			return Report{}, fmt.Errorf("standalone: read request %q's run: %w", a.Request, rerr)
+		case !h.serves(run.Instance, run.AgentType):
+			return Report{}, fmt.Errorf("%w: request %q's run %s is not one this host serves", ErrInvalid, req.ID, run.ID)
+		}
 	}
 	// A request already answered reports its handler's run, whatever this
 	// answer holds (submit checks again under the lock before making one).

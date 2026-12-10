@@ -63,16 +63,30 @@ func ledgerName(run string) string {
 func (o *outputSink) pendingDir() string { return path.Join(o.ledger, "pending") }
 func (o *outputSink) copiedDir() string  { return path.Join(o.ledger, "copied") }
 
-// copied reports whether the run is recorded as copied.
+// copied reports whether the run is recorded as copied: by a regular file
+// holding this run's entry, its directory synced before it is trusted
+// (atomicWrite may have failed at that sync), so a marker a crash could
+// still lose never ends the run's copy. Anything else at the marker's
+// name is an error, and the run stays pending.
 func (o *outputSink) copied(run string) (bool, error) {
-	_, err := o.w.Lstat(path.Join(o.copiedDir(), ledgerName(run)))
-	switch {
-	case err == nil:
-		return true, nil
-	case errors.Is(err, fs.ErrNotExist):
+	name := path.Join(o.copiedDir(), ledgerName(run))
+	f, err := openInRoot(o.w, name)
+	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	}
-	return false, fmt.Errorf("read the outputs ledger: %w", err)
+	if err != nil {
+		return false, fmt.Errorf("read the outputs ledger: %w", err)
+	}
+	data, err := readLimited(f, maxConfigBytes)
+	_ = f.Close()
+	var e ledgerEntry
+	if err != nil || json.Unmarshal(data, &e) != nil || e.Run != run {
+		return false, fmt.Errorf("the outputs ledger's copied entry for run %s does not decode", run)
+	}
+	if err := syncDir(o.w, o.copiedDir()); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // recordPending records a run about to be created as pending, unless it
@@ -123,7 +137,7 @@ func (o *outputSink) copyRun(ctx context.Context, h *host, run *store.Run) error
 	if !ok {
 		return errors.New("the store does not stream artifacts")
 	}
-	taken := map[string]bool{}
+	taken := &takenSet{names: map[string]bool{}}
 	for _, art := range status.Artifacts {
 		if err = o.place(ctx, opener, dir, run.Instance, &art, taken); err != nil {
 			return fmt.Errorf("copy %q of run %s: %w", art.Name, run.ID, err)
@@ -145,11 +159,39 @@ func (o *outputSink) copyRun(ctx context.Context, h *host, run *store.Run) error
 	return removeSynced(o.w, o.pendingDir(), ledgerName(run.ID))
 }
 
+// takenSet is the destinations a run's earlier publications took in this
+// copy, by name and by file identity: on a case- or
+// normalization-insensitive volume two names can be one file.
+type takenSet struct {
+	names map[string]bool
+	files []fs.FileInfo
+}
+
+func (t *takenSet) has(fi fs.FileInfo) bool {
+	for _, f := range t.files {
+		if os.SameFile(f, fi) {
+			return true
+		}
+	}
+	return false
+}
+
+// take records a destination, by its name and the file now there.
+func (o *outputSink) take(t *takenSet, name, target string) error {
+	fi, err := o.w.Lstat(target)
+	if err != nil {
+		return fmt.Errorf("check %s: %w", target, err)
+	}
+	t.names[name] = true
+	t.files = append(t.files, fi)
+	return nil
+}
+
 // place puts one publication into dir at the first of its candidate names
 // that is free (linked from a temporary copy, never replacing anything)
 // or holds its bytes already (synced, then counted as copied), skipping
-// a name an earlier publication of the run took.
-func (o *outputSink) place(ctx context.Context, opener store.ArtifactOpener, dir, instance string, art *agent.ArtifactStatus, taken map[string]bool) error {
+// a destination an earlier publication of the run took.
+func (o *outputSink) place(ctx context.Context, opener store.ArtifactOpener, dir, instance string, art *agent.ArtifactStatus, taken *takenSet) error {
 	tmp := ""
 	defer func() {
 		if tmp != "" {
@@ -157,18 +199,20 @@ func (o *outputSink) place(ctx context.Context, opener store.ArtifactOpener, dir
 		}
 	}()
 	for name := range outputCandidates(art.Name, art.Digest) {
-		if taken[name] {
+		if taken.names[name] {
 			continue
 		}
 		target := path.Join(dir, name)
 		for {
+			if fi, err := o.w.Lstat(target); err == nil && taken.has(fi) {
+				break // another spelling of a destination this run took
+			}
 			same, exists, err := o.holds(target, art)
 			if err != nil {
 				return err
 			}
 			if same {
-				taken[name] = true
-				return nil
+				return o.take(taken, name, target)
 			}
 			if exists {
 				break // another file's name: the next candidate
@@ -180,8 +224,7 @@ func (o *outputSink) place(ctx context.Context, opener store.ArtifactOpener, dir
 			}
 			err = o.link(o.w, tmp, target)
 			if err == nil {
-				taken[name] = true
-				return nil
+				return o.take(taken, name, target)
 			}
 			if !errors.Is(err, fs.ErrExist) {
 				return fmt.Errorf("link %s: %w", target, err)
