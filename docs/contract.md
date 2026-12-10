@@ -87,8 +87,9 @@ a reference in its payload's top-level `input` member, an `agent.Input`:
   trigger input and nothing else, checking the bytes against `sha256`
   and `size` as they stream (`agent.ErrInputChanged` otherwise).
 - A source's `Open` gets the run context (principal, run, instance),
-  the activation's fence and the reference. The run's failures, from
-  the open or a read: `agent.ErrInputNotFound` (the key names nothing),
+  the activation's fence and the reference. The run's failures:
+  `agent.ErrNoInput` (`OpenInput` in a run whose trigger carries no
+  input), and from the open or a read `agent.ErrInputNotFound` (the key names nothing),
   `agent.ErrInputChanged` (the bytes are not the reference's, by the
   runtime's check or the source's word) and `agent.ErrInvalidInput`
   (the source refuses the reference as malformed). Any other error
