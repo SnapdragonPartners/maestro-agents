@@ -178,6 +178,9 @@ func (h *host) watch(ctx context.Context) int {
 		h.logger.Info("standalone: watching", "agents", len(h.agents), "folders", len(w.scans), "concurrency", h.concurrency())
 	}
 	for {
+		if w.sink != nil && !w.fatal && wctx.Err() == nil {
+			w.sink.sweep(wctx, h) // pending outputs, at start-up and every poll (ADR 0032, item 11)
+		}
 		if !w.fatal && wctx.Err() == nil {
 			w.dispatch(wctx) // claimable runs first: unfinished work resumes at once
 			w.scanOnce(wctx)
@@ -283,7 +286,19 @@ func (w *watcher) scanFolder(ctx context.Context, s *scanner) {
 			w.logger.Warn("standalone: input refused", "error_class", inputErrorClass(err))
 			continue
 		}
-		if _, err := w.makeFileRun(context.WithoutCancel(ctx), in, agent.TriggerFolder, s.agent); err != nil {
+		if w.agents != nil {
+			// The app host makes a run under its instance's lock, so the
+			// Outputs ledger's sweep never drops its pending entry (ADR
+			// 0032, item 11); a held instance waits for the next scan.
+			if !w.locks.tryLock(in.instance) {
+				continue
+			}
+		}
+		_, err = w.makeFileRun(context.WithoutCancel(ctx), in, agent.TriggerFolder, s.agent)
+		if w.agents != nil {
+			w.locks.unlock(in.instance)
+		}
+		if err != nil {
 			w.logger.Error("standalone: cannot make the input's run", "instance", in.instance, "error_class", errorClass(err))
 			switch {
 			case errors.Is(err, store.ErrUnusable):

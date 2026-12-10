@@ -43,7 +43,10 @@ type host struct {
 	one    *agentConf
 	// slots is the app host's admission (ADR 0032, item 4); nil for ADR
 	// 0017's host.
-	slots  admission
+	slots admission
+	// sink is the app host's Outputs copy (ADR 0032, item 11); nil for
+	// ADR 0017's host.
+	sink   *outputSink
 	ctrl   *agent.Controller
 	client *agent.ModelClient
 	logger *slog.Logger
@@ -93,6 +96,14 @@ func (r *result) interrupted() bool { return !r.Status.Terminal() }
 // trigger's identity. A file trigger's run ID is its instance's; a
 // submitted one's is its own (ADR 0021, item 2).
 func (h *host) makeRun(ctx context.Context, t *store.Trigger, runID, agentType string) (store.Run, error) {
+	if h.sink != nil {
+		// Before the run exists, under the caller's instance lock (ADR
+		// 0032, item 11): a crash between its commit and its copy loses
+		// nothing.
+		if err := h.sink.recordPending(runID, t.Instance); err != nil {
+			return store.Run{}, err
+		}
+	}
 	if _, err := h.st.EnqueueTrigger(ctx, *t); err != nil {
 		return store.Run{}, fmt.Errorf("enqueue trigger: %w", err)
 	}
@@ -170,6 +181,9 @@ func (h *host) activate(ctx context.Context, run *store.Run) *result {
 	}
 	h.logger.Info("standalone: run activated", "run", run.ID, "status", out.Status, "reason", out.Reason.Code,
 		"budget", out.Reason.Budget, "steps", out.Steps)
+	if h.sink != nil {
+		h.sink.afterActivation(ctx, h, run, out.Status)
+	}
 	return &result{Run: run.ID, Instance: run.Instance, Outcome: out, Status: out.Status, Reason: out.Reason}
 }
 

@@ -1,0 +1,382 @@
+package standalone
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"iter"
+	"log/slog"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/SnapdragonPartners/maestro-agents/agent"
+	"github.com/SnapdragonPartners/maestro-agents/store"
+)
+
+// The Outputs copy's name rule (ADR 0032, item 11).
+const (
+	maxOutputName   = 180
+	maxOutputExt    = 16
+	maxOutputStem   = 160
+	outputHexPrefix = 12
+	maxOutputSuffix = 999999
+)
+
+// outputSink copies each terminal run's publications into its agent's
+// Outputs folder (ADR 0032, item 11), keeping a ledger of the runs still
+// to copy and those copied, under the store's identity.
+type outputSink struct {
+	w *os.Root
+	// outputs maps an agent's name to its Outputs folder under w.
+	outputs map[string]string
+	// ledger is the ledger's folder under w; pending and copied are in
+	// it.
+	ledger string
+	link   func(r *os.Root, oldname, newname string) error
+	logger *slog.Logger
+	// beforeCreate runs after a pending entry is written, before its
+	// run is created: tests pause there.
+	beforeCreate func()
+}
+
+// ledgerEntry is a ledger record: the run and its instance.
+type ledgerEntry struct {
+	Run      string `json:"run"`
+	Instance string `json:"instance"`
+}
+
+// ledgerName is a run's ledger file name: a run ID may hold uppercase
+// letters, which a case-insensitive volume would fold together.
+func ledgerName(run string) string {
+	sum := sha256.Sum256([]byte(run))
+	return hex.EncodeToString(sum[:])
+}
+
+func (o *outputSink) pendingDir() string { return path.Join(o.ledger, "pending") }
+func (o *outputSink) copiedDir() string  { return path.Join(o.ledger, "copied") }
+
+// copied reports whether the run is recorded as copied.
+func (o *outputSink) copied(run string) (bool, error) {
+	_, err := o.w.Lstat(path.Join(o.copiedDir(), ledgerName(run)))
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, fs.ErrNotExist):
+		return false, nil
+	}
+	return false, fmt.Errorf("read the outputs ledger: %w", err)
+}
+
+// recordPending records a run about to be created as pending, unless it
+// is already copied. The caller holds the instance's lock, so a sweep
+// never deletes the entry before its run exists.
+func (o *outputSink) recordPending(run, instance string) error {
+	done, err := o.copied(run)
+	if err != nil || done {
+		return err
+	}
+	data, err := json.Marshal(ledgerEntry{Run: run, Instance: instance})
+	if err != nil {
+		return fmt.Errorf("encode a ledger entry: %w", err)
+	}
+	if err := atomicWrite(o.w, o.pendingDir(), ledgerName(run), data); err != nil {
+		return fmt.Errorf("record the run's outputs as pending: %w", err)
+	}
+	if o.beforeCreate != nil {
+		o.beforeCreate()
+	}
+	return nil
+}
+
+// copyRun copies a terminal run's publications into its agent's Outputs,
+// then records it copied, unless it already is. The caller holds the
+// run's instance's lock, so two paths never copy one run.
+func (o *outputSink) copyRun(ctx context.Context, h *host, run *store.Run) error {
+	done, err := o.copied(run.ID)
+	if err != nil {
+		return err
+	}
+	if done {
+		return removeSynced(o.w, o.pendingDir(), ledgerName(run.ID))
+	}
+	a, ok := h.agentOf(run.Instance)
+	if !ok {
+		return nil // another configuration's: left alone
+	}
+	if !run.Status.Terminal() {
+		return nil
+	}
+	dir := o.outputs[a.name]
+	status, err := agent.Status(ctx, h.st, run.ID)
+	if err != nil {
+		return fmt.Errorf("read run %s's publications: %w", run.ID, err)
+	}
+	opener, ok := h.st.(store.ArtifactOpener)
+	if !ok {
+		return errors.New("the store does not stream artifacts")
+	}
+	taken := map[string]bool{}
+	for _, art := range status.Artifacts {
+		if err := o.place(ctx, opener, dir, run.Instance, &art, taken); err != nil {
+			return fmt.Errorf("copy %q of run %s: %w", art.Name, run.ID, err)
+		}
+	}
+	if err := syncDir(o.w, dir); err != nil {
+		return err
+	}
+	data, err := json.Marshal(ledgerEntry{Run: run.ID, Instance: run.Instance})
+	if err != nil {
+		return fmt.Errorf("encode a ledger entry: %w", err)
+	}
+	if err := atomicWrite(o.w, o.copiedDir(), ledgerName(run.ID), data); err != nil {
+		return fmt.Errorf("record run %s's outputs as copied: %w", run.ID, err)
+	}
+	if len(status.Artifacts) > 0 {
+		o.logger.Info("standalone: outputs copied", "run", run.ID, "agent", a.name, "count", len(status.Artifacts))
+	}
+	return removeSynced(o.w, o.pendingDir(), ledgerName(run.ID))
+}
+
+// place puts one publication into dir at the first of its candidate names
+// that is free (linked from a temporary copy, never replacing anything)
+// or holds its bytes already (synced, then counted as copied), skipping
+// a name an earlier publication of the run took.
+func (o *outputSink) place(ctx context.Context, opener store.ArtifactOpener, dir, instance string, art *agent.ArtifactStatus, taken map[string]bool) error {
+	tmp := ""
+	defer func() {
+		if tmp != "" {
+			_ = o.w.Remove(tmp)
+		}
+	}()
+	for name := range outputCandidates(art.Name, art.Digest) {
+		if taken[name] {
+			continue
+		}
+		target := path.Join(dir, name)
+		for {
+			same, exists, err := o.holds(target, art)
+			if err != nil {
+				return err
+			}
+			if same {
+				taken[name] = true
+				return nil
+			}
+			if exists {
+				break // another file's name: the next candidate
+			}
+			if tmp == "" {
+				if tmp, err = o.stage(ctx, opener, dir, instance, art); err != nil {
+					return err
+				}
+			}
+			err = o.link(o.w, tmp, target)
+			if err == nil {
+				taken[name] = true
+				return nil
+			}
+			if !errors.Is(err, fs.ErrExist) {
+				return fmt.Errorf("link %s: %w", target, err)
+			}
+			// Taken since the check: look again.
+		}
+	}
+	return fmt.Errorf("no free name for %q", art.Name)
+}
+
+// holds reports whether target exists and whether it is a regular file
+// holding the publication's bytes; one that does is synced first, so the
+// copied record never names bytes a crash could lose.
+func (o *outputSink) holds(target string, art *agent.ArtifactStatus) (same, exists bool, err error) {
+	fi, err := o.w.Lstat(target)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return false, false, nil
+	case err != nil:
+		return false, false, fmt.Errorf("check %s: %w", target, err)
+	case !fi.Mode().IsRegular() || fi.Size() != art.Size:
+		return false, true, nil
+	}
+	f, err := openInRoot(o.w, target)
+	if err != nil {
+		return false, true, nil //nolint:nilerr // replaced since the check: another file's name
+	}
+	defer func() { _ = f.Close() }()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return false, true, fmt.Errorf("read %s: %w", target, err)
+	}
+	if hex.EncodeToString(h.Sum(nil)) != art.Digest {
+		return false, true, nil
+	}
+	if err := f.Sync(); err != nil {
+		return false, true, fmt.Errorf("sync %s: %w", target, err)
+	}
+	return true, true, nil
+}
+
+// stage streams a publication from the store into a temporary dotfile in
+// dir, owner-only and synced, its content checked as it streams.
+func (o *outputSink) stage(ctx context.Context, opener store.ArtifactOpener, dir, instance string, art *agent.ArtifactStatus) (string, error) {
+	_, rc, err := opener.OpenArtifact(ctx, instance, art.Digest)
+	if err != nil {
+		return "", fmt.Errorf("open the artifact: %w", err)
+	}
+	defer func() { _ = rc.Close() }()
+	tmp := tempName(dir)
+	f, err := o.w.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return "", fmt.Errorf("create %s: %w", tmp, err)
+	}
+	_, err = io.Copy(f, rc)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		_ = o.w.Remove(tmp)
+		return "", fmt.Errorf("copy the artifact: %w", err)
+	}
+	return tmp, nil
+}
+
+// outputCandidates yields a publication's file names in order: its
+// visible, bounded name, then with the digest's first 12 hex, then with a
+// counter from 2 to 999999 (ADR 0032, item 11), each made only when the
+// ones before it are taken.
+func outputCandidates(name, digest string) iter.Seq[string] {
+	stem, ext := outputName(name)
+	short := digest
+	if len(short) > outputHexPrefix {
+		short = short[:outputHexPrefix]
+	}
+	return func(yield func(string) bool) {
+		if !yield(stem+ext) || !yield(fmt.Sprintf("%s (%s)%s", stem, short, ext)) {
+			return
+		}
+		for n := 2; n <= maxOutputSuffix; n++ {
+			if !yield(fmt.Sprintf("%s (%s-%d)%s", stem, short, n, ext)) {
+				return
+			}
+		}
+	}
+}
+
+// outputName maps a publication's name to a visible, bounded file name,
+// split into stem and extension: a leading '.' becomes '_', and a name
+// over 180 bytes keeps its extension (if at most 16 bytes) and the longest
+// prefix of its stem that fits 160 bytes, cut at a UTF-8 boundary.
+func outputName(name string) (stem, ext string) {
+	if strings.HasPrefix(name, ".") {
+		name = "_" + name[1:]
+	}
+	ext = filepath.Ext(name)
+	stem = name[:len(name)-len(ext)]
+	if len(name) <= maxOutputName {
+		return stem, ext
+	}
+	if len(ext) > maxOutputExt {
+		stem, ext = name, ""
+	}
+	if len(stem) > maxOutputStem {
+		cut := maxOutputStem
+		for cut > 0 && !utf8.RuneStart(stem[cut]) {
+			cut--
+		}
+		stem = stem[:cut]
+	}
+	return stem, ext
+}
+
+// sweep copies every pending run that is terminal and drops entries a run
+// will never fill (ADR 0032, item 11), at start-up and every poll.
+func (o *outputSink) sweep(ctx context.Context, h *host) {
+	d, err := o.w.Open(o.pendingDir())
+	if err != nil {
+		o.logger.Warn("standalone: cannot read the outputs ledger", "error_class", scanErrorClass(err))
+		return
+	}
+	names, err := d.Readdirnames(-1)
+	_ = d.Close()
+	if err != nil {
+		o.logger.Warn("standalone: cannot read the outputs ledger", "error_class", scanErrorClass(err))
+		return
+	}
+	for _, name := range names {
+		if ctx.Err() != nil {
+			return
+		}
+		if strings.HasPrefix(name, ".") {
+			continue
+		}
+		o.sweepOne(ctx, h, name)
+	}
+}
+
+func (o *outputSink) sweepOne(ctx context.Context, h *host, name string) {
+	f, err := openInRoot(o.w, path.Join(o.pendingDir(), name))
+	if err != nil {
+		return // removed since the listing
+	}
+	data, err := readLimited(f, maxConfigBytes)
+	_ = f.Close()
+	var e ledgerEntry
+	if err != nil || json.Unmarshal(data, &e) != nil || e.Run == "" || ledgerName(e.Run) != name {
+		o.logger.Warn("standalone: an outputs ledger entry does not decode; left alone", "entry", name)
+		return
+	}
+	if !h.locks.tryLock(e.Instance) {
+		return // in use: the next poll
+	}
+	defer h.locks.unlock(e.Instance)
+	run, err := h.st.Run(ctx, e.Run)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		// Recorded, then never created: the instance's lock is held, so
+		// no run is being made.
+		if err := removeSynced(o.w, o.pendingDir(), name); err != nil {
+			o.logger.Warn("standalone: cannot drop an outputs ledger entry", "run", e.Run, "error_class", scanErrorClass(err))
+		}
+		return
+	case err != nil:
+		o.logger.Warn("standalone: cannot read a pending run", "run", e.Run, "error_class", errorClass(err))
+		return
+	case !run.Status.Terminal():
+		if done, _ := o.copied(e.Run); !done {
+			return
+		}
+	}
+	if err := o.copyRun(ctx, h, &run); err != nil {
+		o.logger.Warn("standalone: cannot copy a run's outputs; retried at the next poll", "run", e.Run, "error_class", outputErrorClass(err))
+	}
+}
+
+// afterActivation copies a run that just ended, under the instance's lock
+// the caller holds. A failure is a warning: the run stays pending.
+func (o *outputSink) afterActivation(ctx context.Context, h *host, run *store.Run, status store.Status) {
+	if !status.Terminal() {
+		return
+	}
+	r := *run
+	r.Status = status
+	if err := o.copyRun(context.WithoutCancel(ctx), h, &r); err != nil {
+		o.logger.Warn("standalone: cannot copy a run's outputs; retried at the next poll", "run", run.ID, "error_class", outputErrorClass(err))
+	}
+}
+
+func outputErrorClass(err error) string {
+	if c := errorClass(err); c != "other" {
+		return c
+	}
+	return scanErrorClass(err)
+}

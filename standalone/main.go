@@ -245,6 +245,31 @@ func runCommand(ctx context.Context, p *Program, args []string, stdout, stderr i
 // telemetry and controller (ADR 0017, items 7, 9, 19 and 20). An error is
 // a usage error; nothing has run.
 func setup(_ context.Context, p *Program, cfg *Config, stderr io.Writer) (h *host, cleanup func(), err error) {
+	shared := cfg.shared()
+	h, cleanup, err = setupCore(p, &shared, stderr, func() error { return checkFolder(&cfg.Trigger) },
+		func() (store.Store, error) { return openStore(&cfg.Store) }) //nolint:contextcheck // filestore.Open takes no context; its one-time link migration runs before the store serves anything
+	if err != nil {
+		return nil, nil, err
+	}
+	h.cfg = cfg
+	if cfg.Store.Kind == StoreMemory && cfg.Trigger.Kind == agent.TriggerFolder {
+		h.logger.Warn("standalone: the memory store keeps nothing across a restart; unfinished runs are lost with the process")
+	}
+	return h, cleanup, nil
+}
+
+// shared is the configuration's settings an app host's agents would
+// share (ADR 0032, item 5).
+func (c *Config) shared() SharedConfig {
+	return SharedConfig{
+		Model: c.Model, Log: c.Log, Credentials: c.Credentials, Principal: c.Principal,
+		Telemetry: c.Telemetry, Concurrency: c.Concurrency, MaxInputBytes: c.MaxInputBytes,
+	}
+}
+
+// setupCore builds what both hosts share: logger, credentials, model
+// client, store (opened after check passes), telemetry and controller.
+func setupCore(p *Program, cfg *SharedConfig, stderr io.Writer, check func() error, open func() (store.Store, error)) (h *host, cleanup func(), err error) {
 	logger := newLogger(&cfg.Log, stderr)
 	getenv := p.getenv
 	if getenv == nil {
@@ -258,7 +283,7 @@ func setup(_ context.Context, p *Program, cfg *Config, stderr io.Writer) (h *hos
 	if err != nil {
 		return nil, nil, fmt.Errorf("model: %w", err)
 	}
-	if err = checkFolder(&cfg.Trigger); err != nil {
+	if err = check(); err != nil {
 		return nil, nil, err
 	}
 	var closers []io.Closer
@@ -269,14 +294,11 @@ func setup(_ context.Context, p *Program, cfg *Config, stderr io.Writer) (h *hos
 			}
 		}
 	}
-	st, err := openStore(&cfg.Store) //nolint:contextcheck // filestore.Open takes no context; its one-time link migration runs before the store serves anything
+	st, err := open()
 	if err != nil {
 		return nil, nil, fmt.Errorf("store: %w", err)
 	}
 	closers = append(closers, st)
-	if cfg.Store.Kind == StoreMemory && cfg.Trigger.Kind == agent.TriggerFolder {
-		logger.Warn("standalone: the memory store keeps nothing across a restart; unfinished runs are lost with the process")
-	}
 	sink, closer, err := openSink(&cfg.Telemetry, st)
 	switch {
 	case err != nil && cfg.Telemetry.Required:
@@ -288,7 +310,7 @@ func setup(_ context.Context, p *Program, cfg *Config, stderr io.Writer) (h *hos
 		closers = append(closers, closer)
 	}
 	h = &host{
-		cfg: cfg, st: st, ctrl: agent.NewController(st, p.Registry, controllerOptions(p, logger, creds, sink)...), client: client,
+		st: st, ctrl: agent.NewController(st, p.Registry, controllerOptions(p, logger, creds, sink)...), client: client,
 		logger: logger, owner: newOwnerID(), maxInput: cmp.Or(cfg.MaxInputBytes, DefaultMaxInputBytes),
 		heartbeat: cmp.Or(p.heartbeat, heartbeatInterval), now: time.Now,
 		submitted: map[string]bool{},
