@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -242,5 +243,38 @@ func TestRecordPendingValidatesExisting(t *testing.T) {
 	}
 	if err := sink.recordPending("intake.e", "intake.other"); err == nil {
 		t.Fatal("an entry for another instance was reused")
+	}
+}
+
+// A destination reused because it already holds the publication's bytes
+// is recorded like a link: a retry after the record failed keeps it.
+func TestRetryKeepsReusedDestination(t *testing.T) {
+	w := newWSAgent()
+	dir := t.TempDir()
+	writeWSConfig(t, dir, wsConfig(map[string]any{"intake": folder("reader")}))
+	ws := openWS(t, wsProgram(w), dir)
+	out := filepath.Join(dir, "Reader Agent", "Outputs")
+	digestName := "report (" + sum("report.txt of pair")[:12] + ").txt"
+	writeFile(t, filepath.Join(out, "report.txt"), "an older report")
+	writeFile(t, filepath.Join(out, digestName), "report.txt of pair")
+	var failed atomic.Bool
+	ws.h.sink.failWrite = func(e *ledgerEntry) error {
+		if _, placed := e.Placed[0]; placed && failed.CompareAndSwap(false, true) {
+			return errors.New("injected ledger failure")
+		}
+		return nil
+	}
+	stop := runWS(t, ws)
+	writeFile(t, filepath.Join(dir, "Reader Agent", "Inbox", "p.txt"), "pair")
+	eventually(t, "the failed record", failed.Load)
+	stop()
+	if err := os.Remove(filepath.Join(out, "report.txt")); err != nil {
+		t.Fatal(err)
+	}
+	ws.h.sink.sweep(context.Background(), ws.h)
+	got := visible(t, out)
+	want := []string{"notes.txt", digestName}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("outputs after the retry = %v, want %v", got, want)
 	}
 }

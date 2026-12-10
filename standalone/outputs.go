@@ -43,6 +43,8 @@ type outputSink struct {
 	// beforeCreate runs after a pending entry is written, before its
 	// run is created: tests pause there.
 	beforeCreate func()
+	// failWrite, set by tests, fails a pending entry's write.
+	failWrite func(e *ledgerEntry) error
 	// ledger is the ledger's folder under w; pending and copied are in
 	// it.
 	ledger string
@@ -169,6 +171,11 @@ func (o *outputSink) recordPending(run, instance string) error {
 
 // writePending writes a run's pending entry.
 func (o *outputSink) writePending(e *ledgerEntry) error {
+	if o.failWrite != nil {
+		if err := o.failWrite(e); err != nil {
+			return err
+		}
+	}
 	data, err := encodeEntry(e)
 	if err != nil {
 		return err
@@ -357,7 +364,7 @@ func (o *outputSink) place(ctx context.Context, opener store.ArtifactOpener, dir
 				return err
 			}
 			if same {
-				return o.take(taken, name, target)
+				return o.reuse(taken, name, target, intend)
 			}
 			if exists {
 				break // another file's name: the next candidate
@@ -378,6 +385,18 @@ func (o *outputSink) place(ctx context.Context, opener store.ArtifactOpener, dir
 		}
 	}
 	return fmt.Errorf("no free name for %q", art.Name)
+}
+
+// reuse takes a destination that already holds the publication's bytes,
+// recording it as a link would be, so a retry after a failed record keeps
+// it.
+func (o *outputSink) reuse(taken *takenSet, name, target string, intend func(string) error) error {
+	if intend != nil {
+		if err := intend(name); err != nil {
+			return err
+		}
+	}
+	return o.take(taken, name, target)
 }
 
 // linkAt links the staged copy at target, never replacing a file, after
