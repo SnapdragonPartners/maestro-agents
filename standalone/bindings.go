@@ -51,35 +51,15 @@ var errBindings = errors.New("the workspace's store binds its agents otherwise")
 // agent getting its first binding must have an empty inbox. sameFile is
 // os.SameFile, replaced in tests.
 func bindAgents(ctx context.Context, st store.Store, w *os.Root, agents []resolvedAgent, owner string, sameFile func(a, b fs.FileInfo) bool) (*bindings, error) {
-	obj, found, err := st.Object(ctx, bindingsNamespace, bindingsKey)
+	b, version, found, err := loadBindings(ctx, st)
 	if err != nil {
-		return nil, fmt.Errorf("read the bindings: %w", err)
-	}
-	var b bindings
-	if found {
-		if err := json.Unmarshal(obj.JSON, &b); err != nil || b.StoreID == "" {
-			return nil, fmt.Errorf("%w: the bindings record does not decode", errBindings)
-		}
-	} else {
-		empty, err := filestore.Empty(ctx, st)
-		if err != nil {
-			return nil, fmt.Errorf("judge the store: %w", err)
-		}
-		if !empty {
-			return nil, fmt.Errorf("%w: the store has no app-host bindings and is not new; another host wrote it", errBindings)
-		}
-		var id [16]byte
-		_, _ = rand.Read(id[:])
-		b = bindings{StoreID: hex.EncodeToString(id[:]), Agents: map[string]binding{}}
-	}
-	if b.Agents == nil {
-		b.Agents = map[string]binding{}
+		return nil, err
 	}
 	var errs []error
-	var added []string
+	added := make([]string, 0, len(agents))
 	for i := range agents {
 		a := &agents[i]
-		errs = append(errs, conflicts(&b, a, w, agents, sameFile)...)
+		errs = append(errs, conflicts(b, a, w, agents, sameFile)...)
 		if _, ok := b.Agents[a.name]; ok {
 			continue
 		}
@@ -92,7 +72,7 @@ func bindAgents(ctx context.Context, st store.Store, w *os.Root, agents []resolv
 		return nil, fmt.Errorf("%w:\n%w", errBindings, err)
 	}
 	if found && len(added) == 0 {
-		return &b, nil
+		return b, nil
 	}
 	for i := range agents {
 		a := &agents[i]
@@ -100,10 +80,40 @@ func bindAgents(ctx context.Context, st store.Store, w *os.Root, agents []resolv
 			b.Agents[a.name] = binding{Namespace: a.namespace, AgentType: a.agentType, DisplayName: a.displayName}
 		}
 	}
-	if err := writeBindings(ctx, st, &b, obj.Version, owner); err != nil {
+	if err := writeBindings(ctx, st, b, version, owner); err != nil {
 		return nil, err
 	}
-	return &b, nil
+	return b, nil
+}
+
+// loadBindings reads the store's bindings and their version; a store with
+// none gets a fresh record, with a new identity, only if it is new.
+func loadBindings(ctx context.Context, st store.Store) (b *bindings, version uint64, found bool, err error) {
+	obj, found, err := st.Object(ctx, bindingsNamespace, bindingsKey)
+	if err != nil {
+		return nil, 0, false, fmt.Errorf("read the bindings: %w", err)
+	}
+	b = &bindings{}
+	if found {
+		if err := json.Unmarshal(obj.JSON, b); err != nil || b.StoreID == "" {
+			return nil, 0, false, fmt.Errorf("%w: the bindings record does not decode", errBindings)
+		}
+	} else {
+		empty, err := filestore.Empty(ctx, st)
+		if err != nil {
+			return nil, 0, false, fmt.Errorf("judge the store: %w", err)
+		}
+		if !empty {
+			return nil, 0, false, fmt.Errorf("%w: the store has no app-host bindings and is not new; another host wrote it", errBindings)
+		}
+		var id [16]byte
+		_, _ = rand.Read(id[:])
+		b.StoreID = hex.EncodeToString(id[:])
+	}
+	if b.Agents == nil {
+		b.Agents = map[string]binding{}
+	}
+	return b, obj.Version, found, nil
 }
 
 // conflicts names every way agent a conflicts with the bindings.

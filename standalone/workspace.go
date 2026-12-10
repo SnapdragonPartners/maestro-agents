@@ -204,10 +204,10 @@ func (ws *Workspace) layout(r *resolved, b *bindings, link func(*os.Root, string
 	h.agents = map[string]*agentConf{}
 	sink := &outputSink{w: w, outputs: map[string]string{}, link: link, logger: h.logger}
 	type seen struct {
-		name string
 		fi   fs.FileInfo
+		name string
 	}
-	var folders []seen
+	folders := make([]seen, 0, len(r.agents))
 	for i := range r.agents {
 		ra := &r.agents[i]
 		inbox, outbox := path.Join(ra.displayName, inboxFolder), path.Join(ra.displayName, outputsFolder)
@@ -225,13 +225,13 @@ func (ws *Workspace) layout(r *resolved, b *bindings, link func(*os.Root, string
 				return fmt.Errorf("standalone: agents %s and %s have the same folder on this volume", f.name, ra.name)
 			}
 		}
-		folders = append(folders, seen{ra.name, fi})
+		folders = append(folders, seen{fi, ra.name})
 		in, _ := w.Lstat(inbox)
 		out, _ := w.Lstat(outbox)
 		if in == nil || out == nil || os.SameFile(in, out) {
 			return fmt.Errorf("standalone: agents.%s: its Inbox and Outputs must be different folders", ra.name)
 		}
-		if err := probeLinks(w, outbox, link); err != nil {
+		if err = probeLinks(w, outbox, link); err != nil {
 			return fmt.Errorf("standalone: agents.%s: %w", ra.name, err)
 		}
 		root, err := w.OpenRoot(inbox)
@@ -272,9 +272,9 @@ func credentialsOutside(file, workspace string) error {
 	if file == "" {
 		return nil
 	}
-	real := resolveExisting(file)
+	target := resolveExisting(file)
 	ws := resolveExisting(workspace)
-	rel, err := filepath.Rel(ws, real)
+	rel, err := filepath.Rel(ws, target)
 	if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return fmt.Errorf("standalone: credentials.file %s is inside the workspace; the model key must be kept outside it", file)
 	}

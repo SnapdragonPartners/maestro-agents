@@ -27,13 +27,13 @@ func ensureDir(w *os.Root, rel string) error {
 	fi, err := w.Lstat(rel)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
-		if err := w.Mkdir(rel, workspaceDirPerm); err != nil && !errors.Is(err, fs.ErrExist) {
+		if err = w.Mkdir(rel, workspaceDirPerm); err != nil && !errors.Is(err, fs.ErrExist) {
 			return fmt.Errorf("create %s: %w", rel, err)
 		}
 		if fi, err = w.Lstat(rel); err != nil {
 			return fmt.Errorf("check %s: %w", rel, err)
 		}
-		if err := syncDir(w, path.Dir(rel)); err != nil {
+		if err = syncDir(w, path.Dir(rel)); err != nil {
 			return err
 		}
 	case err != nil:

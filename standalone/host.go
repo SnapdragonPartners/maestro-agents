@@ -279,6 +279,9 @@ func (h *host) releasedByUs(ctx context.Context, f store.Fence) bool {
 	return err == nil && own.Owner == "" && own.Epoch == f.Epoch
 }
 
+// errorClassOther is the class of an error no other class names.
+const errorClassOther = "other"
+
 // errorClass names an error's class for a log line, never its text, which
 // can quote content (ADR 0016, item 10).
 func errorClass(err error) string {
@@ -302,5 +305,5 @@ func errorClass(err error) string {
 			return c.name
 		}
 	}
-	return "other"
+	return errorClassOther
 }

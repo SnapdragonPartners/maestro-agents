@@ -72,9 +72,9 @@ type SharedConfig struct {
 // WorkspaceConfig is a workspace's configuration,
 // <workspace>/.maestro-agents/config.json (ADR 0032, items 5 and 6).
 type WorkspaceConfig struct {
-	SharedConfig
 	// Agents are the configured agents, keyed by name.
 	Agents map[string]AgentConfig `json:"agents"`
+	SharedConfig
 }
 
 // AgentConfig is one agent's entry (ADR 0032, item 6).
@@ -86,16 +86,16 @@ type AgentConfig struct {
 	DisplayName string `json:"display_name,omitempty"`
 	// Namespace is the agent's object-store namespace; empty is the
 	// agent's name.
-	Namespace string       `json:"namespace,omitempty"`
-	Trigger   AgentTrigger `json:"trigger"`
+	Namespace string `json:"namespace,omitempty"`
 	// Config is the instance configuration; absent is the bundle's
 	// Agent.Config, else JSON null.
-	Config  json.RawMessage `json:"config,omitempty"`
-	Budgets BudgetsConfig   `json:"budgets,omitzero"`
+	Config json.RawMessage `json:"config,omitempty"`
 	// Environment is reserved for execution environments (#56): any value
 	// is refused, so no configuration written today means something else
 	// when it gets a meaning.
 	Environment json.RawMessage `json:"environment,omitempty"`
+	Trigger     AgentTrigger    `json:"trigger"`
+	Budgets     BudgetsConfig   `json:"budgets,omitzero"`
 }
 
 // AgentTrigger is an agent's trigger: a folder watch of its inbox, whose
@@ -135,8 +135,8 @@ func ParseWorkspaceConfig(data []byte) (*WorkspaceConfig, error) {
 type resolvedAgent struct {
 	name, agentType, namespace, displayName, bundle string
 	config                                          json.RawMessage
-	budgets                                         BudgetsConfig
 	trigger                                         TriggerConfig
+	budgets                                         BudgetsConfig
 }
 
 // resolved is a validated workspace configuration: the program the core
@@ -197,7 +197,7 @@ func (c *WorkspaceConfig) resolve(p *AppProgram) (*resolved, error) {
 	}
 	out := &resolved{prog: prog}
 	namespaces := map[string]string{}
-	var folders []resolvedAgent
+	folders := make([]resolvedAgent, 0, len(c.Agents))
 	for _, name := range sortedKeys(c.Agents) {
 		e := c.Agents[name]
 		ra, aerrs := resolveAgent(prog, types, name, &e)
@@ -208,8 +208,8 @@ func (c *WorkspaceConfig) resolve(p *AppProgram) (*resolved, error) {
 			add("agents.%s.namespace %q is agent %q's too: a namespace is the confinement between agents", name, ra.namespace, other)
 		}
 		namespaces[ra.namespace] = name
-		for _, f := range folders {
-			if ra.displayName != "" && strings.EqualFold(f.displayName, ra.displayName) {
+		for i := range folders {
+			if f := &folders[i]; ra.displayName != "" && strings.EqualFold(f.displayName, ra.displayName) {
 				add("agents.%s.display_name %q is agent %q's folder (ignoring case)", name, ra.displayName, f.name)
 			}
 		}
@@ -217,8 +217,9 @@ func (c *WorkspaceConfig) resolve(p *AppProgram) (*resolved, error) {
 		out.agents = append(out.agents, ra)
 	}
 	configured := map[string]bool{}
-	var configuredTypes []string
-	for _, ra := range out.agents {
+	configuredTypes := make([]string, 0, len(out.agents))
+	for i := range out.agents {
+		ra := &out.agents[i]
 		if configured[ra.agentType] {
 			continue
 		}
@@ -317,26 +318,36 @@ func resolveAgent(p *Program, types map[string]bundleAgent, name string, e *Agen
 	}
 	errs = append(errs, checkAgentTrigger(&ra.trigger)...)
 	errs = append(errs, ra.budgets.validate()...)
-	if known {
-		for _, sp := range p.Registry.CheckStart(e.AgentType, agent.TriggerFolder, ra.config, ra.budgets.budgets(time.Time{})) {
-			switch sp.Check {
-			case agent.CheckTriggerKind:
-				add("trigger.kind: agent type %q does not declare the trigger kind %q", e.AgentType, agent.TriggerFolder)
-			case agent.CheckConfig:
-				add("config: %s", sp.Detail)
-			case agent.CheckBudgets:
-				add("budgets.%s: %s", sp.Budget, sp.Detail)
-			default:
-				add("%s", sp.Detail)
-			}
-		}
-	} else {
+	errs = append(errs, startErrors(p, &ra, known)...)
+	return ra, errs
+}
+
+// startErrors are the checks an agent's run's start makes
+// (agent.Registry.CheckStart): trigger kind, configuration and budgets;
+// for an unknown type, the budgets alone.
+func startErrors(p *Program, ra *resolvedAgent, known bool) []error {
+	var errs []error
+	add := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
+	if !known {
 		b := ra.budgets.budgets(time.Time{})
 		for _, sp := range b.Problems() {
 			add("budgets.%s: %s", sp.Budget, sp.Detail)
 		}
+		return errs
 	}
-	return ra, errs
+	for _, sp := range p.Registry.CheckStart(ra.agentType, agent.TriggerFolder, ra.config, ra.budgets.budgets(time.Time{})) {
+		switch sp.Check {
+		case agent.CheckTriggerKind:
+			add("trigger.kind: agent type %q does not declare the trigger kind %q", ra.agentType, agent.TriggerFolder)
+		case agent.CheckConfig:
+			add("config: %s", sp.Detail)
+		case agent.CheckBudgets:
+			add("budgets.%s: %s", sp.Budget, sp.Detail)
+		default:
+			add("%s", sp.Detail)
+		}
+	}
+	return errs
 }
 
 // checkAgentTrigger checks an agent's trigger: kind folder, its folder

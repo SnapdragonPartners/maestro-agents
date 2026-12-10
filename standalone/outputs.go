@@ -37,14 +37,14 @@ type outputSink struct {
 	w *os.Root
 	// outputs maps an agent's name to its Outputs folder under w.
 	outputs map[string]string
-	// ledger is the ledger's folder under w; pending and copied are in
-	// it.
-	ledger string
-	link   func(r *os.Root, oldname, newname string) error
-	logger *slog.Logger
+	link    func(r *os.Root, oldname, newname string) error
+	logger  *slog.Logger
 	// beforeCreate runs after a pending entry is written, before its
 	// run is created: tests pause there.
 	beforeCreate func()
+	// ledger is the ledger's folder under w; pending and copied are in
+	// it.
+	ledger string
 }
 
 // ledgerEntry is a ledger record: the run and its instance.
@@ -125,11 +125,11 @@ func (o *outputSink) copyRun(ctx context.Context, h *host, run *store.Run) error
 	}
 	taken := map[string]bool{}
 	for _, art := range status.Artifacts {
-		if err := o.place(ctx, opener, dir, run.Instance, &art, taken); err != nil {
+		if err = o.place(ctx, opener, dir, run.Instance, &art, taken); err != nil {
 			return fmt.Errorf("copy %q of run %s: %w", art.Name, run.ID, err)
 		}
 	}
-	if err := syncDir(o.w, dir); err != nil {
+	if err = syncDir(o.w, dir); err != nil {
 		return err
 	}
 	data, err := json.Marshal(ledgerEntry{Run: run.ID, Instance: run.Instance})
@@ -344,7 +344,7 @@ func (o *outputSink) sweepOne(ctx context.Context, h *host, name string) {
 	case errors.Is(err, store.ErrNotFound):
 		// Recorded, then never created: the instance's lock is held, so
 		// no run is being made.
-		if err := removeSynced(o.w, o.pendingDir(), name); err != nil {
+		if err = removeSynced(o.w, o.pendingDir(), name); err != nil {
 			o.logger.Warn("standalone: cannot drop an outputs ledger entry", "run", e.Run, "error_class", scanErrorClass(err))
 		}
 		return
@@ -375,7 +375,7 @@ func (o *outputSink) afterActivation(ctx context.Context, h *host, run *store.Ru
 }
 
 func outputErrorClass(err error) string {
-	if c := errorClass(err); c != "other" {
+	if c := errorClass(err); c != errorClassOther {
 		return c
 	}
 	return scanErrorClass(err)
