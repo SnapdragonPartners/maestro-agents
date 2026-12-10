@@ -84,6 +84,15 @@ func (w *wsAgent) read(ctx context.Context, env *agent.Env, d struct{}) (agent.T
 		case <-ctx.Done():
 			return agent.Transition[struct{}]{}, ctx.Err()
 		}
+	case strings.HasPrefix(s, "pair"):
+		for _, n := range []string{"report.txt", "notes.txt"} {
+			p, perr := agent.PublishBytes(n, "text/plain", []byte(n+" of "+s))
+			if perr != nil {
+				return agent.Transition[struct{}]{}, perr
+			}
+			t.Publish = append(t.Publish, p)
+		}
+		return t, nil
 	case strings.HasPrefix(s, "dup"):
 		for _, n := range []string{".report", "_report"} {
 			p, perr := agent.PublishBytes(n, "text/plain", []byte("same"))

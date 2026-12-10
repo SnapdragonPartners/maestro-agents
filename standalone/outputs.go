@@ -49,8 +49,13 @@ type outputSink struct {
 
 // ledgerEntry is a ledger record: the run and its instance.
 type ledgerEntry struct {
-	Run      string `json:"run"`
-	Instance string `json:"instance"`
+	// Placed maps a publication's index in the run's record order to the
+	// file name it was placed at, for a copy that failed part way: a
+	// retry keeps each placed publication where it is (ADR 0032, item
+	// 11).
+	Placed   map[int]string `json:"placed,omitempty"`
+	Run      string         `json:"run"`
+	Instance string         `json:"instance"`
 }
 
 // ledgerName is a run's ledger file name: a run ID may hold uppercase
@@ -97,15 +102,84 @@ func (o *outputSink) recordPending(run, instance string) error {
 	if err != nil || done {
 		return err
 	}
-	data, err := json.Marshal(ledgerEntry{Run: run, Instance: instance})
-	if err != nil {
-		return fmt.Errorf("encode a ledger entry: %w", err)
+	if _, err := o.w.Lstat(path.Join(o.pendingDir(), ledgerName(run))); err == nil {
+		// Already pending: keep its record of placed destinations.
+		if o.beforeCreate != nil {
+			o.beforeCreate()
+		}
+		return nil
 	}
-	if err := atomicWrite(o.w, o.pendingDir(), ledgerName(run), data); err != nil {
-		return fmt.Errorf("record the run's outputs as pending: %w", err)
+	if err := o.writePending(&ledgerEntry{Run: run, Instance: instance}); err != nil {
+		return err
 	}
 	if o.beforeCreate != nil {
 		o.beforeCreate()
+	}
+	return nil
+}
+
+// placed reads the destinations a run's pending entry records, if any.
+func (o *outputSink) placed(run string) map[int]string {
+	out := map[int]string{}
+	f, err := openInRoot(o.w, path.Join(o.pendingDir(), ledgerName(run)))
+	if err != nil {
+		return out
+	}
+	data, err := readLimited(f, maxConfigBytes)
+	_ = f.Close()
+	var e ledgerEntry
+	if err != nil || json.Unmarshal(data, &e) != nil || e.Run != run {
+		return out
+	}
+	for i, name := range e.Placed {
+		if i >= 0 && name != "" && !strings.ContainsAny(name, "/\\") && name != "." && name != ".." {
+			out[i] = name
+		}
+	}
+	return out
+}
+
+// writePending writes a run's pending entry.
+func (o *outputSink) writePending(e *ledgerEntry) error {
+	data, err := json.Marshal(e)
+	if err != nil {
+		return fmt.Errorf("encode a ledger entry: %w", err)
+	}
+	if err := atomicWrite(o.w, o.pendingDir(), ledgerName(e.Run), data); err != nil {
+		return fmt.Errorf("record run %s's outputs: %w", e.Run, err)
+	}
+	return nil
+}
+
+// placeAll places a run's publications in record order, keeping those an
+// earlier attempt placed (its pending entry's record) and recording each
+// new placement once its file is durable.
+func (o *outputSink) placeAll(ctx context.Context, opener store.ArtifactOpener, dir string, run *store.Run, arts []agent.ArtifactStatus) error {
+	var err error
+	taken := &takenSet{names: map[string]bool{}}
+	entry := ledgerEntry{Run: run.ID, Instance: run.Instance, Placed: o.placed(run.ID)}
+	for i, art := range arts {
+		if name, ok := entry.Placed[i]; ok {
+			// Placed by an earlier attempt: it stays where it is, and
+			// stays gone if the operator has removed it since.
+			target := path.Join(dir, name)
+			taken.names[name] = true
+			if fi, lerr := o.w.Lstat(target); lerr == nil {
+				taken.files = append(taken.files, fi)
+			}
+			continue
+		}
+		if err = o.place(ctx, opener, dir, run.Instance, &art, taken); err != nil {
+			return fmt.Errorf("copy %q of run %s: %w", art.Name, run.ID, err)
+		}
+		// The new entry durable first, then the record naming it.
+		if err = syncDir(o.w, dir); err != nil {
+			return err
+		}
+		entry.Placed[i] = taken.last
+		if err = o.writePending(&entry); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -139,11 +213,8 @@ func (o *outputSink) copyRun(ctx context.Context, h *host, run *store.Run) error
 	if !ok {
 		return errors.New("the store does not stream artifacts")
 	}
-	taken := &takenSet{names: map[string]bool{}}
-	for _, art := range status.Artifacts {
-		if err = o.place(ctx, opener, dir, run.Instance, &art, taken); err != nil {
-			return fmt.Errorf("copy %q of run %s: %w", art.Name, run.ID, err)
-		}
+	if err = o.placeAll(ctx, opener, dir, run, status.Artifacts); err != nil {
+		return err
 	}
 	if err = syncDir(o.w, dir); err != nil {
 		return err
@@ -166,6 +237,8 @@ func (o *outputSink) copyRun(ctx context.Context, h *host, run *store.Run) error
 // normalization-insensitive volume two names can be one file.
 type takenSet struct {
 	names map[string]bool
+	// last is the name the latest placement took.
+	last  string
 	files []fs.FileInfo
 }
 
@@ -185,6 +258,7 @@ func (o *outputSink) take(t *takenSet, name, target string) error {
 		return fmt.Errorf("check %s: %w", target, err)
 	}
 	t.names[name] = true
+	t.last = name
 	t.files = append(t.files, fi)
 	return nil
 }

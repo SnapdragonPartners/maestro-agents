@@ -126,3 +126,37 @@ func TestSweepLeavesUnservedRuns(t *testing.T) {
 		t.Fatalf("its pending entry was dropped: %v", err)
 	}
 }
+
+// A copy that fails part way keeps what it placed: retried after the
+// operator cleared the name that pushed a publication to its digest name,
+// it neither copies that publication again nor loses the rest.
+func TestRetriedCopyKeepsPlacements(t *testing.T) {
+	w := newWSAgent()
+	dir := t.TempDir()
+	writeWSConfig(t, dir, wsConfig(map[string]any{"intake": folder("reader")}))
+	ws := openWS(t, wsProgram(w), dir)
+	out := filepath.Join(dir, "Reader Agent", "Outputs")
+	writeFile(t, filepath.Join(out, "report.txt"), "an older report")
+	failing := true
+	ws.h.sink.link = func(r *os.Root, oldname, newname string) error {
+		if failing && strings.HasSuffix(newname, "notes.txt") {
+			return errors.New("injected failure")
+		}
+		return r.Link(oldname, newname)
+	}
+	stop := runWS(t, ws)
+	writeFile(t, filepath.Join(dir, "Reader Agent", "Inbox", "p.txt"), "pair")
+	digestName := "report (" + sum("report.txt of pair")[:12] + ").txt"
+	eventually(t, "the first placement", fileIs(filepath.Join(out, digestName), "report.txt of pair"))
+	stop()
+	if err := os.Remove(filepath.Join(out, "report.txt")); err != nil {
+		t.Fatal(err)
+	}
+	failing = false
+	ws.h.sink.sweep(context.Background(), ws.h)
+	got := visible(t, out)
+	want := []string{"notes.txt", digestName}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("outputs after the retry = %v, want %v", got, want)
+	}
+}

@@ -367,8 +367,12 @@ of items 7, 9 and 11's folder code.
       copied in their record order, and a destination an earlier
       publication of the same run took counts as taken whatever its
       bytes, so two publications that map to one name (`.report` and
-      `_report`, identical or not) never share a file. The order is the
-      record's, so a retried copy picks the same destinations.
+      `_report`, identical or not) never share a file, nor two names a
+      volume treats as one file (compared by file identity). Each
+      placement is recorded in the run's pending entry once its file is
+      durable, so a copy retried after a failure part way keeps every
+      publication already placed where it is (or gone, if the operator
+      removed it) and places only the rest.
     - **A ledger says what is still to copy.** Before the host creates
       a run (any run it makes: a file run, a submission, a response) it
       records the run, with its instance, as pending, under the
