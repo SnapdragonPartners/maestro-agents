@@ -116,8 +116,14 @@ func TestCopiedMarkerAndTemps(t *testing.T) {
 		t.Fatalf("copied = %v, %v for another run's entry", done, err)
 	}
 	_ = ws.Close()
-	stale := filepath.Join(dir, "Reader Agent", "Outputs", ".tmp-abandoned")
+	outputs := filepath.Join(dir, "Reader Agent", "Outputs")
+	stale := filepath.Join(outputs, tempPrefix+strings.Repeat("ab", tempRandomBytes))
 	writeFile(t, stale, "half a copy")
+	// An operator's own dotfiles, even ones that look like ours, stay.
+	mine := []string{".tmp-manual-draft", tempPrefix + "draft", tempPrefix + strings.Repeat("AB", tempRandomBytes)}
+	for _, m := range mine {
+		writeFile(t, filepath.Join(outputs, m), "the operator's")
+	}
 	if err := os.RemoveAll(filepath.Join(dir, filepath.FromSlash(sink.copiedDir()), ledgerName(run))); err != nil {
 		t.Fatal(err)
 	}
@@ -127,6 +133,11 @@ func TestCopiedMarkerAndTemps(t *testing.T) {
 	openWS(t, wsProgram(w), dir)
 	if _, err := os.Stat(stale); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("an abandoned temporary file stayed: %v", err)
+	}
+	for _, m := range mine {
+		if !fileIs(filepath.Join(outputs, m), "the operator's")() {
+			t.Fatalf("the operator's %s was reclaimed", m)
+		}
 	}
 }
 

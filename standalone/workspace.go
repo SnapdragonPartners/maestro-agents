@@ -14,7 +14,6 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"github.com/SnapdragonPartners/maestro-agents/agent"
 	"github.com/SnapdragonPartners/maestro-agents/store"
 	"github.com/SnapdragonPartners/maestro-agents/store/filestore"
 )
@@ -97,7 +96,7 @@ func openWorkspaceRoot(p *AppProgram, dir string) (*os.Root, string, error) {
 	if dir == "" {
 		return nil, "", errors.New("standalone: the workspace folder is required")
 	}
-	abs, err := filepath.Abs(dir)
+	abs, err := resolveWorkspacePath(dir)
 	if err != nil {
 		return nil, "", fmt.Errorf("standalone: workspace %s: %w", dir, err)
 	}
@@ -115,6 +114,56 @@ func openWorkspaceRoot(p *AppProgram, dir string) (*os.Root, string, error) {
 	return w, abs, nil
 }
 
+// resolveWorkspacePath makes dir absolute in filesystem order: every
+// component but the last resolved as an open resolves it (a link before
+// a ".." is followed first, which filepath.Abs's cleaning would not do),
+// the last kept as written, so the caller's check refuses it if it is a
+// link.
+func resolveWorkspacePath(dir string) (string, error) {
+	if !filepath.IsAbs(dir) {
+		wd, err := os.Getwd()
+		if err != nil {
+			return "", err //nolint:wrapcheck // the caller names the folder
+		}
+		dir = wd + string(filepath.Separator) + dir
+	}
+	dir = strings.TrimRight(dir, string(filepath.Separator))
+	i := strings.LastIndexByte(dir, filepath.Separator)
+	base := dir[i+1:]
+	if base == "" || base == "." || base == ".." {
+		// The last component names a directory by its parent: resolve all
+		// of it (it cannot be a link itself).
+		r, err := filepath.EvalSymlinks(dir + string(filepath.Separator))
+		if err != nil {
+			return "", err //nolint:wrapcheck // the caller names the folder
+		}
+		return r, nil
+	}
+	parent := dir[:i]
+	if parent == "" {
+		parent = string(filepath.Separator)
+	}
+	p, err := filepath.EvalSymlinks(parent)
+	if err != nil {
+		return "", err //nolint:wrapcheck // the caller names the folder
+	}
+	return filepath.Join(p, base), nil
+}
+
+// ownerOnly refuses a control directory others can reach: the
+// configuration, the store and the ledger are the workspace owner's
+// alone (ADR 0032, item 7).
+func ownerOnly(w *os.Root, rel string) error {
+	fi, err := w.Lstat(rel)
+	if err != nil {
+		return fmt.Errorf("check %s: %w", rel, err)
+	}
+	if perm := fi.Mode().Perm(); perm&0o077 != 0 {
+		return fmt.Errorf("%s is accessible to others (mode %#o); make it owner-only (chmod 700)", rel, perm)
+	}
+	return nil
+}
+
 // readWorkspaceConfig reads and parses the configuration through the
 // workspace's root.
 func readWorkspaceConfig(w *os.Root) (*WorkspaceConfig, error) {
@@ -124,6 +173,9 @@ func readWorkspaceConfig(w *os.Root) (*WorkspaceConfig, error) {
 		return nil, fmt.Errorf("standalone: workspace: %w", err)
 	} else if !fi.IsDir() {
 		return nil, fmt.Errorf("standalone: %s is not a directory (a symbolic link is refused)", workspaceHidden)
+	}
+	if err := ownerOnly(w, workspaceHidden); err != nil {
+		return nil, fmt.Errorf("standalone: %w", err)
 	}
 	f, err := openInRoot(w, workspaceConfig)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -171,9 +223,15 @@ func openWorkspace(ctx context.Context, p *AppProgram, w *os.Root, abs string, c
 			return nil, fmt.Errorf("standalone: %w", err)
 		}
 	}
+	if err = ownerOnly(w, workspaceHidden); err != nil {
+		return nil, fmt.Errorf("standalone: %w", err)
+	}
 	h, cleanup, err := setupCore(r.prog, &cfg.SharedConfig, stderr, func() error { return nil },
 		func() (store.Store, error) { //nolint:contextcheck // filestore.Open takes no context
-			return filestore.Open(filepath.Join(abs, filepath.FromSlash(workspaceStore)), filestore.WithLegacyArtifactLinks(agent.ArtifactReferences)) //nolint:wrapcheck // the caller says it was the store
+			// No legacy link migration: a store written before artifact
+			// links is another host's, which the bindings refuse, so it is
+			// never upgraded here (filestore.ErrMigrationRequired).
+			return filestore.Open(filepath.Join(abs, filepath.FromSlash(workspaceStore))) //nolint:wrapcheck // the caller says it was the store
 		})
 	if err != nil {
 		return nil, fmt.Errorf("standalone: %w", err)

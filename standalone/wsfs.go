@@ -18,8 +18,15 @@ import (
 // before anything relies on it. Within the workspace these are sanity
 // checks, not guarantees against its own user (the ADR's threat model).
 
-// tempPrefix starts every temporary file the host makes in the workspace.
-const tempPrefix = ".tmp-"
+// tempPrefix starts every temporary file the host makes in the workspace:
+// a name reserved for the host (ADR 0032, item 11), followed by 32
+// lowercase hex digits and, for the link probe's second name, "-link".
+// Only names of exactly that form are reclaimed, so an operator's own
+// dotfile is never taken for one.
+const tempPrefix = ".maestro-agents-tmp-"
+
+// tempRandomBytes is a temporary name's randomness.
+const tempRandomBytes = 16
 
 // workspaceDirPerm is the mode of every directory the host creates.
 const workspaceDirPerm = 0o700
@@ -68,9 +75,28 @@ func syncDir(w *os.Root, rel string) error {
 
 // tempName is a fresh temporary dotfile's name in dir.
 func tempName(dir string) string {
-	var b [8]byte
+	var b [tempRandomBytes]byte
 	_, _ = rand.Read(b[:])
 	return path.Join(dir, tempPrefix+hex.EncodeToString(b[:]))
+}
+
+// isTempName reports whether a name is one tempName makes, or the link
+// probe's second name.
+func isTempName(name string) bool {
+	rest, ok := strings.CutPrefix(name, tempPrefix)
+	if !ok {
+		return false
+	}
+	rest = strings.TrimSuffix(rest, "-link")
+	if len(rest) != 2*tempRandomBytes {
+		return false
+	}
+	for i := range len(rest) {
+		if c := rest[i]; (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 // atomicWrite writes data to dir/name under w so no reader ever sees it
@@ -142,7 +168,7 @@ func reclaimTemps(w *os.Root, dir string) error {
 		return fmt.Errorf("list %s: %w", dir, err)
 	}
 	for _, n := range names {
-		if !strings.HasPrefix(n, tempPrefix) {
+		if !isTempName(n) {
 			continue
 		}
 		p := path.Join(dir, n)

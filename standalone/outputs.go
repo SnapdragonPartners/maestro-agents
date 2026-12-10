@@ -122,8 +122,10 @@ func (o *outputSink) copyRun(ctx context.Context, h *host, run *store.Run) error
 		return removeSynced(o.w, o.pendingDir(), ledgerName(run.ID))
 	}
 	a, ok := h.agentOf(run.Instance)
-	if !ok {
-		return nil // another configuration's: left alone
+	if !ok || !h.serves(run.Instance, run.AgentType) {
+		// Another configuration's (a removed agent or handler): left
+		// alone, its entry kept, as its activation would be.
+		return nil
 	}
 	if !run.Status.Terminal() {
 		return nil

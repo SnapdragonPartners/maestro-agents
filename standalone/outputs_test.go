@@ -144,7 +144,7 @@ func visibleAndHidden(t *testing.T, dir string) string {
 	}
 	var tmp []string
 	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), ".tmp-") {
+		if strings.HasPrefix(e.Name(), tempPrefix) {
 			tmp = append(tmp, e.Name())
 		}
 	}
