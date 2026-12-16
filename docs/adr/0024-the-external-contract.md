@@ -503,7 +503,7 @@ consumer-facing reference is [docs/contract.md](../contract.md).
       the package is `bundle`: `bundle.Bundle{Name, Version, Agents,
       Handlers}`, each `bundle.Agent` a type with an optional title and
       default configuration, checked by `Bundle.Check` and registered by
-      `bundle.Register`; the renderer arrives with PR B.
+      `bundle.Register`; the renderer arrives with PR B2.
 
 ### Layer 3: the app process
 
@@ -567,8 +567,12 @@ consumer-facing reference is [docs/contract.md](../contract.md).
       (`.maestro-agents/config.json`, shared settings and an `agents`
       map), each agent's `Inbox` and `Outputs` folders, instances
       `<agent>.sha256-<hex>`, bindings for the store's life, and
-      publications copied into `Outputs`. The HTTP server and the
-      process entry point are PR B.
+      publications copied into `Outputs`.
+    - **As built (#32 PR B1, ADR 0032):** the process contract of item
+      15 is `apphost.Main`, with the sign-in, the request checks, the
+      setup, `/healthz` and `GET /api/agents`; `-addr`'s host is
+      `127.0.0.1`, `[::1]` or `localhost` alone. The generic request and
+      run pages and the renderers are PR B2.
 
 ### What is planned, stated so consumers wire against it
 

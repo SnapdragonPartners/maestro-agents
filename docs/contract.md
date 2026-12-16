@@ -760,7 +760,7 @@ bundle.Bundle{
   twice (as agents, handlers or both), a configuration that is not JSON
   and a bad title; `bundle.Register` also refuses a bundle name or type name
   two bundles share.
-- **Planned (PR B):** an optional **renderer**,
+- **Planned (#32 PR B2):** an optional **renderer**,
   `func(bundle.RendererEnv) http.Handler`, that draws the module's
   requests better than the generic pages do, mounted under
   `/agents/<bundle name>/` behind the host's session, given a
@@ -773,36 +773,53 @@ over the standalone host. A host that wants the agent's data for a
 richer view reads it through the module's public packages over
 `store.Reader`. Answers still go through requests.
 
-## 6. The app process (planned, #32 PR B; the workspace exists)
+## 6. The app process (exists, `apphost`, ADR 0032; request and run pages are #32 PR B2)
 
 The macOS app (or any launcher) starts one host executable, which has
-agent bundles linked in:
+agent bundles linked in. Its `main` is
+`apphost.Main(standalone.AppProgram{Name, Version, Bundles})`:
 
 | Aspect | Contract |
 |---|---|
-| Arguments | `-workspace DIR -addr HOST:PORT`. Port `0` picks a free port. Loopback only. |
-| Session token | `MAESTRO_AGENTS_SESSION_TOKEN`, at least 16 characters (shorter fails the start), or 32 random bytes if unset. Valid for the life of the process. A host that drew its own token writes the sign-in link to stderr once, after the ready line. |
+| Arguments | `-workspace DIR -addr HOST:PORT`. `-workspace` is required; `-addr` is `127.0.0.1:0` by default. Port `0` picks a free port. The host is `127.0.0.1`, `[::1]` or `localhost` (the first of the two that binds). |
+| Session token | `MAESTRO_AGENTS_SESSION_TOKEN`, at least 16 characters of printable ASCII without spaces (any other value, an empty one included, fails the start), or 32 random bytes if unset. The process removes the variable once read, so nothing it starts inherits it. Valid for the life of the process. A host that drew its own token writes the sign-in link to stderr once, after the ready line. |
 | Ready | Exactly one JSON line on stdout once the listener is bound and, in a configured workspace, the store is open. On first run (no configuration yet) it is written anyway, and the `url` serves setup: `{"event":"ready","url":"http://127.0.0.1:PORT/","version":"…"}`. The `url` carries the IP actually bound (`127.0.0.1` or `[::1]`, never a name, even for `-addr localhost`), with the assigned port. Nothing else goes to stdout. |
-| Failure to start | A failed bind, or a configured workspace whose store will not open: exit non-zero, with the reason on stderr and no ready line. |
+| Failure to start | A failed bind, or a configured workspace whose store will not open: exit 2, with the reason on stderr and no ready line. A host that stops on its own later exits 1; one told to stop, 0. |
 | Logs | stderr. |
-| Health | `GET /healthz`, no session needed: `{"version", "store": "ok" \| "unavailable" \| "unconfigured"}` (`unconfigured` until first-run setup completes). |
+| Health | `GET /healthz`, no session needed: `{"version", "store": "ok" \| "unavailable" \| "unconfigured"}` (`unconfigured` until first-run setup completes; `unavailable` once the store has not answered for 10 seconds). It never waits on the store. |
 | Browser sign-in | Open `<url>auth/session?token=<token>`: a launcher that set the token builds it from the ready line's `url`, percent-encoding the token as a query value, and a host that drew its own writes it to stderr. It sets a per-port session cookie and redirects to `/`. The link stays valid, so it can reopen the UI. |
-| Control calls | `/api/...` with `Authorization: Bearer <token>`. |
-| Stop | SIGTERM (or SIGINT). The host stops at the next step boundary. Wait at least 5 seconds before SIGKILL. |
-| First run | Setup in the browser: model provider, model and key. The key is kept in the user's configuration folder, never in the workspace. |
+| Control calls | `/api/...` with `Authorization: Bearer <token>`. Built: `GET /api/agents` (`{"agents": [{"name", "display_name", "agent_type", "bundle", "namespace", "inbox", "outputs"}]}`; 503 before setup). Errors are `{"error"}`. |
+| Stop | SIGTERM (or SIGINT). The host stops at the next step boundary; requests in progress get 3 seconds, then their connections are closed. An output still being copied is finished at the next start. Wait at least 5 seconds before SIGKILL. |
+| First run | Setup in the browser: model provider, model, key and agents. The key is kept in the user's configuration folder, never in the workspace. |
 
 The host runs every linked agent type over one store. Each type has its
 own namespace, trigger, inbox and configuration under the workspace. It
-serves generic request and status pages, plus each bundle's renderer.
+serves the setup page and a home page with the agents and their folders;
+generic request and run pages, their `/api/` routes and each bundle's
+renderer are #32 PR B2.
+
+**What the server defends against.** Pages of other sites in the same
+browser, and other processes that can reach loopback: every request must
+name the server's own address in `Host`, and nothing but `/healthz`, the
+static files and the sign-in is answered without the token or a session;
+a session's unsafe requests also need a matching `Origin`, if one is
+sent, and its CSRF token. One limit is accepted (ADR 0032): browsers
+share cookies between the ports of a host, so another user of the same
+computer whose server the person is led to visit could receive the
+session cookie. The app host is for a person's own computer.
 
 ### The workspace (exists, `standalone.OpenWorkspace`, ADR 0032)
 
-The process above is PR B; the host it runs exists in process:
+The host the process runs can also be opened in process:
 `standalone.OpenWorkspace(ctx, standalone.AppProgram{Bundles: ...}, dir,
 stderr)` returns a `*standalone.Workspace` (`Run`, `Submit`, `Respond`,
 `Agents`, `Store`, `Close`), and `ErrNotConfigured` when the workspace
-has no configuration yet (PR B's setup case). `OpenWorkspaceConfig`
-opens from a configuration already parsed (`ParseWorkspaceConfig`).
+has no configuration yet. `SetupWorkspace` makes one and returns the
+workspace open (`AppProgram.Setup` lists what it can offer): the key goes
+to `<user config dir>/maestro-agents/workspace-….json`, owner-only, and
+the configuration is published only once the workspace has opened, never
+replacing one (`ErrConfigured`). `OpenWorkspaceConfig` opens from a
+configuration already parsed (`ParseWorkspaceConfig`).
 
 - **Configuration:** `<workspace>/.maestro-agents/config.json`, decoded
   strictly. Shared settings are ADR 0017's (`model`, `principal`,
