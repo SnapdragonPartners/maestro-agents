@@ -20,3 +20,6 @@ func openAppend(path string) (*os.File, error) {
 	}
 	return regularfile.Check(f, path) //nolint:wrapcheck // names the file
 }
+
+// openFlagNonblock keeps an open from blocking on a FIFO or device.
+const openFlagNonblock = syscall.O_NONBLOCK

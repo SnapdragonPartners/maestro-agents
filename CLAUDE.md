@@ -42,9 +42,11 @@ and run-linked published artifacts (`Transition.Publish`,
 `Result.Publish`, ADR 0029), and generic requests and responses with
 display blocks (`Transition.Requests`, `Result.Requests`, the `blocks`
 package, `Host.Respond`, ADR 0030), and input sources (`agent.Input`,
-`ActivationInput.Inputs`, `Env.OpenInput`, `StageInput`, ADR 0031).
-Next are the multi-agent host with bundles and the app process
-contract (#32). After it, the external contract's remaining gaps are
+`ActivationInput.Inputs`, `Env.OpenInput`, `StageInput`, ADR 0031),
+and bundles and the multi-agent app host in process (`bundle`,
+`standalone.OpenWorkspace`, ADR 0032, #32 PR A). Next is the app host's
+HTTP server and process entry point (`apphost`, #32 PR B). After it,
+the external contract's remaining gaps are
 schedule triggers (#33), the in-run wait with headless hosts (#34) and
 holding a tool call for approval (TOOL-4, the policy's `pending`
 verdict). Pluggable execution environments are #56, and a small example
@@ -61,7 +63,7 @@ agent's CLI) wires against ADR 0024, with its reference in
 the store's wire form ADR 0026, the Postgres store ADR 0027,
 its blob backend and streamed uploads ADR 0028, published
 artifacts ADR 0029, requests, responses and display blocks ADR
-0030, and input sources ADR 0031;
+0030, input sources ADR 0031, and the app host and bundles ADR 0032;
 the intake agent's design (ADRs
 0015, 0018, 0019 and the agent's parts of 0020 to 0022) moved with it to
 morris-agents. Further design arrives with the code, each piece with its
@@ -460,6 +462,39 @@ Load-bearing decisions so far:
   is not its run's instance, and its payloads keep the deprecated `FileTrigger` fields
   until agents move; `regularfile.ErrNotRegular` tells a non-regular
   file apart
+- The app host and bundles (ADR 0032, Proposed; PR A built, the HTTP
+  server and process entry point `apphost` are PR B): an agent module
+  exports a `bundle.Bundle` (`Name` `[a-z0-9-]` up to 32 bytes,
+  `Version`, `Agents` each a type with optional `Title` and default
+  `Config`, `Handlers`; `bundle` imports only `agent`); the app host is
+  a second host in `standalone` beside ADR 0017's (one core, ADR 0017's
+  host the case of one unnamed agent): `OpenWorkspace(ctx, AppProgram,
+  dir, stderr)` reads `<ws>/.maestro-agents/config.json` strictly
+  (`ErrNotConfigured` without it; `OpenWorkspaceConfig` from a parsed
+  one): ADR 0017's shared settings (no `store`: always the file store
+  at `.maestro-agents/store`; telemetry `none` or `store`;
+  `credentials.file` absolute and outside the workspace) and an
+  `agents` map keyed by a `[a-z0-9-]` name (`agent_type`,
+  `display_name`, `namespace` unique and not `maestro-agents.`,
+  `trigger` folder only, `config`, `budgets`; `environment` reserved
+  for #56); layout `<ws>/<display name>/Inbox` and `/Outputs`,
+  owner-only, links refused, all file I/O through the workspace's
+  `os.Root` (a threat model of one OS user: sanity checks, not
+  guarantees; multi-user hosts use no filesystem for triggers); runs
+  `<agent>.sha256-<hex>` with payload `{"input"}` alone, so agents must
+  use `Env.OpenInput`; a run of no configured agent, or of a type
+  neither the agent's nor a handler, left alone; bindings (object
+  `bindings` in `maestro-agents.host`, add-only, written on instance
+  `maestro-agents-host`) fix each name's namespace, type and display
+  name for the store's life, refuse a non-new store without them
+  (`filestore.Empty`: ownership records only) and a new agent with a
+  populated inbox; one admission of `concurrency` slots, lock then
+  slot, for every activation path; each terminal run's publications
+  copied into `Outputs` through a temporary dotfile hard-linked into
+  place, never replacing (`<stem> (<12 hex>)<ext>`, then a counter),
+  with a pending/copied ledger under `.maestro-agents/outputs/<store
+  id>/` swept at start-up and every poll; the memory and file stores
+  implement `store.ArtifactOpener`
 
 ### Related repositories
 
@@ -532,7 +567,8 @@ them and does not pin or bump them independently.
 doc.go               # Root package `agents`: package documentation
 agent/               # Agent types, registry, manifests, run controller, model states, budgets, wrap-up, namespaces, skills, templates, the model client, record entries, telemetry, logging, credentials, served tools, run status, published artifacts, requests and responses, input sources (ADR 0007-0014, 0016, 0024, 0025, 0029-0031)
 blocks/              # The display-block vocabulary a request's body is drawn from, version 1 (ADR 0030); public, no module dependencies
-standalone/          # The standalone host: config, triggers, scheduler, credentials, telemetry sinks, signals (ADR 0017); in process (ADR 0020); submitted runs (ADR 0021); in-process watch (ADR 0022); responses (ADR 0030); file input sources (ADR 0031)
+bundle/              # What an agent module exports for the app host: Bundle, Agent, Check, Register, ValidFolderName (ADR 0032); imports only agent
+standalone/          # The standalone host: config, triggers, scheduler, credentials, telemetry sinks, signals (ADR 0017); in process (ADR 0020); submitted runs (ADR 0021); in-process watch (ADR 0022); responses (ADR 0030); file input sources (ADR 0031); the app host: workspace config, bindings, Outputs copy (ADR 0032)
 scoring/             # The scoring harness (TEST-4): run inputs, compare with an answer key, report (ADR 0020)
 agent/agenttest/     # Stand-ins for the runtime's host seams in tests: a scripted tool source (ADR 0025)
 mcptools/            # Nested module (own go.mod, tags mcptools/vX.Y.Z): the MCP adapter, an agent.ToolSource over maestro-llms/mcp (ADR 0025, item 8)

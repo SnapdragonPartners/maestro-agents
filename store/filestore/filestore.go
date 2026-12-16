@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -98,6 +99,23 @@ func WithLegacyArtifactLinks(refs func(ctx context.Context, r store.Reader, inst
 // which a legacy store still fails to open with [ErrMigrationRequired].
 func WithArtifactOwners(owners map[string][]string) Option {
 	return func(c *config) { c.links.Owners = owners }
+}
+
+// Empty reports whether a store this package opened holds no run, object,
+// artifact, trigger or telemetry record, nor any instance record but an
+// ownership record: one just created, or one where an instance was
+// claimed and nothing committed (ADR 0032, item 8). It is judged under
+// the store's lock, which the store holds while it is open. Any other
+// store is an error wrapping store.ErrInvalid.
+func Empty(ctx context.Context, s store.Store) (bool, error) {
+	e, ok := s.(*storecore.Engine)
+	if ok {
+		_, ok = e.Backend().(*backend)
+	}
+	if !ok {
+		return false, fmt.Errorf("%w: not a file store", store.ErrInvalid)
+	}
+	return e.Empty(ctx) //nolint:wrapcheck // the engine's errors are the store's
 }
 
 // errUnsupported refuses to open a file store where this package cannot
@@ -225,29 +243,94 @@ func (b *backend) fail(point string) error {
 
 func local(p string) string { return filepath.FromSlash(p) }
 
+// Read reads a record only if it is a regular file (openRecord), so a
+// FIFO or link in the store's directory never blocks or redirects a read
+// made under the engine's lock.
 func (b *backend) Read(p string) ([]byte, bool, error) {
-	data, err := b.root.ReadFile(local(p))
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, false, nil
+	f, ok, err := b.openRecord(p)
+	if err != nil || !ok {
+		return nil, ok, err
 	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(f)
 	if err != nil {
 		return nil, false, fmt.Errorf("filestore: read %s: %w", p, err)
 	}
 	return data, true, nil
 }
 
+// Open implements storecore.Opener: an artifact's content streams from its
+// file (ADR 0032, item 12), opened only if it is a regular file: never
+// through a final symbolic link (os.Root follows one even with
+// O_NOFOLLOW, so the name is looked up first and the descriptor must be
+// that file) and never blocking on a FIFO while the engine's lock is
+// held.
+func (b *backend) Open(p string) (io.ReadCloser, bool, error) {
+	return b.openRecord(p)
+}
+
+// openRecord opens a store file for reading only if it is a regular file:
+// looked up without following a link, opened without blocking, and the
+// descriptor checked to be the file looked up. A missing file is ok false.
+func (b *backend) openRecord(p string) (*os.File, bool, error) {
+	fi, err := b.root.Lstat(local(p))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("filestore: open %s: %w", p, err)
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, false, fmt.Errorf("filestore: open %s: not a regular file", p)
+	}
+	f, err := b.root.OpenFile(local(p), os.O_RDONLY|openNonblock, 0)
+	if err != nil {
+		return nil, false, fmt.Errorf("filestore: open %s: %w", p, err)
+	}
+	got, err := f.Stat()
+	if err != nil || !got.Mode().IsRegular() || !os.SameFile(fi, got) {
+		_ = f.Close()
+		return nil, false, fmt.Errorf("filestore: open %s: not the regular file looked up", p)
+	}
+	return f, true, nil
+}
+
+// openDir opens a directory, and nothing else: a FIFO at its name is
+// refused rather than waited on. A missing one is fs.ErrNotExist.
+func (b *backend) openDir(dir string) (*os.File, error) {
+	f, err := b.root.OpenFile(local(dir), os.O_RDONLY|openNonblock, 0)
+	if err != nil {
+		return nil, fmt.Errorf("filestore: open directory %s: %w", dir, err)
+	}
+	fi, err := f.Stat()
+	if err == nil && !fi.IsDir() {
+		err = errors.New("not a directory")
+	}
+	if err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("filestore: open directory %s: %w", dir, err)
+	}
+	return f, nil
+}
+
 func (b *backend) List(dir string) ([]string, error) {
-	entries, err := fs.ReadDir(b.root.FS(), dir)
+	f, err := b.openDir(dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
+		return nil, err
+	}
+	all, err := f.Readdirnames(-1)
+	_ = f.Close()
+	if err != nil {
 		return nil, fmt.Errorf("filestore: list %s: %w", dir, err)
 	}
-	names := make([]string, 0, len(entries))
-	for _, e := range entries {
-		if !strings.HasPrefix(e.Name(), storecore.TempPrefix) {
-			names = append(names, e.Name())
+	slices.Sort(all)
+	names := make([]string, 0, len(all))
+	for _, n := range all {
+		if !strings.HasPrefix(n, storecore.TempPrefix) {
+			names = append(names, n)
 		}
 	}
 	return names, nil
@@ -263,9 +346,9 @@ func (b *backend) Close() error {
 
 // syncDir makes a directory's entries durable.
 func (b *backend) syncDir(dir string) error {
-	f, err := b.root.Open(local(dir))
+	f, err := b.openDir(dir)
 	if err != nil {
-		return fmt.Errorf("filestore: open directory %s: %w", dir, err)
+		return err
 	}
 	err = f.Sync()
 	if cerr := f.Close(); err == nil {

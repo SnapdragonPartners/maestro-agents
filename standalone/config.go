@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -246,8 +247,8 @@ func (c *Config) Validate(p *Program) error {
 		b := c.Budgets.budgets(time.Time{})
 		errs = append(errs, budgetErrors(b.Problems())...)
 	}
-	errs = append(errs, c.validateSubmitted(p)...)
-	errs = append(errs, c.validateHandlers(p)...)
+	errs = append(errs, checkSubmitted(p, func(t string) bool { return t == c.AgentType }, c.Model, &c.Credentials, "the configured agent_type")...)
+	errs = append(errs, checkHandlers(p, []string{c.AgentType}, "(Program.Submitted)")...)
 	errs = append(errs, c.Budgets.validate()...)
 	errs = append(errs, c.validateModel(p, &m)...)
 	errs = append(errs, c.Store.validate()...)
@@ -296,10 +297,11 @@ func budgetErrors(ps []agent.StartProblem) []error {
 	return errs
 }
 
-// validateSubmitted checks the program's submitted agent types (ADR 0021,
-// item 1): each registered once, not the configured type, declaring
-// SubmittedKind, and taking the absent configuration.
-func (c *Config) validateSubmitted(p *Program) []error {
+// checkSubmitted checks the program's submitted agent types (ADR 0021,
+// item 1; the app host's handlers, ADR 0032 item 6): each registered once,
+// not a configured type, declaring SubmittedKind, and taking the absent
+// configuration; with no model route, one with a model state is refused.
+func checkSubmitted(p *Program, configured func(string) bool, model *ModelConfig, creds *CredentialsConfig, what string) []error {
 	var errs []error
 	seen := map[string]bool{}
 	for _, t := range p.Submitted {
@@ -307,8 +309,8 @@ func (c *Config) validateSubmitted(p *Program) []error {
 		case seen[t]:
 			errs = append(errs, fmt.Errorf("submitted agent type %q is listed twice", t))
 			continue
-		case t == c.AgentType:
-			errs = append(errs, fmt.Errorf("submitted agent type %q is the configured agent_type", t))
+		case configured(t):
+			errs = append(errs, fmt.Errorf("submitted agent type %q is %s", t, what))
 			continue
 		}
 		seen[t] = true
@@ -320,11 +322,11 @@ func (c *Config) validateSubmitted(p *Program) []error {
 			errs = append(errs, fmt.Errorf("submitted agent type %q is not registered", t))
 			continue
 		}
-		if c.Model == nil {
+		if model == nil {
 			// A submitted type with a model state needs the route as much
 			// as the configured type does; the route's own checks run once,
 			// for the configured type.
-			errs = append(errs, c.validateModel(p, &m)...)
+			errs = append(errs, validateModel(p, model, creds, &m)...)
 		}
 		// As Submit starts it: no configuration and the type's budgets.
 		for _, sp := range p.Registry.CheckStart(t, SubmittedKind, json.RawMessage("null"), agent.Budgets{}) {
@@ -341,10 +343,11 @@ func (c *Config) validateSubmitted(p *Program) []error {
 	return errs
 }
 
-// validateHandlers checks that every request kind the configured and
+// checkHandlers checks that every request kind the configured and
 // submitted agent types declare names a handler the program submits (ADR
-// 0030), so each response the host takes has a run to start.
-func (c *Config) validateHandlers(p *Program) []error {
+// 0030; across bundles on the app host, ADR 0032 item 6), so each
+// response the host takes has a run to start.
+func checkHandlers(p *Program, configured []string, where string) []error {
 	if p.Registry == nil {
 		return nil
 	}
@@ -353,14 +356,14 @@ func (c *Config) validateHandlers(p *Program) []error {
 		submitted[t] = true
 	}
 	var errs []error
-	for _, t := range append([]string{c.AgentType}, p.Submitted...) {
+	for _, t := range append(slices.Clone(configured), p.Submitted...) {
 		m, ok := p.Registry.Manifest(t)
 		if !ok {
 			continue // reported elsewhere
 		}
 		for _, rk := range m.Requests {
 			if !submitted[rk.Handler] {
-				errs = append(errs, fmt.Errorf("agent type %q's %s requests name handler %q, which the program does not submit (Program.Submitted)", t, rk.Kind, rk.Handler))
+				errs = append(errs, fmt.Errorf("agent type %q's %s requests name handler %q, which the program does not submit %s", t, rk.Kind, rk.Handler, where))
 			}
 		}
 	}
@@ -419,9 +422,14 @@ func (mc *ModelConfig) validateProvider(p *Program) error {
 }
 
 func (c *Config) validateModel(p *Program, m *agent.Manifest) []error {
+	return validateModel(p, c.Model, &c.Credentials, m)
+}
+
+// validateModel checks the model route (ADR 0017, item 2), or, with none,
+// that agent type m has no model state.
+func validateModel(p *Program, mc *ModelConfig, creds *CredentialsConfig, m *agent.Manifest) []error {
 	var errs []error
 	add := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
-	mc := c.Model
 	if mc == nil {
 		for i := range m.States {
 			if s := &m.States[i]; s.Kind == agent.StateKindModel {
@@ -437,7 +445,7 @@ func (c *Config) validateModel(p *Program, m *agent.Manifest) []error {
 	if mc.Name == "" {
 		add("model.name is required")
 	}
-	if mc.Credential != "" && !c.Credentials.declares(mc.Credential) {
+	if mc.Credential != "" && !creds.declares(mc.Credential) {
 		add("model.credential %q is not declared in credentials", mc.Credential)
 	}
 	if mc.Timeout < 0 {

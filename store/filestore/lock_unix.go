@@ -8,6 +8,10 @@ import (
 	"syscall"
 )
 
+// openNonblock keeps the open of a record, an artifact or a directory
+// from blocking on a FIFO.
+const openNonblock = syscall.O_NONBLOCK
+
 // lockFile takes an exclusive, non-blocking flock. The lock belongs to the
 // open file description, so it is released when the file is closed or the
 // process exits, however it exits.

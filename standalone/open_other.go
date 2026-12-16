@@ -19,3 +19,7 @@ func openAppend(path string) (*os.File, error) {
 	}
 	return f, nil
 }
+
+// openFlagNonblock is none here: the app host, the only user of
+// openInRoot, refuses to run off unix.
+const openFlagNonblock = 0

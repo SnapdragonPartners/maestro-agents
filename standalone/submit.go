@@ -68,24 +68,20 @@ func (h *Host) Submit(ctx context.Context, s Submission) (Report, error) {
 }
 
 func (h *host) submit(ctx context.Context, s Submission) (Report, error) {
-	if !h.submitted[s.AgentType] {
-		return Report{}, fmt.Errorf("%w: agent type %q is not one the program submits", ErrInvalid, s.AgentType)
-	}
-	if err := checkInstanceID(s.Instance); err != nil {
+	if err := h.checkSubmission(&s); err != nil {
 		return Report{}, err
-	}
-	if !json.Valid(s.Payload) {
-		return Report{}, fmt.Errorf("%w: the payload is not JSON", ErrInvalid)
-	}
-	if s.TriggerID != "" {
-		if err := storecore.CheckID("trigger ID", s.TriggerID); err != nil {
-			return Report{}, fmt.Errorf("%w: trigger ID %q: %w", ErrInvalid, s.TriggerID, err)
-		}
 	}
 	if err := h.locks.lock(ctx, s.Instance); err != nil {
 		return Report{}, fmt.Errorf("standalone: waiting for instance %s: %w", s.Instance, err)
 	}
 	defer h.locks.unlock(s.Instance)
+	// The app host's admission: lock, then slot, before anything that may
+	// activate or make a run (ADR 0032, item 4). A wait ctx ends has made
+	// nothing.
+	if err := h.slots.acquire(ctx); err != nil {
+		return Report{}, fmt.Errorf("standalone: waiting for an activation slot: %w", err)
+	}
+	defer h.slots.release()
 	dctx := context.WithoutCancel(ctx)
 	// A trigger that already has its run makes none (ADR 0024, item 11),
 	// whatever else holds the instance: it is looked up before any
@@ -123,6 +119,30 @@ func (h *host) submit(ctx context.Context, s Submission) (Report, error) {
 	}
 	h.fill(&rep, h.activate(ctx, &run))
 	return rep, nil
+}
+
+// checkSubmission refuses a submission before anything is made.
+func (h *host) checkSubmission(s *Submission) error {
+	if !h.submitted[s.AgentType] {
+		return fmt.Errorf("%w: agent type %q is not one the program submits", ErrInvalid, s.AgentType)
+	}
+	if err := checkInstanceID(s.Instance); err != nil {
+		return err
+	}
+	if _, ok := h.agentOf(s.Instance); !ok {
+		// The app host runs a submission under the agent its instance
+		// names (ADR 0032, item 10).
+		return fmt.Errorf("%w: instance %q names no configured agent", ErrInvalid, s.Instance)
+	}
+	if !json.Valid(s.Payload) {
+		return fmt.Errorf("%w: the payload is not JSON", ErrInvalid)
+	}
+	if s.TriggerID != "" {
+		if err := storecore.CheckID("trigger ID", s.TriggerID); err != nil {
+			return fmt.Errorf("%w: trigger ID %q: %w", ErrInvalid, s.TriggerID, err)
+		}
+	}
+	return nil
 }
 
 // existingRun reports the run a submission's trigger already has (ADR 0024,
@@ -164,7 +184,7 @@ func (h *host) drain(ctx context.Context, instance string) error {
 		return fmt.Errorf("standalone: read instance %s: %w", instance, err)
 	case !ok:
 		return nil
-	case run.Status != store.StatusRunnable || !h.serves(run.AgentType) || ctx.Err() != nil:
+	case run.Status != store.StatusRunnable || !h.serves(run.Instance, run.AgentType) || ctx.Err() != nil:
 		return fmt.Errorf("%w: %s", ErrBusy, instance)
 	}
 	if r := h.activate(ctx, &run); r.interrupted() {
@@ -185,10 +205,6 @@ func (h *host) fill(rep *Report, r *result) {
 	c := r.Outcome.Consumed
 	rep.Consumed = &c
 }
-
-// serves reports whether the host runs agent type t: the configured type
-// or a submitted one (ADR 0021, item 4).
-func (h *host) serves(t string) bool { return t == h.cfg.AgentType || h.submitted[t] }
 
 func checkInstanceID(s string) error {
 	if s == "" || len(s) > maxInstanceID {

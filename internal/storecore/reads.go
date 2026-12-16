@@ -1,11 +1,14 @@
 package storecore
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 
+	"github.com/SnapdragonPartners/maestro-agents/internal/digestio"
 	"github.com/SnapdragonPartners/maestro-agents/store"
 )
 
@@ -404,6 +407,95 @@ func (e *Engine) Artifact(ctx context.Context, instance, digest string) (store.A
 		return store.ArtifactMeta{}, nil, fmt.Errorf("store: corrupt artifact %s: metadata without content", digest)
 	}
 	return meta, content, nil
+}
+
+// OpenArtifact implements store.ArtifactOpener (ADR 0028; ADR 0032, item
+// 12) with Artifact's rules, streaming the content from a backend that
+// is an Opener and checking it against the metadata as it is read, so a
+// corrupted file fails the read rather than reaching io.EOF. Artifact
+// content is written once and never replaced, so the reader outlives the
+// engine's lock.
+func (e *Engine) OpenArtifact(ctx context.Context, instance, digest string) (store.ArtifactMeta, io.ReadCloser, error) {
+	inst, err := component("instance", instance)
+	if err != nil {
+		return store.ArtifactMeta{}, nil, err
+	}
+	if !validDigest(digest) {
+		return store.ArtifactMeta{}, nil, fmt.Errorf("%w: artifact digest %q is not lowercase hex SHA-256", store.ErrInvalid, digest)
+	}
+	op, streams := e.b.(Opener)
+	if !streams {
+		meta, content, aerr := e.Artifact(ctx, instance, digest)
+		if aerr != nil {
+			return store.ArtifactMeta{}, nil, aerr
+		}
+		return meta, digestio.NewReadCloser(io.NopCloser(bytes.NewReader(content)), meta.Digest, meta.Size), nil
+	}
+	if err = e.rlock(ctx); err != nil {
+		return store.ArtifactMeta{}, nil, err
+	}
+	defer e.mu.RUnlock()
+	_, linked, err := e.b.Read(linkPath(inst, digest))
+	if err != nil {
+		return store.ArtifactMeta{}, nil, fmt.Errorf("store: read artifact link: %w", err)
+	}
+	if !linked {
+		return store.ArtifactMeta{}, nil, fmt.Errorf("%w: artifact %s", store.ErrNotFound, digest)
+	}
+	var meta store.ArtifactMeta
+	found, err := readJSON(e.b, artifactMetaPath(digest), &meta)
+	if err != nil {
+		return store.ArtifactMeta{}, nil, err
+	}
+	if !found {
+		return store.ArtifactMeta{}, nil, fmt.Errorf("store: corrupt artifact %s: link without metadata", digest)
+	}
+	rc, ok, err := op.Open(artifactPath(digest))
+	if err != nil {
+		return store.ArtifactMeta{}, nil, fmt.Errorf("store: open artifact %s: %w", digest, err)
+	}
+	if !ok {
+		return store.ArtifactMeta{}, nil, fmt.Errorf("store: corrupt artifact %s: metadata without content", digest)
+	}
+	return meta, digestio.NewReadCloser(rc, meta.Digest, meta.Size), nil
+}
+
+// Empty reports whether the store holds no run, object, artifact, trigger
+// or telemetry record, nor any instance record but an ownership record
+// (ADR 0032, item 8): a new store, or one where an instance was claimed
+// and nothing committed. Its format markers do not count. It judges by
+// listing, so a directory a deletion left empty counts as a record: it
+// errs toward not empty.
+func (e *Engine) Empty(ctx context.Context) (bool, error) {
+	if err := e.rlock(ctx); err != nil {
+		return false, err
+	}
+	defer e.mu.RUnlock()
+	for _, dir := range []string{"runs", "objects", "artifacts", "triggers", "telemetry"} {
+		names, err := e.b.List(dir)
+		if err != nil {
+			return false, fmt.Errorf("store: list %s: %w", dir, err)
+		}
+		if len(names) > 0 {
+			return false, nil
+		}
+	}
+	insts, err := e.b.List("instances")
+	if err != nil {
+		return false, fmt.Errorf("store: list instances: %w", err)
+	}
+	for _, inst := range insts {
+		names, err := e.b.List(instanceDir(inst))
+		if err != nil {
+			return false, fmt.Errorf("store: list instance %s: %w", inst, err)
+		}
+		for _, n := range names {
+			if instanceDir(inst)+"/"+n != ownershipPath(inst) {
+				return false, nil
+			}
+		}
+	}
+	return true, nil
 }
 
 // Object implements store.Reader.

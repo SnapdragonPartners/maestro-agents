@@ -1,6 +1,6 @@
 # 0024. The external contract
 
-- **Status:** Proposed; amended by ADR-0026, ADR-0027, ADR-0028, ADR-0029, ADR-0030, ADR-0031
+- **Status:** Proposed; amended by ADR-0026, ADR-0027, ADR-0028, ADR-0029, ADR-0030, ADR-0031, ADR-0032
 - **Date:** 2026-11-19
 
 ## Context
@@ -499,6 +499,11 @@ consumer-facing reference is [docs/contract.md](../contract.md).
     standalone host. A module exports no review API of its own beyond
     requests: a host that needs the agent's data for a richer view reads
     it through the module's public packages over `store.Reader`.
+    - **As built (#32 PR A, [ADR 0032](0032-the-app-host-and-bundles.md)):**
+      the package is `bundle`: `bundle.Bundle{Name, Version, Agents,
+      Handlers}`, each `bundle.Agent` a type with an optional title and
+      default configuration, checked by `Bundle.Check` and registered by
+      `bundle.Register`; the renderer arrives with PR B.
 
 ### Layer 3: the app process
 
@@ -555,6 +560,15 @@ consumer-facing reference is [docs/contract.md](../contract.md).
     bundles' renderers. The app's executable is a `main` in
     `maestro-agents-macos` that links its bundles. That amends ADR 0017
     when built, and gets its own ADR.
+    - **As built (#32 PR A, [ADR 0032](0032-the-app-host-and-bundles.md)):**
+      the app host is a second host in `standalone`
+      (`standalone.OpenWorkspace`, `Workspace`), beside ADR 0017's,
+      which it does not amend: a workspace's configuration
+      (`.maestro-agents/config.json`, shared settings and an `agents`
+      map), each agent's `Inbox` and `Outputs` folders, instances
+      `<agent>.sha256-<hex>`, bindings for the store's life, and
+      publications copied into `Outputs`. The HTTP server and the
+      process entry point are PR B.
 
 ### What is planned, stated so consumers wire against it
 

@@ -50,4 +50,16 @@
 // command the host's signal lifecycle: the first SIGINT or SIGTERM cancels
 // its context, so a run shuts down at its next step boundary, and a second
 // ends the process.
+//
+// The app host (ADR 0032) is the second host in the package: it runs the
+// configured agents of linked bundles (package bundle) over one store, in
+// a workspace folder. OpenWorkspace reads the workspace's
+// .maestro-agents/config.json (ErrNotConfigured when it has none) and
+// returns a Workspace: each agent watches its folder's Inbox, its runs are
+// named for it (<agent>.sha256-<hex>) and run under its namespace and
+// configuration, its publications are copied into its Outputs, and
+// Workspace.Submit and Workspace.Respond run handlers on its instances.
+// One admission of concurrency slots caps every agent's activations
+// together. Both hosts share one core; ADR 0017's host is the case of one
+// unnamed agent.
 package standalone

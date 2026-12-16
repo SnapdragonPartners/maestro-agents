@@ -330,8 +330,9 @@ func (r *inputReader) Close() error { return r.r.Close() } //nolint:wrapcheck //
 // 0031, item 7): a key is "sha256:<hex>", an artifact's digest, read with
 // the run's instance, so a run reads only an artifact linked to its
 // instance (ADR 0024, item 9). It streams through store.ArtifactOpener when
-// the reader is one. An artifact the instance has no link to is
-// ErrInputNotFound; every other store error is transient. A host stages an
+// the reader is one. A key that is not "sha256:<hex>" is ErrInvalidInput,
+// an artifact the instance has no link to ErrInputNotFound; every other
+// store error is transient. A host stages an
 // input there with StageInput, under the source name StoreSource.
 func StoreInputSource(r store.Reader) InputSource { return storeInputs{r: r} }
 
@@ -340,7 +341,7 @@ type storeInputs struct{ r store.Reader }
 func (s storeInputs) Open(ctx context.Context, req *InputOpen) (io.ReadCloser, error) {
 	digest, ok := strings.CutPrefix(req.Input.Key, "sha256:")
 	if !ok || !isDigest(digest) {
-		return nil, fmt.Errorf("%w: key %q is not sha256:<hex>", ErrInputNotFound, req.Input.Key)
+		return nil, fmt.Errorf("%w: key %q is not sha256:<hex>", ErrInvalidInput, req.Input.Key)
 	}
 	if op, ok := s.r.(store.ArtifactOpener); ok {
 		_, rc, err := op.OpenArtifact(ctx, req.Run.Instance, digest)

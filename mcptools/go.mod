@@ -2,7 +2,7 @@ module github.com/SnapdragonPartners/maestro-agents/mcptools
 
 go 1.26.6
 
-toolchain go1.26.11
+toolchain go1.26.12
 
 require (
 	github.com/SnapdragonPartners/maestro-agents v0.3.0

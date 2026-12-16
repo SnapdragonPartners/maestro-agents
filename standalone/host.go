@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/SnapdragonPartners/maestro-agents/agent"
@@ -33,18 +34,34 @@ var errAnotherConfiguration = errors.New("the store serves another configuration
 // host is one run command's state.
 type host struct {
 	st store.Store
-	// locks serializes activations per instance in the process.
-	locks  instanceLocks
-	cfg    *Config
+	// cfg is ADR 0017's host's configuration; nil for the app host,
+	// whose agents are agents.
+	cfg *Config
+	// agents are the app host's agents by name (ADR 0032); nil for ADR
+	// 0017's host, whose one agent, one, agentOf builds from cfg.
+	agents map[string]*agentConf
+	one    *agentConf
+	// slots is the app host's admission (ADR 0032, item 4); nil for ADR
+	// 0017's host.
+	slots admission
+	// sink is the app host's Outputs copy (ADR 0032, item 11); nil for
+	// ADR 0017's host.
+	sink   *outputSink
 	ctrl   *agent.Controller
 	client *agent.ModelClient
 	logger *slog.Logger
 	now    func() time.Time
 	// submitted holds the program's submitted agent types (ADR 0021).
 	submitted map[string]bool
-	owner     string
+	// locks serializes activations per instance in the process.
+	locks instanceLocks
+	// appPrincipal and appConcurrency are the app host's shared settings.
+	appPrincipal string
+	owner        string
+	oneOnce      sync.Once
 	// maxInput bounds an input file.
-	maxInput int64
+	maxInput       int64
+	appConcurrency int
 	// heartbeat is heartbeatInterval, shortened by tests.
 	heartbeat time.Duration
 }
@@ -79,6 +96,14 @@ func (r *result) interrupted() bool { return !r.Status.Terminal() }
 // trigger's identity. A file trigger's run ID is its instance's; a
 // submitted one's is its own (ADR 0021, item 2).
 func (h *host) makeRun(ctx context.Context, t *store.Trigger, runID, agentType string) (store.Run, error) {
+	if h.sink != nil {
+		// Before the run exists, under the caller's instance lock (ADR
+		// 0032, item 11): a crash between its commit and its copy loses
+		// nothing.
+		if err := h.sink.recordPending(runID, t.Instance); err != nil {
+			return store.Run{}, err
+		}
+	}
 	if _, err := h.st.EnqueueTrigger(ctx, *t); err != nil {
 		return store.Run{}, fmt.Errorf("enqueue trigger: %w", err)
 	}
@@ -101,16 +126,21 @@ func (h *host) makeRun(ctx context.Context, t *store.Trigger, runID, agentType s
 	return run, nil
 }
 
-// makeFileRun makes an input file's run, of the configured agent type.
-func (h *host) makeFileRun(ctx context.Context, in *input, kind string) (store.Run, error) {
+// makeFileRun makes an input file's run, of its agent's type.
+func (h *host) makeFileRun(ctx context.Context, in *input, kind string, a *agentConf) (store.Run, error) {
 	t := store.Trigger{Instance: in.instance, ID: in.id, Kind: kind, Payload: in.payload}
-	return h.makeRun(ctx, &t, in.instance, h.cfg.AgentType)
+	return h.makeRun(ctx, &t, in.instance, a.agentType)
 }
 
 // activate claims a run's instance and activates the run (ADR 0017, items
 // 14, 17 and 18). It always returns a result.
 func (h *host) activate(ctx context.Context, run *store.Run) *result {
 	dctx := context.WithoutCancel(ctx)
+	a, ok := h.agentOf(run.Instance)
+	if !ok || !h.serves(run.Instance, run.AgentType) {
+		// Every caller checks serves first; this is the second check.
+		return h.afterError(dctx, run, fmt.Errorf("%w: run %s", errAnotherConfiguration, run.ID), nil)
+	}
 	own, err := h.st.Claim(dctx, run.Instance, h.owner, leaseDuration)
 	if err != nil {
 		return h.afterError(dctx, run, fmt.Errorf("claim: %w", err), nil)
@@ -125,13 +155,13 @@ func (h *host) activate(ctx context.Context, run *store.Run) *result {
 		Client:    h.client,
 		Scope:     store.Scope{Kind: store.ScopeRun, ID: run.ID},
 		Fence:     fence,
-		Config:    h.cfg.instanceConfig(),
-		Namespace: h.cfg.Namespace,
-		Principal: h.cfg.Principal,
-		Inputs:    h.inputSources(run.TriggerKind),
-		Budgets:   h.cfg.Budgets.budgets(h.now()),
+		Config:    a.config,
+		Namespace: a.namespace,
+		Principal: h.principal(),
+		Inputs:    h.inputSources(run, a),
+		Budgets:   a.budgets.budgets(h.now()),
 	}
-	if run.AgentType != h.cfg.AgentType {
+	if run.AgentType != a.agentType {
 		// A submitted type's configuration is absent and its budgets its
 		// manifest's defaults (ADR 0021, item 1).
 		in.Config, in.Budgets = json.RawMessage("null"), agent.Budgets{}
@@ -151,6 +181,9 @@ func (h *host) activate(ctx context.Context, run *store.Run) *result {
 	}
 	h.logger.Info("standalone: run activated", "run", run.ID, "status", out.Status, "reason", out.Reason.Code,
 		"budget", out.Reason.Budget, "steps", out.Steps)
+	if h.sink != nil {
+		h.sink.afterActivation(ctx, h, run, out.Status)
+	}
 	return &result{Run: run.ID, Instance: run.Instance, Outcome: out, Status: out.Status, Reason: out.Reason}
 }
 
@@ -246,6 +279,9 @@ func (h *host) releasedByUs(ctx context.Context, f store.Fence) bool {
 	return err == nil && own.Owner == "" && own.Epoch == f.Epoch
 }
 
+// errorClassOther is the class of an error no other class names.
+const errorClassOther = "other"
+
 // errorClass names an error's class for a log line, never its text, which
 // can quote content (ADR 0016, item 10).
 func errorClass(err error) string {
@@ -269,5 +305,5 @@ func errorClass(err error) string {
 			return c.name
 		}
 	}
-	return "other"
+	return errorClassOther
 }

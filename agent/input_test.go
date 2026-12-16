@@ -441,10 +441,13 @@ func TestStoreInputSource(t *testing.T) {
 		for name, tc := range map[string]struct {
 			ref    agent.Input
 			reason string
+			detail string
 		}{
 			"linked":         {ref: inputRef(agent.StoreSource, "sha256:"+mine, content)},
-			"other instance": {ref: inputRef(agent.StoreSource, "sha256:"+theirs, other), reason: agent.ReasonStateError},
-			"malformed key":  {ref: inputRef(agent.StoreSource, mine, content), reason: agent.ReasonStateError},
+			"other instance": {ref: inputRef(agent.StoreSource, "sha256:"+theirs, other), reason: agent.ReasonStateError, detail: "not found"},
+			// A key not of the source's form is a malformed reference, not
+			// a missing input (ADR 0031, item 4).
+			"malformed key": {ref: inputRef(agent.StoreSource, mine, content), reason: agent.ReasonStateError, detail: "invalid input"},
 		} {
 			t.Run(name, func(t *testing.T) {
 				run := "r-" + strings.ReplaceAll(name, " ", "-")
@@ -464,7 +467,7 @@ func TestStoreInputSource(t *testing.T) {
 				if err != nil || out.Status != want || (tc.reason != "" && out.Reason.Code != tc.reason) {
 					t.Fatalf("outcome = %+v, %v", out, err)
 				}
-				if tc.reason != "" && !strings.Contains(out.Detail, "not found") {
+				if tc.reason != "" && !strings.Contains(out.Detail, tc.detail) {
 					t.Fatalf("detail %q", out.Detail)
 				}
 			})

@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"strings"
 	"syscall"
 
 	"github.com/SnapdragonPartners/maestro-agents/agent"
 	"github.com/SnapdragonPartners/maestro-agents/regularfile"
+	"github.com/SnapdragonPartners/maestro-agents/store"
 )
 
 // The standalone host's input sources (ADR 0031, item 7).
@@ -27,20 +29,30 @@ const (
 // folderSource opens a watched folder's files, as the watch hashes them
 // (ADR 0017 item 16): a key is a base name, never a dotfile or a path,
 // opened under the folder only if it is a regular file and not a symbolic
-// link.
-type folderSource struct{ dir string }
+// link. ADR 0017's host names the folder by path (dir); the app host
+// holds its agent's inbox as a root and names the agent's instance
+// prefix (ADR 0032, item 9).
+type folderSource struct {
+	dir    string
+	root   *os.Root
+	prefix string
+}
 
 func (s folderSource) Open(_ context.Context, req *agent.InputOpen) (io.ReadCloser, error) {
 	key := req.Input.Key
-	if s.dir == "" {
+	if s.dir == "" && s.root == nil {
 		return nil, fmt.Errorf("%w: this host watches no folder", agent.ErrInputNotFound)
 	}
-	if err := fileIdentity(req); err != nil {
+	if err := fileIdentity(req, s.prefix); err != nil {
 		return nil, err
 	}
 	if key == "." || key == ".." || strings.HasPrefix(key, ".") || strings.ContainsRune(key, 0) ||
 		strings.ContainsRune(key, '/') || strings.ContainsRune(key, filepath.Separator) || filepath.Base(key) != key {
 		return nil, fmt.Errorf("%w: key %q is not a file name the folder watch takes", agent.ErrInputNotFound, key)
+	}
+	if s.root != nil {
+		f, err := openInRoot(s.root, key)
+		return classifyInputOpen(f, err)
 	}
 	return openInputFile(filepath.Join(s.dir, key), true)
 }
@@ -56,19 +68,20 @@ func (oneShotSource) Open(_ context.Context, req *agent.InputOpen) (io.ReadClose
 	if !filepath.IsAbs(req.Input.Key) {
 		return nil, fmt.Errorf("%w: key %q is not an absolute path", agent.ErrInputNotFound, req.Input.Key)
 	}
-	if err := fileIdentity(req); err != nil {
+	if err := fileIdentity(req, ""); err != nil {
 		return nil, err
 	}
 	return openInputFile(req.Input.Key, false)
 }
 
 // fileIdentity refuses a reference that is not a file run's own: the host
-// names a file run's instance for its input's bytes, sha256-<hex>, so a
-// reference whose digest is not its run's instance was not written by the
-// host. The sources are passed only to the host's file runs (inputSources);
-// this is the second check.
-func fileIdentity(req *agent.InputOpen) error {
-	if req.Run.Instance != instanceIDPrefix+req.Input.SHA256 {
+// names a file run's instance for its input's bytes, sha256-<hex> (after
+// the agent's prefix on the app host, ADR 0032 item 8), so a reference
+// whose digest is not its run's instance was not written by the host. The
+// sources are passed only to the host's file runs (inputSources); this is
+// the second check.
+func fileIdentity(req *agent.InputOpen, prefix string) error {
+	if req.Run.Instance != prefix+instanceIDPrefix+req.Input.SHA256 {
 		return fmt.Errorf("%w: the reference is not its run's input", agent.ErrInputNotFound)
 	}
 	return nil
@@ -81,7 +94,11 @@ func fileIdentity(req *agent.InputOpen) error {
 // host's inputs stay in place and a file removed or replaced is gone for
 // the run. Any other failure (permissions, I/O) is transient.
 func openInputFile(path string, noFollow bool) (io.ReadCloser, error) {
-	f, err := openRegular(path, noFollow)
+	return classifyInputOpen(openRegular(path, noFollow))
+}
+
+// classifyInputOpen classifies an input file's open as openInputFile says.
+func classifyInputOpen(f *os.File, err error) (io.ReadCloser, error) {
 	switch {
 	case err == nil:
 		return f, nil
@@ -98,13 +115,24 @@ func openInputFile(path string, noFollow bool) (io.ReadCloser, error) {
 // its input; none for any other run, whose payload a caller wrote (a
 // submitted run's), so its "input" can name no host file and fails the
 // start's check.
-func (h *host) inputSources(kind string) map[string]agent.InputSource {
+//
+// The app host passes only the folder source, only to a run of kind
+// folder, which only its watch makes, rooted at the run's agent's inbox
+// (ADR 0032, item 9): it takes no operator-named input.
+func (h *host) inputSources(run *store.Run, a *agentConf) map[string]agent.InputSource {
+	kind := run.TriggerKind
+	if h.agents != nil {
+		if kind != agent.TriggerFolder || a.inbox == nil {
+			return nil
+		}
+		return map[string]agent.InputSource{sourceFolder: folderSource{root: a.inbox, prefix: a.prefix()}}
+	}
 	if kind != agent.TriggerFolder && kind != agent.TriggerOneShot {
 		return nil
 	}
 	dir := ""
-	if h.cfg.Trigger.Kind == agent.TriggerFolder {
-		dir = h.cfg.Trigger.Dir
+	if a.trigger.Kind == agent.TriggerFolder {
+		dir = a.trigger.Dir
 	}
 	return map[string]agent.InputSource{sourceFolder: folderSource{dir: dir}, sourceOneShot: oneShotSource{}}
 }
