@@ -49,6 +49,9 @@ display name stated in the configuration (section 1, step 2);
 `OPTIONS *` and the write deadline (section 2, Limits); values checked
 before writing (section 4).
 
+Round 3: the staging folder synced on reuse, and an edited `T` linked
+again as it is (section 5).
+
 ## 1. Setup's transaction, in `standalone`
 
 `SetupWorkspace(ctx, p AppProgram, dir string, in SetupInput, stderr)
@@ -259,7 +262,10 @@ each step durable before the next:
 
 1. stage: write `T.part` (truncating any earlier one), sync it, rename
    it to `T`, sync the staging folder. `T` is therefore always whole. If
-   `T` is already there and holds the bytes, this step is done;
+   `T` is already there it is kept, and the folder synced all the same,
+   since the attempt that renamed it may have failed at that sync. (With
+   no intent it must hold the publication's bytes, else it is staged
+   anew; with one, its bytes may be the operator's edit and are kept.)
 2. record the intent `{name}`;
 3. link `T` to `Outputs/name`; sync `Outputs`;
 4. remove `T`; sync the staging folder;
@@ -271,9 +277,14 @@ On a retry with an intent and no `Placed`:
 |---|---|---|
 | `T` gone | the link was done and synced | placed, whatever `name` holds |
 | `T` there, same file as `name` | linked | sync `Outputs`, placed |
-| `T` there, its bytes changed | linked, then edited: only a link reaches `T` | placed |
 | `T` there, `name` holds the bytes | as today | sync both, placed |
-| `T` there, otherwise | not linked, or linked then replaced, moved or deleted | place again from this `T`: a new intent, then step 3 |
+| `T` there, otherwise | not linked, or the link was lost in a crash, replaced, moved or deleted | place again from this `T` as it is: a new intent, then step 3 |
+
+In the last row `T`'s bytes may differ from the publication's: the
+operator edited the output through the link, and a power loss then took
+the unsynced link. `T` is the only copy of that edit, so it is linked
+again as it stands, never restaged or dropped. The store keeps the
+original.
 
 Crash at each point: before 2 is durable, `T` has no intent and is
 reused; after 2, `T` is there; after 3 but before its sync, the link may
@@ -300,7 +311,9 @@ The link probe runs from the staging folder, so an `Outputs` on another
 volume is refused at open. The entry's format changes; no release has
 written the old one, and an old entry is left alone with a warning.
 
-Tests: a stop and a failed write or sync at each step, crossed with an
+Tests: a failed sync after `T`'s rename, then a retry and a crash before
+the link; an edited `T` whose link is gone comes back with the edit, and
+under another name if its own is taken; a stop and a failed write or sync at each step, crossed with an
 in-place edit, a replacing save, a move, a deletion, and the whole
 `Outputs` folder moved away; the intent failing on many polls in a row
 leaves one staged file; an unrelated file taking the name; start-up

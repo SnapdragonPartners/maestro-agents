@@ -393,9 +393,10 @@ of items 7, 9 and 11's folder code.
       absence means the link was made, and the publication counts as
       placed whatever the operator has since done with the file or the
       folder. If it is still there, the publication is placed when the
-      destination is that same file or holds its bytes, or when the
-      staged file's own bytes have changed (an edit through the link),
-      and placed again from it otherwise. So editing, replacing, moving or deleting an
+      destination is that same file or holds its bytes, and otherwise
+      the staged file is linked again as it stands: if a power loss
+      took a link the operator had already edited through, the staged
+      file is the only copy of that edit. So editing, replacing, moving or deleting an
       output while the host is stopped makes no second copy, except
       after a crash between the link and the staged file's removal,
       where a replacement, move or deletion gives one extra copy.
