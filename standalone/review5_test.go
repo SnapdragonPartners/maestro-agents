@@ -119,8 +119,10 @@ func TestCopiedMarkerAndTemps(t *testing.T) {
 	outputs := filepath.Join(dir, "Reader Agent", "Outputs")
 	stale := filepath.Join(outputs, tempPrefix+strings.Repeat("ab", tempRandomBytes))
 	writeFile(t, stale, "half a copy")
-	// An operator's own dotfiles, even ones that look like ours, stay.
-	mine := []string{".tmp-manual-draft", tempPrefix + "draft", tempPrefix + strings.Repeat("AB", tempRandomBytes)}
+	// An operator's own dotfiles, even ones that look like ours, stay. The
+	// uppercase one's digits differ from the stale file's: on a
+	// case-insensitive volume the same digits would be the same file.
+	mine := []string{".tmp-manual-draft", tempPrefix + "draft", tempPrefix + strings.Repeat("CD", tempRandomBytes)}
 	for _, m := range mine {
 		writeFile(t, filepath.Join(outputs, m), "the operator's")
 	}
