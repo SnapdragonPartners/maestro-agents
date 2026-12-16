@@ -355,7 +355,8 @@ of items 7, 9 and 11's folder code.
     file run or a handler run), the host copies every artifact the run
     published (ADR 0029: `RunStatus.artifacts`, the whole record for a
     terminal run) into `Outputs/`, streaming from the store (item 12),
-    through a temporary dotfile in `Outputs/` hard-linked into place
+    through a temporary file (a dotfile in `Outputs/` as PR A built it,
+    the ledger's staging folder from B1) hard-linked into place
     without replacing anything. No publication is skipped:
     - **The file name** is the publication's name mapped to a visible,
       bounded one: a leading `.` becomes `_`, and a name over 180 bytes
@@ -379,6 +380,24 @@ of items 7, 9 and 11's folder code.
       durable, so a copy retried after a failure part way keeps every
       publication already placed where it is (or gone, if the operator
       removed it) and places only the rest.
+    - **An interrupted placement is recovered by its staged file** (B1,
+      issue #60). The temporary copy is staged under
+      `.maestro-agents/outputs/<store identity>/staging/`, not in
+      `Outputs/`, and each step is durable before the next: the staged
+      file and its name; the pending entry's intent, naming both the
+      destination and the staged file; the link, with `Outputs/`
+      synced; the staged file's removal; the placement's record. The
+      staged file is removed only once its link is confirmed or a
+      later durable intent no longer names it, so on a retry its
+      absence means the link was made, and the publication counts as
+      placed whatever the operator has since done with the file or the
+      folder. If it is still there, the publication is placed when the
+      destination is that same file or holds its bytes, and placed
+      afresh otherwise. So editing, replacing, moving or deleting an
+      output while the host is stopped makes no second copy, except
+      after a crash between the link and the staged file's removal,
+      where a replacement, move or deletion gives one extra copy.
+      Start-up removes only staged files no pending entry names.
     - **A ledger says what is still to copy.** Before the host creates
       a run (any run it makes: a file run, a submission, a response) it
       records the run, with its instance, as pending, under the
@@ -412,7 +431,9 @@ of items 7, 9 and 11's folder code.
       store either way.
     - **The volume must take hard links.** Opening the workspace links a
       probe file in each `Outputs/` and refuses, with a message naming
-      the folder, a volume that cannot (exFAT, say).
+      the folder, a volume that cannot (exFAT, say). From B1 the probe
+      is linked from the staging folder, so an `Outputs/` on another
+      volume than the workspace's is refused too.
 
 12. **The memory and file stores stream artifacts.** Both implement
     `store.ArtifactOpener` (ADR 0028), the file store reading the
@@ -428,6 +449,16 @@ order, with no release between them: **B1**, the process (items 13 to
 15, 17 and 18, and the interrupted copies of item 11), with a home page
 that lists the configured agents; and **B2**, the pages (items 2 and
 16, and the run list of item 19).
+
+**Threat model of the HTTP server.** Unlike the workspace's files, the
+server faces others: web pages open in the user's browser, and any
+process that can reach loopback. Against them its checks are guarantees:
+nothing but `/healthz`, the static assets and the sign-in is answered
+without the token or a session. One limit is proposed for acceptance: a browser sends a
+host's cookies to every port on that host, so another local user's
+server that the person's browser is led to visit could receive the
+session cookie. The app host is for a person's own computer; a
+multi-user deployment does not use it.
 
 13. **`apphost` is a library package** holding the HTTP server over a
     `*standalone.Workspace` and the process entry point,
@@ -464,7 +495,10 @@ that lists the configured agents; and **B2**, the pages (items 2 and
     synced, linked to `config.json` without replacing one, and the
     directory synced. A candidate
     that fails validation or the open is shown with its errors and
-    nothing is published. Because the attempt holds the store's lock
+    nothing is published. Once it holds the store's lock, and before it
+    writes any binding, the attempt checks again that no configuration
+    was published, so an attempt that lost to one already closed
+    reserves nothing. Because the attempt holds the store's lock
     from the open through the publication, no other process can run
     the published configuration under it, and nothing is ever rolled
     back: an attempt that loses the link closes its workspace and
@@ -499,7 +533,11 @@ that lists the configured agents; and **B2**, the pages (items 2 and
     change, and neither Postgres nor the wire form gains a method. The
     file store reads the agent's run records to order them, which
     serves one person's folder; an index can come later behind the same
-    interface. The list is only for finding runs: a consumer that has a
+    interface. Order and cursor are `store.RunQuery`'s: creation time,
+    then run ID; the cursor is resolved within the agent before the
+    status filter, so a run that has changed status still continues the
+    page; an unknown cursor is `ErrNotFound` and another agent's
+    `ErrInvalid`. The list is only for finding runs: a consumer that has a
     run's ID (`Submit`'s and `Respond`'s report, or
     `<agent>.sha256-<hex>` for a file) reads that run directly, at
     `GET /api/runs/{id}`, and never pages.
