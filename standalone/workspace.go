@@ -29,7 +29,7 @@ const (
 )
 
 // ErrNotConfigured is OpenWorkspace's error for a workspace with no
-// configuration file: PR B's setup case (ADR 0032, item 4).
+// configuration file: SetupWorkspace makes one (ADR 0032, item 15).
 var ErrNotConfigured = errors.New("standalone: the workspace has no configuration")
 
 // Workspace is the app host opened in process (ADR 0032, item 4): the
@@ -69,7 +69,7 @@ func OpenWorkspace(ctx context.Context, p AppProgram, dir string, stderr io.Writ
 		_ = w.Close()
 		return nil, err
 	}
-	return openWorkspace(ctx, &p, w, abs, cfg, stderr)
+	return openWorkspace(ctx, &p, w, abs, cfg, stderr, nil)
 }
 
 // OpenWorkspaceConfig opens the workspace in dir from a configuration
@@ -83,7 +83,7 @@ func OpenWorkspaceConfig(ctx context.Context, p AppProgram, dir string, cfg *Wor
 	if err != nil {
 		return nil, err
 	}
-	return openWorkspace(ctx, &p, w, abs, cfg, stderr)
+	return openWorkspace(ctx, &p, w, abs, cfg, stderr, nil)
 }
 
 // openWorkspaceRoot opens the workspace folder as the root every file
@@ -197,8 +197,10 @@ func readWorkspaceConfig(w *os.Root) (*WorkspaceConfig, error) {
 }
 
 // openWorkspace builds the app host. It owns w: closed on failure, and by
-// the workspace's Close.
-func openWorkspace(ctx context.Context, p *AppProgram, w *os.Root, abs string, cfg *WorkspaceConfig, stderr io.Writer) (ws *Workspace, err error) {
+// the workspace's Close. beforeBinding, if not nil, runs once the store's
+// lock is held and before anything is written to it: its error ends the
+// open.
+func openWorkspace(ctx context.Context, p *AppProgram, w *os.Root, abs string, cfg *WorkspaceConfig, stderr io.Writer, beforeBinding func() error) (ws *Workspace, err error) {
 	var cleanup func()
 	defer func() {
 		if err != nil {
@@ -238,6 +240,11 @@ func openWorkspace(ctx context.Context, p *AppProgram, w *os.Root, abs string, c
 	}
 	if _, ok := h.st.(store.ArtifactOpener); !ok {
 		return nil, errors.New("standalone: the store does not stream artifacts, which copying outputs needs")
+	}
+	if beforeBinding != nil {
+		if err = beforeBinding(); err != nil {
+			return nil, err
+		}
 	}
 	// Bindings are checked, then the layout made and checked, and only
 	// then are new bindings committed: an open that fails reserves
@@ -310,7 +317,7 @@ func (ws *Workspace) layout(r *resolved, b *bindings, link func(*os.Root, string
 			return fmt.Errorf("standalone: %w", err)
 		}
 	}
-	for _, d := range []string{sink.pendingDir(), sink.copiedDir()} {
+	for _, d := range []string{workspaceHidden, sink.pendingDir(), sink.copiedDir()} {
 		if err := reclaimTemps(w, d); err != nil {
 			return fmt.Errorf("standalone: %w", err)
 		}
@@ -441,6 +448,16 @@ func (ws *Workspace) Agents() []AgentInfo { return append([]AgentInfo(nil), ws.i
 
 // Store is the workspace's store, for reading what the runs wrote.
 func (ws *Workspace) Store() store.Reader { return ws.h.st }
+
+// Check reads one small record, for a health check: an error means the
+// store is not answering. It can wait behind a write in progress, whatever
+// ctx says, so a caller bounds it by not waiting for it.
+func (ws *Workspace) Check(ctx context.Context) error {
+	if _, _, err := ws.h.st.Object(ctx, bindingsNamespace, bindingsKey); err != nil {
+		return fmt.Errorf("standalone: read the store: %w", err)
+	}
+	return nil
+}
 
 // Close releases the store, its lock and the telemetry sink. It is
 // idempotent.
