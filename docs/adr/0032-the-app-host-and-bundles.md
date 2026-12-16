@@ -454,7 +454,7 @@ that lists the configured agents; and **B2**, the pages (items 2 and
 server faces others: web pages open in the user's browser, and any
 process that can reach loopback. Against them its checks are guarantees:
 nothing but `/healthz`, the static assets and the sign-in is answered
-without the token or a session. One limit is proposed for acceptance: a browser sends a
+without the token or a session. One limit is accepted (by a human operator, 2026-12-16): a browser sends a
 host's cookies to every port on that host, so another local user's
 server that the person's browser is led to visit could receive the
 session cookie. The app host is for a person's own computer; a

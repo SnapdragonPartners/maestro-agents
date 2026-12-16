@@ -17,17 +17,17 @@ in B2) and whether the plan builds items 11, 13 to 15, 17 and 18, ADR
 user's own folder, so file checks there are sanity checks. The HTTP
 server is different: a web page in the same user's browser, and any
 other process that can reach loopback, are adversaries to it, and its
-checks are guarantees against them. **One proposed limit, awaiting the
-human operator:** cookies are scoped by host, not port, so another local
+checks are guarantees against them. **One limit, accepted by the human
+operator on 2026-12-16:** cookies are scoped by host, not port, so another local
 user's server that the person's browser is led to visit could receive
-the session cookie. Proposed: accept it and say so in the ADR, since the
-app host is for a person's own computer.
+the session cookie. The ADR says so: the app host is for a person's own
+computer, and a multi-user deployment does not use it.
 
 ## Codex round 1 dispositions
 
 | # | Finding | Disposition |
 |---|---|---|
-| 1 | cookies cross ports | proposed as a stated limit; the human operator decides |
+| 1 | cookies cross ports | accepted as a stated limit by the human operator; in the ADR |
 | 2 | sync the staged name first | section 5, step 1 and the crash list |
 | 3 | `T` missing without a link | staged in the control folder |
 | 4 | recheck configuration under the lock | section 1, step 7 |
