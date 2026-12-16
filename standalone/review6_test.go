@@ -1,6 +1,7 @@
 package standalone
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/SnapdragonPartners/maestro-agents/agent"
 	"github.com/SnapdragonPartners/maestro-agents/store"
 	"github.com/SnapdragonPartners/maestro-agents/store/filestore"
 )
@@ -125,6 +127,66 @@ func TestSweepLeavesUnservedRuns(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(sink.pendingDir()), ledgerName(run))); err != nil {
 		t.Fatalf("its pending entry was dropped: %v", err)
+	}
+}
+
+// A pending entry naming another instance than its run's is left alone: the
+// sweep would hold the wrong instance's lock while it copied (PR #61).
+func TestSweepLeavesEntryOfAnotherInstance(t *testing.T) {
+	dir := t.TempDir()
+	writeWSConfig(t, dir, wsConfig(map[string]any{"intake": folder("reader")}))
+	ws := openWS(t, wsProgram(newWSAgent()), dir)
+	ctx := context.Background()
+	run := "intake.mismatch"
+	if _, _, err := ws.h.st.CreateRun(ctx, store.Run{ID: run, Instance: run, AgentType: "reader", TriggerID: "t", TriggerKind: agent.TriggerFolder, Trigger: json.RawMessage(`{}`)}); err != nil {
+		t.Fatal(err)
+	}
+	own, err := ws.h.st.Claim(ctx, run, "test", time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = ws.h.st.Commit(ctx, own.Fence(), []store.Op{store.UpdateRunOp(store.RunUpdate{Run: run, ExpectVersion: 1, Status: store.StatusSucceeded}), store.ReleaseOp()}); err != nil {
+		t.Fatal(err)
+	}
+	sink := ws.h.sink
+	if err = sink.recordPending(run, "intake.other"); err != nil {
+		t.Fatal(err)
+	}
+	pending := filepath.Join(dir, filepath.FromSlash(sink.pendingDir()), ledgerName(run))
+	before, err := os.ReadFile(pending)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sink.sweep(ctx, ws.h)
+	if done, _ := sink.copied(run); done {
+		t.Fatal("copied under another instance's lock")
+	}
+	// The copy after an activation holds the right lock, and refuses it too.
+	r, err := ws.h.st.Run(ctx, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = sink.copyRun(ctx, ws.h, &r); err == nil {
+		t.Fatal("an entry of another instance was used")
+	}
+	after, err := os.ReadFile(pending)
+	if err != nil {
+		t.Fatalf("the entry was dropped: %v", err)
+	}
+	if string(after) != string(before) {
+		t.Fatalf("the entry changed: %s, then %s", before, after)
+	}
+}
+
+// The host's log handlers escape control characters, so a run ID or an
+// error's text can never forge a log line (CodeQL go/log-injection).
+func TestLogValuesCannotForgeLines(t *testing.T) {
+	for _, format := range []string{"text", "json"} {
+		var logs bytes.Buffer
+		newLogger(&LogConfig{Format: format}, &logs).Warn("standalone: x", "run", "a\nlevel=ERROR msg=forged\r\n")
+		if n := bytes.Count(logs.Bytes(), []byte("\n")); n != 1 || bytes.ContainsRune(logs.Bytes(), '\r') {
+			t.Errorf("%s: one record wrote %d lines: %q", format, n, logs.String())
+		}
 	}
 }
 

@@ -186,22 +186,34 @@ func (o *outputSink) writePending(e *ledgerEntry) error {
 	return nil
 }
 
-// placeAll places a run's publications in record order, keeping those an
-// earlier attempt placed (its pending entry's record) and recording each
-// new placement once its file is durable.
-func (o *outputSink) placeAll(ctx context.Context, opener store.ArtifactOpener, dir string, run *store.Run, arts []agent.ArtifactStatus) error {
+// pendingEntry reads a run's pending entry, or starts one, refusing an
+// entry that names another instance than the run's.
+func (o *outputSink) pendingEntry(run *store.Run) (ledgerEntry, error) {
 	entry, err := o.readEntry(o.pendingDir(), run.ID)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		entry = ledgerEntry{Run: run.ID, Instance: run.Instance}
 	case err != nil:
-		return err
+		return ledgerEntry{}, err
+	case entry.Instance != run.Instance:
+		return ledgerEntry{}, fmt.Errorf("the outputs ledger's entry for run %s names another instance", run.ID)
 	}
 	if entry.Placed == nil {
 		entry.Placed = map[int]string{}
 	}
 	if entry.Intent == nil {
 		entry.Intent = map[int]string{}
+	}
+	return entry, nil
+}
+
+// placeAll places a run's publications in record order, keeping those an
+// earlier attempt placed (its pending entry's record) and recording each
+// new placement once its file is durable.
+func (o *outputSink) placeAll(ctx context.Context, opener store.ArtifactOpener, dir string, run *store.Run, arts []agent.ArtifactStatus) error {
+	entry, err := o.pendingEntry(run)
+	if err != nil {
+		return err
 	}
 	taken := &takenSet{names: map[string]bool{}}
 	for i := range arts {
@@ -576,6 +588,11 @@ func (o *outputSink) sweepOne(ctx context.Context, h *host, name string) {
 		return
 	case err != nil:
 		o.logger.Warn("standalone: cannot read a pending run", "run", e.Run, "error_class", errorClass(err))
+		return
+	case run.Instance != e.Instance:
+		// The lock held is not the run's, so another path may be copying
+		// it: not an entry this host wrote.
+		o.logger.Warn("standalone: an outputs ledger entry names another instance than its run's; left alone", "run", e.Run)
 		return
 	case !run.Status.Terminal():
 		if done, _ := o.copied(e.Run); !done {
