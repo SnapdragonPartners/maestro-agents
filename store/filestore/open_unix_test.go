@@ -90,3 +90,42 @@ func TestReadRecordFIFO(t *testing.T) {
 		t.Fatal("OpenArtifact blocked on a metadata FIFO")
 	}
 }
+
+// A FIFO where the store keeps a directory fails what lists or syncs it at
+// once, Empty at a workspace's first open included, rather than blocking
+// under the store's lock.
+func TestDirectoryFIFO(t *testing.T) {
+	dir := t.TempDir()
+	s := openT(t, dir, nil)
+	defer func() { _ = s.Close() }()
+	p := filepath.Join(dir, "telemetry")
+	if err := os.RemoveAll(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(p, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	b := &backend{root: root}
+	for name, do := range map[string]func() error{
+		"empty": func() error { _, err := Empty(context.Background(), s); return err },
+		"sync":  func() error { return b.syncDir("telemetry") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			done := make(chan error, 1)
+			go func() { done <- do() }()
+			select {
+			case err := <-done:
+				if err == nil {
+					t.Fatal("a FIFO was taken for a directory")
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("blocked on a FIFO")
+			}
+		})
+	}
+}

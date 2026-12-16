@@ -295,18 +295,42 @@ func (b *backend) openRecord(p string) (*os.File, bool, error) {
 	return f, true, nil
 }
 
+// openDir opens a directory, and nothing else: a FIFO at its name is
+// refused rather than waited on. A missing one is fs.ErrNotExist.
+func (b *backend) openDir(dir string) (*os.File, error) {
+	f, err := b.root.OpenFile(local(dir), os.O_RDONLY|openNonblock, 0)
+	if err != nil {
+		return nil, fmt.Errorf("filestore: open directory %s: %w", dir, err)
+	}
+	fi, err := f.Stat()
+	if err == nil && !fi.IsDir() {
+		err = errors.New("not a directory")
+	}
+	if err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("filestore: open directory %s: %w", dir, err)
+	}
+	return f, nil
+}
+
 func (b *backend) List(dir string) ([]string, error) {
-	entries, err := fs.ReadDir(b.root.FS(), dir)
+	f, err := b.openDir(dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
+		return nil, err
+	}
+	all, err := f.Readdirnames(-1)
+	_ = f.Close()
+	if err != nil {
 		return nil, fmt.Errorf("filestore: list %s: %w", dir, err)
 	}
-	names := make([]string, 0, len(entries))
-	for _, e := range entries {
-		if !strings.HasPrefix(e.Name(), storecore.TempPrefix) {
-			names = append(names, e.Name())
+	slices.Sort(all)
+	names := make([]string, 0, len(all))
+	for _, n := range all {
+		if !strings.HasPrefix(n, storecore.TempPrefix) {
+			names = append(names, n)
 		}
 	}
 	return names, nil
@@ -322,9 +346,9 @@ func (b *backend) Close() error {
 
 // syncDir makes a directory's entries durable.
 func (b *backend) syncDir(dir string) error {
-	f, err := b.root.Open(local(dir))
+	f, err := b.openDir(dir)
 	if err != nil {
-		return fmt.Errorf("filestore: open directory %s: %w", dir, err)
+		return err
 	}
 	err = f.Sync()
 	if cerr := f.Close(); err == nil {
