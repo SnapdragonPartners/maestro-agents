@@ -395,7 +395,8 @@ of items 7, 9 and 11's folder code.
       folder. If it is still there, the publication is placed when the
       destination is that same file or holds its bytes, and otherwise
       the staged file's bytes are placed again as they stand, from a
-      file of their own, so the output never shares writes with one
+      file of their own (the staged file, or a copy when another link
+      to it survives), so the output never shares writes with one
       the operator moved: if a power loss
       took a link the operator had already edited through, the staged
       file is the only copy of that edit. So editing, replacing, moving or deleting an

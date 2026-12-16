@@ -55,6 +55,11 @@ again as it is (section 5).
 Round 4: reuse judged by `T`'s bytes, and `T` made its own file before it
 is linked again (section 5).
 
+Round 5: the file itself synced before it counts as placed, and `T`
+copied only when another link to it survives (section 5). The round
+enumerated the section; the one remaining case is the extra copy the ADR
+accepts. Implementation starts here.
+
 ## 1. Setup's transaction, in `standalone`
 
 `SetupWorkspace(ctx, p AppProgram, dir string, in SetupInput, stderr)
@@ -279,13 +284,15 @@ On a retry with an intent and no `Placed`:
 | Found | Meaning | Action |
 |---|---|---|
 | `T` gone | the link was done and synced | placed, whatever `name` holds |
-| `T` there, same file as `name` | linked | sync `Outputs`, placed |
+| `T` there, same file as `name` | linked, perhaps edited since | sync the file and `Outputs`, placed |
 | `T` there, `name` holds `T`'s bytes | a copy of it is there | sync both, placed |
 | `T` there, otherwise | not linked, or the link was lost in a crash, replaced, moved or deleted | place again from this `T`'s bytes: make `T` its own file (below), a new intent, then step 3 |
 
 While `T` exists, "holds the bytes" always means `T`'s bytes, at `name`
 and at every fallback name: the publication's own could hide an edit
-only `T` has. `T` is made its own file by copying it to `T.part`,
+only `T` has. `T` is linked again directly when it has no other link
+(its link count is one), which needs no space for a second copy.
+Otherwise it is first made its own file, by copying it to `T.part`,
 syncing, renaming that over `T` and syncing the folder: an earlier link
 may survive as a file the operator moved, and the recovered output must
 not share writes with it.
