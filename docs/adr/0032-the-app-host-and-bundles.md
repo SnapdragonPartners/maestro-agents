@@ -384,20 +384,23 @@ of items 7, 9 and 11's folder code.
       issue #60). The temporary copy is staged under
       `.maestro-agents/outputs/<store identity>/staging/`, not in
       `Outputs/`, and each step is durable before the next: the staged
-      file and its name; the pending entry's intent, naming both the
-      destination and the staged file; the link, with `Outputs/`
-      synced; the staged file's removal; the placement's record. The
-      staged file is removed only once its link is confirmed or a
-      later durable intent no longer names it, so on a retry its
+      file and its name; the pending entry's intent, naming the
+      destination; the link, with `Outputs/`
+      synced; the staged file's removal; the placement's record. Each
+      publication has one staged file, at a fixed name, which retries
+      reuse, so failures never pile copies up; while the run is pending
+      it is removed only once its link is confirmed. So on a retry its
       absence means the link was made, and the publication counts as
       placed whatever the operator has since done with the file or the
       folder. If it is still there, the publication is placed when the
-      destination is that same file or holds its bytes, and placed
-      afresh otherwise. So editing, replacing, moving or deleting an
+      destination is that same file or holds its bytes, or when the
+      staged file's own bytes have changed (an edit through the link),
+      and placed again from it otherwise. So editing, replacing, moving or deleting an
       output while the host is stopped makes no second copy, except
       after a crash between the link and the staged file's removal,
       where a replacement, move or deletion gives one extra copy.
-      Start-up removes only staged files no pending entry names.
+      Start-up removes only the staged files of runs with no pending
+      entry.
     - **A ledger says what is still to copy.** Before the host creates
       a run (any run it makes: a file run, a submission, a response) it
       records the run, with its instance, as pending, under the

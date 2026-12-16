@@ -44,6 +44,11 @@ computer, and a multi-user deployment does not use it.
 | 15 | bind addresses | section 2 |
 | 16 | run page order and cursor | ADR item 19 |
 
+Round 2: staged files bounded (section 5, one fixed name each); the
+display name stated in the configuration (section 1, step 2);
+`OPTIONS *` and the write deadline (section 2, Limits); values checked
+before writing (section 4).
+
 ## 1. Setup's transaction, in `standalone`
 
 `SetupWorkspace(ctx, p AppProgram, dir string, in SetupInput, stderr)
@@ -60,9 +65,11 @@ item 15):
    SHA-256>`, within 32 bytes. So a name depends on its type alone,
    never on the selection, and a later attempt matches any bindings an
    interrupted one wrote. Names are computed for every linked type, and
-   two alike are refused before any map is filled. Bundle defaults are
-   left out of the entry, so they keep following the bundle. Telemetry
-   `store`; model timeout 5m.
+   two alike are refused before any map is filled. The entry states the
+   resolved `display_name`, since the bindings fix it for the store's
+   life and a bundle's new title must not stop the workspace opening;
+   the instance `config` is left out, so it follows the bundle's
+   default. Telemetry `store`; model timeout 5m.
 3. Encode it, parse the bytes with `ParseWorkspaceConfig`, and use the
    parsed value from here on: what is opened is what is published.
 4. Validate in full.
@@ -96,7 +103,8 @@ publish one configuration whose secrets file exists; the same race with
 different agents and the winner already closed, leaving only the
 winner's bindings; a configuration folder whose parents are missing, and
 a retry after each was made; type names that need changing, start with a
-digit, or collide; a crash between the
+digit, or collide; a bundle whose title changes after setup; a crash
+between the
 open and the link, then setup again with the same and with fewer agents;
 the workspace as a parent of the configuration folder; secrets folder as
 link, file and group-readable; the key absent from errors and logs;
@@ -143,7 +151,13 @@ reopening from the published file.
   launcher may kill after 5; the network cutoff never waits on the step
   boundary, nor the other way round. If `Run` returns on its own (the
   store must be reopened), the process says so and exits 1.
-- **Limits:** header, read and idle timeouts, header size, 64 KiB bodies.
+- **Limits:** header, read, write and idle timeouts, header size, 64 KiB
+  bodies. The write deadline holds at all times, not only at a stop: 30
+  seconds for B1's small responses (B2 sets its own for downloads). It
+  starts after setup's open, which can be slow, through
+  `http.ResponseController`. `DisableGeneralOptionsHandler` is set, so
+  `OPTIONS *`, which `http.Server` otherwise answers itself, gets the
+  same checks as any request.
   The server's own error log goes to stderr through slog. No log line
   holds a request's query (the token) or a form's content.
 
@@ -154,7 +168,8 @@ through setup to a processed file; a shutdown during setup, during a run
 and, inside the launcher's 5 seconds, with a client that stalls its
 request body and one that stops reading its response; a setup that
 finishes as the signal arrives; a health check while the store's lock is
-held; a restart.
+held; a client that stops reading, with no stop; `OPTIONS *` over a real
+connection; a restart.
 
 ## 3. Sessions and request checks (ADR 0022 items 6 and 8)
 
@@ -219,6 +234,13 @@ field exactly once, unknown fields refused, and each agent choice a
 linked type given at most once, with at least one chosen. Tests: each of
 those, a truncated body, and a key or CSRF token in the URL.
 
+Values are checked before anything is written: all are valid UTF-8; the
+model name is 1 to 200 bytes of printable text with no space; the key,
+trimmed, is 1 to 4096 bytes of printable ASCII with no space, what a
+credential in an HTTP header can carry. Neither provider's own key
+prefix is checked: it can change, and a program may add providers. The
+message names the field and never quotes the key.
+
 One attempt at a time. Once configured, `/setup`
 redirects to `/`; if another process configured the workspace meanwhile,
 the page says to restart.
@@ -228,11 +250,17 @@ the page says to restart.
 Today a placement is recovered by comparing bytes. Instead, the staged
 file's own removal marks the link as done. Staging moves out of the
 operator's folder to `.maestro-agents/outputs/<store id>/staging/`, so
-moving or replacing an `Outputs` folder never removes that evidence. Per
-publication, each step durable before the next:
+moving or replacing an `Outputs` folder never removes that evidence.
 
-1. stage `T`: write and sync the file, then sync the staging folder;
-2. record the intent `{name, staged: T}`;
+**Each publication has one staged file, `T`, at a fixed name:**
+`<ledger name of the run>-<publication's index>`. So retries reuse it
+and never pile up, however often a ledger write fails. Per publication,
+each step durable before the next:
+
+1. stage: write `T.part` (truncating any earlier one), sync it, rename
+   it to `T`, sync the staging folder. `T` is therefore always whole. If
+   `T` is already there and holds the bytes, this step is done;
+2. record the intent `{name}`;
 3. link `T` to `Outputs/name`; sync `Outputs`;
 4. remove `T`; sync the staging folder;
 5. record `Placed`.
@@ -243,21 +271,23 @@ On a retry with an intent and no `Placed`:
 |---|---|---|
 | `T` gone | the link was done and synced | placed, whatever `name` holds |
 | `T` there, same file as `name` | linked | sync `Outputs`, placed |
+| `T` there, its bytes changed | linked, then edited: only a link reaches `T` | placed |
 | `T` there, `name` holds the bytes | as today | sync both, placed |
-| `T` there, otherwise | not linked, or linked then changed | place afresh |
+| `T` there, otherwise | not linked, or linked then replaced, moved or deleted | place again from this `T`: a new intent, then step 3 |
 
-Crash at each point: before 2 is durable, `T` is an orphan and the older
-entry stands; after 2, `T` is there; after 3 but before its sync, the
-link may or may not survive, and `T` is there either way; after 3's sync,
-`T` may be there or gone, both read as placed if `name` was not touched;
-around 5, either version of the entry gives the same answer.
+Crash at each point: before 2 is durable, `T` has no intent and is
+reused; after 2, `T` is there; after 3 but before its sync, the link may
+or may not survive, and `T` is there either way; after 3's sync, `T` may
+be there or gone, both read as placed if `name` was not touched; around
+5, either version of the entry gives the same answer.
 
-**`T` is never removed on an error.** A failed ledger write may or may
-not have reached the disk, so the process leaves `T` alone, and placing
-afresh stages a new file, makes the intent naming it durable, and only
-then removes the old one. Start-up syncs the pending folder, reads every
-entry, and removes the staged files none names; if one entry cannot be
-read it removes none.
+**`T` is removed only by step 4, or once no pending entry exists for its
+run.** A failed ledger write may or may not have reached the disk, so
+nothing removes `T` on an error, and nothing needs to: there is at most
+one `T` and one `T.part` per publication. Recording a run as copied
+removes what its stages left, and start-up removes the stages of runs
+with no pending entry, judged by name alone, so an unreadable entry
+still protects its own.
 
 Reusing a file that already holds the bytes first syncs the file and
 `Outputs`, then records `{name, reused: true}`, placed on a retry.
@@ -272,7 +302,8 @@ written the old one, and an old entry is left alone with a warning.
 
 Tests: a stop and a failed write or sync at each step, crossed with an
 in-place edit, a replacing save, a move, a deletion, and the whole
-`Outputs` folder moved away; an unrelated file taking the name; start-up
+`Outputs` folder moved away; the intent failing on many polls in a row
+leaves one staged file; an unrelated file taking the name; start-up
 removal, with a readable and an unreadable entry.
 
 ## 6. Issue #62: a shutdown interrupts a copy
