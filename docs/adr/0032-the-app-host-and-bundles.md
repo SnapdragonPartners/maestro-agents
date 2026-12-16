@@ -423,7 +423,11 @@ of items 7, 9 and 11's folder code.
 ### The HTTP server and the process (PR B)
 
 These are decided here and built in PR B, whose plan may sharpen them
-without changing what they decide.
+without changing what they decide. PR B is two pull requests, merged in
+order, with no release between them: **B1**, the process (items 13 to
+15, 17 and 18, and the interrupted copies of item 11), with a home page
+that lists the configured agents; and **B2**, the pages (items 2 and
+16, and the run list of item 19).
 
 13. **`apphost` is a library package** holding the HTTP server over a
     `*standalone.Workspace` and the process entry point,
@@ -485,6 +489,20 @@ without changing what they decide.
     hex>.json`), created exclusively, so no two attempts or workspaces
     share one (item 15).
 18. **The session cookie** is `maestro_agents_session_<port>`.
+19. **An agent's runs are listed through an optional store interface.**
+    Every input file is its own instance (item 8) and `store.Reader`
+    lists only a known instance's runs, so the pages of item 16 need
+    one more read: a page of the runs whose instances are one agent's,
+    newest first, resumed after a run ID, filtered by status, its size
+    capped by the store. It is optional, as `store.ArtifactOpener` is:
+    the memory and file stores implement it, `store.Reader` does not
+    change, and neither Postgres nor the wire form gains a method. The
+    file store reads the agent's run records to order them, which
+    serves one person's folder; an index can come later behind the same
+    interface. The list is only for finding runs: a consumer that has a
+    run's ID (`Submit`'s and `Respond`'s report, or
+    `<agent>.sha256-<hex>` for a file) reads that run directly, at
+    `GET /api/runs/{id}`, and never pages.
 
 ### Amendments
 
