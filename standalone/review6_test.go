@@ -268,12 +268,12 @@ func TestLedgerEntryAtItsLargest(t *testing.T) {
 	writeWSConfig(t, dir, wsConfig(map[string]any{"intake": folder("reader")}))
 	ws := openWS(t, wsProgram(w), dir)
 	sink := ws.h.sink
-	e := ledgerEntry{Run: "intake.big", Instance: "intake.big", Placed: map[int]string{}, Intent: map[int]string{}}
+	e := ledgerEntry{Run: "intake.big", Instance: "intake.big", Placed: map[int]string{}, Intent: map[int]outputIntent{}}
 	name := strings.Repeat("&\" ", 180/6) + strings.Repeat("x", 180%6)
 	for i := range 1024 {
 		e.Placed[i] = name + " (" + strings.Repeat("f", 12) + "-999999).txt"
 	}
-	e.Intent[1023] = e.Placed[1023]
+	e.Intent[1023] = outputIntent{Name: e.Placed[1023], Reused: true}
 	if err := sink.writePending(&e); err != nil {
 		t.Fatal(err)
 	}

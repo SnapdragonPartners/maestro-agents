@@ -133,19 +133,20 @@ func removeSynced(w *os.Root, dir, name string) error {
 	return syncDir(w, dir)
 }
 
-// probeLinks refuses a folder whose volume cannot take hard links (exFAT,
-// say), which the Outputs copy needs (ADR 0032, item 11).
-func probeLinks(w *os.Root, dir string, link func(r *os.Root, oldname, newname string) error) error {
-	tmp := tempName(dir)
+// probeLinks refuses a folder that cannot take a hard link from the
+// staging folder, as the Outputs copy makes them (ADR 0032, item 11): a
+// volume without them (exFAT, say), or another volume.
+func probeLinks(w *os.Root, staging, dir string, link func(r *os.Root, oldname, newname string) error) error {
+	tmp := tempName(staging)
 	f, err := w.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return fmt.Errorf("probe %s: %w", dir, err)
 	}
 	_ = f.Close()
 	defer func() { _ = w.Remove(tmp) }()
-	linked := tmp + "-link"
+	linked := path.Join(dir, path.Base(tmp)+"-link")
 	if err := link(w, tmp, linked); err != nil {
-		return fmt.Errorf("the folder %s is on a volume that cannot take hard links, which copying outputs needs: %w", dir, err)
+		return fmt.Errorf("the folder %s cannot take hard links from the workspace's control folder, which copying outputs needs (its volume has none, or is another one): %w", dir, err)
 	}
 	_ = w.Remove(linked)
 	return nil

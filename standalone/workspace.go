@@ -266,8 +266,8 @@ func openWorkspace(ctx context.Context, p *AppProgram, w *os.Root, abs string, c
 	return ws, nil
 }
 
-// layout creates and checks each agent's folders, opens its inbox, probes
-// its Outputs for hard links, and builds the Outputs copy and its ledger
+// layout creates and checks each agent's folders, opens its inbox, builds
+// the Outputs copy and its ledger, and probes each Outputs for hard links
 // (ADR 0032, items 7, 9 and 11).
 func (ws *Workspace) layout(r *resolved, b *bindings, link func(*os.Root, string, string) error) error {
 	h, w := ws.h, ws.w
@@ -281,7 +281,7 @@ func (ws *Workspace) layout(r *resolved, b *bindings, link func(*os.Root, string
 	for i := range r.agents {
 		ra := &r.agents[i]
 		inbox, outbox := path.Join(ra.displayName, inboxFolder), path.Join(ra.displayName, outputsFolder)
-		fi, err := prepareFolders(w, ra.displayName, link)
+		fi, err := prepareFolders(w, ra.displayName)
 		if err != nil {
 			return fmt.Errorf("standalone: agents.%s: %w", ra.name, err)
 		}
@@ -305,7 +305,7 @@ func (ws *Workspace) layout(r *resolved, b *bindings, link func(*os.Root, string
 		})
 	}
 	sink.ledger = path.Join(workspaceLedger, b.StoreID)
-	for _, d := range []string{workspaceLedger, sink.ledger, sink.pendingDir(), sink.copiedDir()} {
+	for _, d := range []string{workspaceLedger, sink.ledger, sink.pendingDir(), sink.copiedDir(), sink.stagingDir()} {
 		if err := ensureDir(w, d); err != nil {
 			return fmt.Errorf("standalone: %w", err)
 		}
@@ -315,15 +315,23 @@ func (ws *Workspace) layout(r *resolved, b *bindings, link func(*os.Root, string
 			return fmt.Errorf("standalone: %w", err)
 		}
 	}
+	if err := sink.reclaimStages(); err != nil {
+		return fmt.Errorf("standalone: %w", err)
+	}
+	for i := range r.agents {
+		name := r.agents[i].name
+		if err := probeLinks(w, sink.stagingDir(), sink.outputs[name], link); err != nil {
+			return fmt.Errorf("standalone: agents.%s: %w", name, err)
+		}
+	}
 	h.sink = sink
 	return nil
 }
 
 // prepareFolders makes and checks an agent's folder, Inbox and Outputs:
 // directories, never links; Inbox and Outputs different; Outputs cleared
-// of an interrupted copy's temporary files and able to take hard links.
-// It returns the agent's folder's information.
-func prepareFolders(w *os.Root, display string, link func(*os.Root, string, string) error) (fs.FileInfo, error) {
+// of an interrupted link probe's file. It returns the agent's folder's information.
+func prepareFolders(w *os.Root, display string) (fs.FileInfo, error) {
 	inbox, outbox := path.Join(display, inboxFolder), path.Join(display, outputsFolder)
 	for _, d := range []string{display, inbox, outbox} {
 		if err := ensureDir(w, d); err != nil {
@@ -336,9 +344,6 @@ func prepareFolders(w *os.Root, display string, link func(*os.Root, string, stri
 		return nil, errors.New("its Inbox and Outputs must be different folders")
 	}
 	if err := reclaimTemps(w, outbox); err != nil {
-		return nil, err
-	}
-	if err := probeLinks(w, outbox, link); err != nil {
 		return nil, err
 	}
 	fi, err := w.Lstat(display)

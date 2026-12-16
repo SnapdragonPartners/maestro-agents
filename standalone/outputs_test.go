@@ -81,16 +81,37 @@ func newSinkFixture(t *testing.T, contents ...string) *sinkFixture {
 	if err := st.Commit(ctx, own.Fence(), append(ops, store.ReleaseOp())); err != nil {
 		t.Fatal(err)
 	}
-	return &sinkFixture{sink: &outputSink{w: w, link: rootLink, logger: slog.New(slog.DiscardHandler)}, st: st, dir: dir}
+	sink := &outputSink{w: w, link: rootLink, logger: slog.New(slog.DiscardHandler), ledger: "ledger"}
+	for _, d := range []string{sink.ledger, sink.pendingDir(), sink.copiedDir(), sink.stagingDir()} {
+		if err := ensureDir(w, d); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return &sinkFixture{sink: sink, st: st, dir: dir}
 }
 
-func (f *sinkFixture) place(t *testing.T, name, content string, taken *takenSet) {
-	t.Helper()
-	art := agent.ArtifactStatus{Name: name, Digest: sum(content), Size: int64(len(content))}
+// run places arts as one run's publications, as a copy of that run does.
+func (f *sinkFixture) run(ctx context.Context, arts ...agent.ArtifactStatus) error {
 	op, _ := f.st.(store.ArtifactOpener)
-	if err := f.sink.place(context.Background(), op, "Outputs", "a.x", &art, taken, nil); err != nil {
+	return f.sink.placeAll(ctx, op, "Outputs", &store.Run{ID: "a.x", Instance: "a.x"}, arts)
+}
+
+func artifact(name, content string) agent.ArtifactStatus {
+	return agent.ArtifactStatus{Name: name, Digest: sum(content), Size: int64(len(content))}
+}
+
+// left lists the staged files.
+func (f *sinkFixture) left(t *testing.T) []string {
+	t.Helper()
+	entries, err := os.ReadDir(filepath.Join(f.dir, "ledger", "staging"))
+	if err != nil {
 		t.Fatal(err)
 	}
+	out := make([]string, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, e.Name())
+	}
+	return out
 }
 
 // A name taken by other bytes falls back to the digest name, then to the
@@ -120,7 +141,9 @@ func TestOutputCollisions(t *testing.T) {
 			if name == "same bytes too" {
 				writeFile(t, out("d.csv"), "mine")
 			}
-			f.place(t, tc.publication, "mine", &takenSet{names: map[string]bool{}})
+			if err := f.run(context.Background(), artifact(tc.publication, "mine")); err != nil {
+				t.Fatal(err)
+			}
 			if !fileIs(out(tc.want), "mine")() {
 				t.Fatalf("%s does not hold the publication", tc.want)
 			}
@@ -129,8 +152,8 @@ func TestOutputCollisions(t *testing.T) {
 					t.Fatalf("%s was replaced", o)
 				}
 			}
-			if left := visibleAndHidden(t, filepath.Join(f.dir, "Outputs")); left != "" {
-				t.Fatalf("temporary files left: %s", left)
+			if left := f.left(t); len(left) != 0 {
+				t.Fatalf("staged files left: %v", left)
 			}
 		})
 	}
@@ -160,9 +183,12 @@ func TestOutputManyLongNames(t *testing.T) {
 	}
 	f := newSinkFixture(t, contents...)
 	long := strings.Repeat("n", 300) + ".txt"
-	taken := &takenSet{names: map[string]bool{}}
+	arts := make([]agent.ArtifactStatus, 0, len(contents))
 	for _, c := range contents {
-		f.place(t, long, c, taken)
+		arts = append(arts, artifact(long, c))
+	}
+	if err := f.run(context.Background(), arts...); err != nil {
+		t.Fatal(err)
 	}
 	if n := len(visible(t, filepath.Join(f.dir, "Outputs"))); n != len(contents) {
 		t.Fatalf("%d files for %d publications", n, len(contents))
@@ -177,15 +203,22 @@ func TestProbeLinks(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = w.Close() }()
-	if err := probeLinks(w, ".", rootLink); err != nil {
+	for _, d := range []string{"staging", "out"} {
+		if err := w.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := probeLinks(w, "staging", "out", rootLink); err != nil {
 		t.Fatalf("a volume with links: %v", err)
 	}
 	refuse := func(*os.Root, string, string) error { return errors.New("operation not supported") }
-	if err := probeLinks(w, ".", refuse); err == nil || !strings.Contains(err.Error(), "cannot take hard links") {
+	if err := probeLinks(w, "staging", "out", refuse); err == nil || !strings.Contains(err.Error(), "cannot take hard links") {
 		t.Fatalf("probe = %v", err)
 	}
-	if left := visibleAndHidden(t, dir); left != "" {
-		t.Fatalf("probe files left: %s", left)
+	for _, d := range []string{"staging", "out"} {
+		if left := visibleAndHidden(t, filepath.Join(dir, d)); left != "" {
+			t.Fatalf("probe files left: %s", left)
+		}
 	}
 }
 

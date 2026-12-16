@@ -84,9 +84,9 @@ func TestOutputTakenByIdentity(t *testing.T) {
 	if err := os.Link(out("A"), out("B")); err != nil {
 		t.Fatal(err)
 	}
-	taken := &takenSet{names: map[string]bool{}}
-	f.place(t, "A", "same", taken)
-	f.place(t, "B", "same", taken)
+	if err := f.run(context.Background(), artifact("A", "same"), artifact("B", "same")); err != nil {
+		t.Fatal(err)
+	}
 	if !fileIs(out("B ("+sum("same")[:12]+")"), "same")() {
 		t.Fatalf("outputs = %v; the second publication shares the first's file", visible(t, filepath.Join(f.dir, "Outputs")))
 	}
