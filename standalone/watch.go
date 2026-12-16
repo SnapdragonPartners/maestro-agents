@@ -290,6 +290,8 @@ func (w *watcher) scanFolder(ctx context.Context, s *scanner) {
 			// The app host makes a run under its instance's lock, so the
 			// Outputs ledger's sweep never drops its pending entry (ADR
 			// 0032, item 11); a held instance waits for the next scan.
+			// It takes no slot: making a run activates nothing, and
+			// dispatch takes one to activate it (item 4).
 			if !w.locks.tryLock(in.instance) {
 				continue
 			}

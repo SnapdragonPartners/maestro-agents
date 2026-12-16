@@ -124,7 +124,11 @@ built as they stand (PR B).
    slots, so `concurrency` caps them all together, by one rule: an
    operation that may activate takes the instance's lock and then a
    slot, before anything it does that may activate or make a run, and
-   holds both to its end. The watch takes the slot without waiting;
+   holds both to its end. The watch is the exception for making a run:
+   it makes a file's run under the instance's lock alone, since that
+   activates nothing and no caller waits on it, so files are still
+   queued as runs while every slot is busy; then, to activate a run, it
+   takes the lock and the slot without waiting;
    `Submit` and `Respond` (an answered request's handler drained
    included) wait for one at their start. A wait their context ends
    has made no run, so a caller never loses a run it cannot see. An
@@ -290,8 +294,9 @@ of items 7, 9 and 11's folder code.
    bound to another name. A store with no bindings record is accepted
    only when it is new: judged while the host holds its lock, it holds
    no run, object, artifact or trigger, only its initialization
-   metadata and instance ownership records (`filestore.Store.Empty`,
-   new). So an interrupted first open, which leaves at most that
+   metadata and instance ownership records (`filestore.Empty`,
+   new, which takes the store and refuses one that is not the file
+   store). So an interrupted first open, which leaves at most that
    metadata and the host instance's claim, is still new, and a store
    another host wrote, ADR 0017's say, is refused, since its namespaces
    may hold objects a new agent must not inherit. An agent getting its

@@ -115,8 +115,9 @@ func (b *Bundle) Check() error {
 // Register checks each bundle and registers every agent and handler type
 // of every bundle in reg, refusing a bundle name or a type name that two
 // bundles share. It registers nothing unless every check passes; an
-// error from reg.Register (a malformed type) is returned as it is, and
-// may leave earlier types registered.
+// error from reg.Register (a malformed type) is returned wrapped with the
+// bundle's name, does not wrap ErrInvalid, and may leave earlier types
+// registered.
 func Register(reg *agent.Registry, bundles ...Bundle) error {
 	var errs []error
 	names := map[string]bool{}
