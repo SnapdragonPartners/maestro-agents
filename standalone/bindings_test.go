@@ -178,22 +178,26 @@ func TestBindingsRetiredFolderByIdentity(t *testing.T) {
 	}
 	defer func() { _ = w.Close() }()
 	for _, d := range []string{"Old", "New"} {
-		if err := os.Mkdir(filepath.Join(dir, d), 0o700); err != nil {
+		if err = os.Mkdir(filepath.Join(dir, d), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
 	st := memstore.New()
 	old := &bindings{StoreID: "x", Agents: map[string]binding{"old": {Namespace: "old", AgentType: "reader", DisplayName: "Old"}}}
-	if err := writeBindings(context.Background(), st, old, 0, "test"); err != nil {
+	if err = writeBindings(context.Background(), st, old, 0, "test"); err != nil {
 		t.Fatal(err)
 	}
 	agents := []resolvedAgent{{name: "new", namespace: "new", agentType: "reader", displayName: "New"}}
 	same := func(_, _ fs.FileInfo) bool { return true }
-	if err := bindAgents(context.Background(), st, w, agents, "test", same); !errors.Is(err, errBindings) || !strings.Contains(err.Error(), `agent "old"'s folder "Old"`) {
-		t.Fatalf("bindAgents = %v", err)
+	if _, _, err = checkBindings(context.Background(), st, w, agents, same); !errors.Is(err, errBindings) || !strings.Contains(err.Error(), `agent "old"'s folder "Old"`) {
+		t.Fatalf("checkBindings = %v", err)
 	}
-	if err := bindAgents(context.Background(), st, w, agents, "test", os.SameFile); err != nil {
+	_, commit, err := checkBindings(context.Background(), st, w, agents, os.SameFile)
+	if err != nil {
 		t.Fatalf("distinct folders: %v", err)
+	}
+	if err := commit("test"); err != nil {
+		t.Fatal(err)
 	}
 }
 

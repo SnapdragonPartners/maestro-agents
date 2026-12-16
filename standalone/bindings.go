@@ -45,23 +45,13 @@ type binding struct {
 // errBindings is wrapped by every refusal the bindings make.
 var errBindings = errors.New("the workspace's store binds its agents otherwise")
 
-// bindAgents reads the store's bindings, refuses every configured agent
-// that conflicts with them, adds the new ones, and returns the record. A
-// store without one is accepted only if new (filestore.Empty), and an
-// agent getting its first binding must have an empty inbox. sameFile is
-// os.SameFile, replaced in tests.
-func bindAgents(ctx context.Context, st store.Store, w *os.Root, agents []resolvedAgent, owner string, sameFile func(a, b fs.FileInfo) bool) error {
-	_, commit, err := checkBindings(ctx, st, w, agents, sameFile)
-	if err != nil {
-		return err
-	}
-	return commit(owner)
-}
-
-// checkBindings is bindAgents without the write: it returns the record
-// with the new agents added and a commit that writes it (a no-op when
-// nothing is new), so the caller can check the layout first and bind
-// nothing for an open that fails (ADR 0032, item 8).
+// checkBindings reads the store's bindings and refuses every configured
+// agent that conflicts with them. A store without any is accepted only if
+// new (filestore.Empty), and an agent getting its first binding must have
+// an empty inbox. It returns the record with the new agents added and a
+// commit that writes it (a no-op when nothing is new), so the caller can
+// check the layout first and bind nothing for an open that fails (ADR
+// 0032, item 8). sameFile is os.SameFile, replaced in tests.
 func checkBindings(ctx context.Context, st store.Store, w *os.Root, agents []resolvedAgent, sameFile func(a, b fs.FileInfo) bool) (*bindings, func(owner string) error, error) {
 	b, version, found, err := loadBindings(ctx, st)
 	if err != nil {

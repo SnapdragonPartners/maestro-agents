@@ -756,8 +756,9 @@ bundle.Bundle{
   configuration gives none; the host checks it against the type's
   schema.
 - `Bundle.Check` refuses a malformed name, an empty version, no agents,
-  a nil type, a type listed twice, a configuration that is not JSON and
-  a bad title; `bundle.Register` also refuses a bundle name or type name
+  a nil type (a nil pointer in the interface included), a type listed
+  twice (as agents, handlers or both), a configuration that is not JSON
+  and a bad title; `bundle.Register` also refuses a bundle name or type name
   two bundles share.
 - **Planned (PR B):** an optional **renderer**,
   `func(bundle.RendererEnv) http.Handler`, that draws the module's

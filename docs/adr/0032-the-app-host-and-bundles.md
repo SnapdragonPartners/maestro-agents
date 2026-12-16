@@ -85,8 +85,9 @@ built as they stand (PR B).
    `Name` is 1 to 32 bytes of `[a-z0-9-]`, starting with a letter: it
    is the renderer's mount point (`/agents/<name>/`, item 16) and a log
    attribute. `Bundle.Check` refuses a malformed name, an empty
-   version, no agents, a nil type, a type listed twice within the
-   bundle, and, when given, an `Agent.Config` that is not JSON or a
+   version, no agents, a nil type (a nil pointer in the interface
+   included), a type listed twice within the bundle (as agents,
+   handlers or both), and, when given, an `Agent.Config` that is not JSON or a
    title that is not a folder name (item 7's rule). Both are optional:
    an empty title and a nil configuration take item 6's and item 7's
    fallbacks. `bundle.Register(reg, bundles...)`

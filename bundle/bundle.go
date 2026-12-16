@@ -61,8 +61,8 @@ type Agent struct {
 
 // Check reports every problem with the bundle, joined, each wrapping
 // ErrInvalid: a malformed name, an empty version, no agents, a nil
-// type, a type listed twice within the bundle (as agents, handlers or
-// both), a configuration that is not JSON and a title that is not a
+// type (a nil pointer in the interface included), a type listed twice
+// within the bundle (as agents, handlers or both), a configuration that is not JSON and a title that is not a
 // folder name.
 func (b *Bundle) Check() error {
 	var errs []error

@@ -16,7 +16,9 @@ import (
 // the name is looked up without following it first, and the descriptor
 // opened must be that file (os.SameFile). A link is refused with
 // syscall.ELOOP and any other non-regular file with
-// regularfile.ErrNotRegular, as regularfile.Open refuses them.
+// regularfile.ErrNotRegular, as regularfile.Open refuses them; a file
+// replaced between the lookup and the open is neither, so a run's read of
+// its input is tried again.
 func openInRoot(r *os.Root, name string) (*os.File, error) {
 	fi, err := r.Lstat(name)
 	if err != nil {
@@ -35,10 +37,21 @@ func openInRoot(r *os.Root, name string) (*os.File, error) {
 	if f, err = regularfile.Check(f, name); err != nil {
 		return nil, err //nolint:wrapcheck // names the file
 	}
-	got, err := f.Stat()
-	if err != nil || !os.SameFile(fi, got) {
+	if err := isFile(f, fi, name); err != nil {
 		_ = f.Close()
-		return nil, fmt.Errorf("%s changed while it was opened: %w", name, regularfile.ErrNotRegular)
+		return nil, err
 	}
 	return f, nil
+}
+
+// isFile refuses an open file that is not the one looked up.
+func isFile(f *os.File, want fs.FileInfo, name string) error {
+	got, err := f.Stat()
+	if err != nil {
+		return fmt.Errorf("check %s: %w", name, err)
+	}
+	if !os.SameFile(want, got) {
+		return fmt.Errorf("%s was replaced while it was opened", name)
+	}
+	return nil
 }
