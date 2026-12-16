@@ -1,0 +1,10 @@
+{{define "home"}}{{template "head" .}}
+<p>Drop a file into an agent's inbox and it starts work. What it makes appears in its outputs folder.</p>
+{{range .Data}}<section>
+<h2>{{.DisplayName}}</h2>
+<dl>
+<dt>Inbox</dt><dd><code>{{.Inbox}}</code></dd>
+<dt>Outputs</dt><dd><code>{{.Outputs}}</code></dd>
+</dl>
+</section>
+{{end}}{{template "foot" .}}{{end}}

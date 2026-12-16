@@ -1,0 +1,20 @@
+{{define "setup"}}{{template "head" .}}
+{{with .Data.Errors}}<p class="error" role="alert">{{.}}</p>{{end}}
+<form method="post" action="/setup" autocomplete="off">
+<input type="hidden" name="csrf" value="{{.CSRF}}">
+<p><label for="provider">Model provider</label>
+<select id="provider" name="provider" required>
+{{range .Data.Providers}}<option value="{{.Value}}"{{if .Chosen}} selected{{end}}>{{.Label}}{{with .Note}} ({{.}}){{end}}</option>
+{{end}}</select></p>
+<p><label for="model">Model</label>
+<input id="model" name="model" value="{{.Data.Model}}" required maxlength="200" aria-describedby="model-note">
+<small id="model-note">The model's name, exactly as the provider spells it.</small></p>
+<p><label for="key">API key</label>
+<input id="key" name="key" type="password" maxlength="4096" aria-describedby="key-note">
+<small id="key-note">Kept in your own configuration folder, never in the workspace.</small></p>
+<fieldset><legend>Agents</legend>
+{{range .Data.Agents}}<label class="check"><input type="checkbox" name="agent" value="{{.Value}}"{{if .Chosen}} checked{{end}}> {{.Label}}</label>
+{{end}}</fieldset>
+<button type="submit">Set up</button>
+</form>
+{{template "foot" .}}{{end}}
