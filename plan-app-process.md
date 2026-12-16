@@ -52,6 +52,9 @@ before writing (section 4).
 Round 3: the staging folder synced on reuse, and an edited `T` linked
 again as it is (section 5).
 
+Round 4: reuse judged by `T`'s bytes, and `T` made its own file before it
+is linked again (section 5).
+
 ## 1. Setup's transaction, in `standalone`
 
 `SetupWorkspace(ctx, p AppProgram, dir string, in SetupInput, stderr)
@@ -277,8 +280,15 @@ On a retry with an intent and no `Placed`:
 |---|---|---|
 | `T` gone | the link was done and synced | placed, whatever `name` holds |
 | `T` there, same file as `name` | linked | sync `Outputs`, placed |
-| `T` there, `name` holds the bytes | as today | sync both, placed |
-| `T` there, otherwise | not linked, or the link was lost in a crash, replaced, moved or deleted | place again from this `T` as it is: a new intent, then step 3 |
+| `T` there, `name` holds `T`'s bytes | a copy of it is there | sync both, placed |
+| `T` there, otherwise | not linked, or the link was lost in a crash, replaced, moved or deleted | place again from this `T`'s bytes: make `T` its own file (below), a new intent, then step 3 |
+
+While `T` exists, "holds the bytes" always means `T`'s bytes, at `name`
+and at every fallback name: the publication's own could hide an edit
+only `T` has. `T` is made its own file by copying it to `T.part`,
+syncing, renaming that over `T` and syncing the folder: an earlier link
+may survive as a file the operator moved, and the recovered output must
+not share writes with it.
 
 In the last row `T`'s bytes may differ from the publication's: the
 operator edited the output through the link, and a power loss then took
@@ -313,7 +323,8 @@ written the old one, and an old entry is left alone with a warning.
 
 Tests: a failed sync after `T`'s rename, then a retry and a crash before
 the link; an edited `T` whose link is gone comes back with the edit, and
-under another name if its own is taken; a stop and a failed write or sync at each step, crossed with an
+under another name if its own is taken, by the original bytes too; a
+recovered output edited in place leaves the moved file unchanged; a stop and a failed write or sync at each step, crossed with an
 in-place edit, a replacing save, a move, a deletion, and the whole
 `Outputs` folder moved away; the intent failing on many polls in a row
 leaves one staged file; an unrelated file taking the name; start-up
