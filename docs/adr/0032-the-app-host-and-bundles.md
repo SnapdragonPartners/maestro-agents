@@ -607,10 +607,10 @@ multi-user deployment does not use it.
     - **It takes effect at once.** An activation learns of a request
       from its heartbeat, which beats every 20 seconds; a stop makes
       that heartbeat beat immediately, and wakes the watch to claim a
-      run nothing is executing. With every slot in use such a run waits
-      for one, shown as `stopping`, and gets the next that comes free:
-      the watch claims runs with a cancel request before any other,
-      whatever holds the other slots. Another process's host still learns
+      run nothing is executing, which it activates **without a slot**:
+      such an activation commits `cancelled` before any step, so it
+      makes no model call, and it never waits behind work that holds or
+      awaits the slots (item 4's cap is on work, and this is none). Another process's host still learns
       at its next heartbeat, which the app host, the store's only
       opener, never needs.
     - **The page asks first**, on a page of its own: a stop cannot be

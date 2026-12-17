@@ -71,8 +71,8 @@ func TestStopQueuedRun(t *testing.T) {
 	}
 }
 
-// A stopped run that waited for a slot gets the next one, before runs that
-// sort before it.
+// A stopped run does not wait behind a run that sorts before it for the
+// one slot, which a run at work holds.
 func TestStoppedRunIsClaimedFirst(t *testing.T) {
 	ctx := context.Background()
 	w := newWSAgent()
@@ -114,19 +114,21 @@ func TestStoppedRunIsClaimedFirst(t *testing.T) {
 	}
 }
 
-// The same holds when the busy slot is not the watch's: a submission's, or
-// a response's, which share the slots.
-func TestStoppedRunIsClaimedFirstBesideASubmission(t *testing.T) {
+// A stopped run takes no slot: it ends while submissions hold every one,
+// and the run beside it, which needs one, waits.
+func TestStoppedRunTakesNoSlot(t *testing.T) {
 	ctx := context.Background()
 	w := newWSAgent()
 	p := wsProgram(w)
 	dir := t.TempDir()
-	writeWSConfig(t, dir, wsConfig(askAgents("1h"))) // two slots
+	writeWSConfig(t, dir, wsConfig(askAgents("1h")))
 	ws := openWS(t, p, dir)
 	defer runWS(t, ws)()
 	eventually(t, "the watch at rest", func() bool { page, err := ws.OpenRequests(ctx, "", 0); return err == nil && page.Complete })
-	if err := ws.h.slots.acquire(ctx); err != nil { // held, as a submission would
-		t.Fatal(err)
+	for range cap(ws.h.slots) { // held, as submissions would
+		if err := ws.h.slots.acquire(ctx); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for _, id := range []string{"a.y", "a.z"} {
 		run := store.Run{ID: id, Instance: id, AgentType: "reader", TriggerID: id, TriggerKind: agent.TriggerFolder}
@@ -137,23 +139,28 @@ func TestStoppedRunIsClaimedFirstBesideASubmission(t *testing.T) {
 	if _, err := ws.Stop(ctx, "a.z"); err != nil {
 		t.Fatal(err)
 	}
-	// The other run, which sorts first, ends at once too (it has no input),
-	// but after.
-	ended := map[string]store.Run{}
-	eventually(t, "both runs ended", func() bool {
-		for _, id := range []string{"a.y", "a.z"} {
-			run, err := ws.h.st.Run(ctx, id)
-			if err != nil || !run.Status.Terminal() {
-				return false
-			}
-			ended[id] = run
-		}
-		return true
+	eventually(t, "the stopped run ended", func() bool {
+		st, err := ws.Status(ctx, "a.z")
+		return err == nil && st.Phase == agent.PhaseCancelled
 	})
-	if z, y := ended["a.z"], ended["a.y"]; z.Status != store.StatusCancelled || !z.UpdatedAt.Before(y.UpdatedAt) {
-		t.Fatalf("the stopped run ended %s at %v, the other at %v", z.Status, z.UpdatedAt, y.UpdatedAt)
+	if run, err := ws.h.st.Run(ctx, "a.y"); err != nil || run.Status != store.StatusRunnable {
+		t.Fatalf("the other run = %s, %v; want it waiting for a slot", run.Status, err)
 	}
-	ws.h.slots.release()
+	for range cap(ws.h.slots) {
+		ws.h.slots.release()
+	}
+	// The slots it took none of are all there.
+	eventually(t, "the other run ended", func() bool {
+		run, err := ws.h.st.Run(ctx, "a.y")
+		return err == nil && run.Status.Terminal()
+	})
+	taken := 0
+	eventually(t, "every slot free", func() bool {
+		for taken < cap(ws.h.slots) && ws.h.slots.tryAcquire() {
+			taken++
+		}
+		return taken == cap(ws.h.slots)
+	})
 }
 
 // cancelStore fails the next cancel request, after recording it if lands.

@@ -147,6 +147,9 @@ type watcher struct {
 	// request: once each, so a cancellation that fails backs off as any
 	// other activation does (Codex round 1 on 85a8abb).
 	expedited map[string]bool
+	// unslotted holds the instances activated for a cancel request, which
+	// take no slot.
+	unslotted map[string]bool
 	results   chan *result
 	scans     []*scanner
 	// interrupted counts activations a shutdown or a store failure left
@@ -166,6 +169,7 @@ func (h *host) watch(ctx context.Context) int {
 		backoff:   map[string]time.Duration{},
 		refused:   map[string]bool{},
 		expedited: map[string]bool{},
+		unslotted: map[string]bool{},
 		results:   make(chan *result),
 	}
 	wctx, stop := context.WithCancelCause(ctx)
@@ -316,76 +320,70 @@ func (w *watcher) scanFolder(ctx context.Context, s *scanner) {
 	}
 }
 
-// dispatch activates claimable runs up to the concurrency cap.
+// dispatch activates claimable runs up to the concurrency cap. A run with
+// a cancel request takes no slot (ADR 0032, item 23): its activation
+// commits cancelled before any step, so it never waits behind work that can
+// take hours, whatever holds the slots or waits for one.
 func (w *watcher) dispatch(ctx context.Context) {
-	if len(w.inflight) >= w.concurrency() {
-		return
-	}
-	claimable := w.claimable(ctx)
-	if w.fatal {
-		return
-	}
+	claimable, stopping := w.claimable(ctx)
 	now := time.Now()
 	for _, c := range claimable {
-		if len(w.inflight) >= w.concurrency() || ctx.Err() != nil {
+		if w.fatal || ctx.Err() != nil {
 			return
 		}
-		if w.inflight[c.Instance] || w.refused[c.Run] {
+		free := stopping[c.Run]
+		if !free && len(w.inflight)-len(w.unslotted) >= w.concurrency() || w.inflight[c.Instance] || w.refused[c.Run] {
 			continue
 		}
-		wait, expedite := w.delayed(ctx, c, now)
+		wait, expedite := w.delayed(c, now, free)
 		if wait {
 			continue
 		}
 		run, ok := w.claimableRun(ctx, c)
-		if w.fatal {
-			return
-		}
 		if !ok {
 			continue
 		}
 		if !w.locks.tryLock(c.Instance) {
 			continue // a submission is running on it (ADR 0021, item 3)
 		}
-		if !w.slots.tryAcquire() {
+		if !free && !w.slots.tryAcquire() {
 			// Every slot is taken by a submission or a response (ADR 0032,
 			// item 4): try again at the next tick.
 			w.locks.unlock(c.Instance)
-			return
+			continue
 		}
 		if expedite {
 			// Spent only once the activation starts: a run left waiting
-			// for a lock or a slot keeps its bypass (ADR 0024, item 6).
+			// for a lock keeps its bypass (ADR 0024, item 6).
 			w.expedited[c.Run] = true
+		}
+		if free {
+			w.unslotted[c.Instance] = true
 		}
 		w.inflight[c.Instance] = true
 		go func() { w.results <- w.activate(ctx, &run) }()
 	}
 }
 
-// claimable lists the claimable runs, none if it cannot, those with a cancel
-// request first: ending one takes a moment, and what it would wait behind can
-// take hours (ADR 0032, item 23). Whatever the free slots look like: a
-// submission or a response can take one at any moment.
-func (w *watcher) claimable(ctx context.Context) []store.Claimable {
+// claimable lists the claimable runs, and those of them with a cancel
+// request; none if it cannot list them.
+func (w *watcher) claimable(ctx context.Context) ([]store.Claimable, map[string]bool) {
 	runs, err := w.st.Claimable(ctx)
 	if err != nil {
 		w.logger.Error("standalone: cannot list claimable runs", "error_class", errorClass(err))
 		w.fatal = w.fatal || errors.Is(err, store.ErrUnusable)
-		return nil
+		return nil, nil
 	}
-	if len(runs) < 2 {
-		return runs
-	}
-	stopped, others := make([]store.Claimable, 0, len(runs)), make([]store.Claimable, 0, len(runs))
+	stopping := map[string]bool{}
 	for _, c := range runs {
+		if w.fatal || ctx.Err() != nil {
+			return nil, nil
+		}
 		if w.cancelRequested(ctx, c.Run) {
-			stopped = append(stopped, c)
-		} else {
-			others = append(others, c)
+			stopping[c.Run] = true
 		}
 	}
-	return append(stopped, others...)
+	return runs, stopping
 }
 
 // claimableRun reads a claimable run, reporting false for one it cannot
@@ -415,18 +413,18 @@ func (w *watcher) claimableRun(ctx context.Context, c store.Claimable) (store.Ru
 // activation starts; after that the delay holds, so a cancellation that
 // keeps failing backs off like any other activation (Codex round 1 on
 // 85a8abb).
-func (w *watcher) delayed(ctx context.Context, c store.Claimable, now time.Time) (wait, expedite bool) {
+func (w *watcher) delayed(c store.Claimable, now time.Time, requested bool) (wait, expedite bool) {
 	if !now.Before(w.notBefore[c.Instance]) {
 		return false, false
 	}
-	if w.expedited[c.Run] || !w.cancelRequested(ctx, c.Run) {
+	if w.expedited[c.Run] || !requested {
 		return true, false
 	}
 	return false, true
 }
 
 // cancelRequested reports whether a run has a cancel request: such a run
-// is claimed first, and past its retry delay, once, so its activation
+// takes no slot, and is claimed past its retry delay once, so its activation
 // commits cancelled (ADR 0024, item 6). A failed read counts as none; the run is
 // claimed after its delay all the same.
 func (w *watcher) cancelRequested(ctx context.Context, run string) bool {
@@ -444,7 +442,11 @@ func (w *watcher) cancelRequested(ctx context.Context, run string) bool {
 func (w *watcher) done(r *result, shuttingDown bool) {
 	instance := r.Instance
 	delete(w.inflight, instance)
-	w.slots.release()
+	if w.unslotted[instance] {
+		delete(w.unslotted, instance)
+	} else {
+		w.slots.release()
+	}
 	w.locks.unlock(instance)
 	if r.Fatal {
 		w.fatal = true
