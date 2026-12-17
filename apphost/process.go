@@ -211,6 +211,9 @@ func (h *process) stop(ctx context.Context, hs *http.Server, endRequests context
 		_ = hs.Close()
 	}
 	inflight.closeAndWait()
+	// The health check is joined too. A read of its that is stuck waits for
+	// the store's lock or holds it, and Close needs that lock itself, so not
+	// joining it would end no stop sooner.
 	h.work.Wait()
 	if ws := h.ws.Load(); ws != nil {
 		_ = ws.Close()

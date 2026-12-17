@@ -20,7 +20,8 @@ The human operator settled the shape on 2026-12-02:
   package, the multi-agent host over one store, and the workspace's
   configuration and layout. **PR B**: the HTTP server package
   (sessions, request checks, setup, generic request and status pages,
-  the renderer mount) and the app process contract's entry point.
+  the renderer mount) and the app process contract's entry point; later
+  split into B1 and B2 (*The HTTP server and the process*).
 - ADR 0017's single-type configuration stays as it is: it is the one
   agent case, and every agent's CLI keeps it.
 - One workspace, one configuration file inside it, shared settings plus
@@ -51,12 +52,13 @@ Inventoried up front; each is restated under *Amendments*:
   deprecated `FileTrigger` fields (item 9).
 - **ADR 0028** (Proposed): the memory and file stores implement
   `store.ArtifactOpener` (item 12).
-- **ADR 0022 items 5 and 6** (Accepted; take effect with PR B): the
+- **ADR 0022 items 5 and 6** (Accepted; take effect with PR B1): the
   credential's secrets file and the session cookie are named for
   `maestro-agents`, not `addepar` (items 17 and 18).
 
 No item of ADR 0017, 0021 or 0030 changes. ADR 0022 items 7 and 8 are
-built as they stand (PR B).
+built as they stand (PR B1; the operator's name of item 7 with the
+pages that record it, PR B2).
 
 ## Decision
 
@@ -96,7 +98,7 @@ built as they stand (PR B).
    configuration validates against its type's schema is the host's
    check (item 6), which has the registry.
 
-2. **The renderer is PR B's field.** PR B adds
+2. **The renderer is PR B2's field.** PR B2 adds
    `Bundle.Renderer func(bundle.RendererEnv) http.Handler` (nil for
    none) with the environment item 16 describes. Adding a field is not
    a break, so PR A does not fix its shape early.
@@ -162,7 +164,7 @@ built as they stand (PR B).
    ```
 
    `OpenWorkspace` with no configuration file returns
-   `ErrNotConfigured` (PR B's setup case); `OpenWorkspaceConfig` opens
+   `ErrNotConfigured` (PR B1's setup case); `OpenWorkspaceConfig` opens
    from a configuration already parsed, the file being the caller's
    business (setup, item 15). Its other refusals are ADR
    0017 item 22's usage errors.
@@ -254,7 +256,7 @@ of items 7, 9 and 11's folder code.
    refuses links), and two agents whose folders are the same directory
    (`os.SameFile`: names a volume treats as equal after Unicode
    normalization, say). `-workspace` is required: the app host has no default
-   workspace (PR B). The app host refuses to open on Windows, whose
+   workspace (PR B1). The app host refuses to open on Windows, whose
    file store cannot lock (ADR 0017 item 9), as `addepar serve` did.
 
 8. **An agent's runs are named for the agent.** A folder input's
@@ -562,7 +564,7 @@ multi-user deployment does not use it.
 
 - **ADR 0024, item 14:** the bundle is `bundle.Bundle` with `Agents`
   (type, title and default configuration) and `Handlers`; its renderer
-  arrives with PR B (items 1 and 2).
+  arrives with PR B2 (items 1 and 2).
 - **ADR 0024, item 16:** the app host is a second host in `standalone`
   beside ADR 0017's, which it does not amend (item 4); its
   configuration and layout are items 5 to 9, its server items 13 to 16.
@@ -572,7 +574,7 @@ multi-user deployment does not use it.
   its payloads carry no `FileTrigger` fields (item 9).
 - **ADR 0028:** the memory and file stores implement
   `store.ArtifactOpener` (item 12).
-- **ADR 0022, items 5 and 6** (with PR B): the secrets file lives under
+- **ADR 0022, items 5 and 6** (with PR B1): the secrets file lives under
   `<user config dir>/maestro-agents/`, named per setup attempt, and the cookie is
   `maestro_agents_session_<port>` (items 17 and 18).
 

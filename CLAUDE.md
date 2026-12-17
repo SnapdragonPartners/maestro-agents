@@ -264,11 +264,11 @@ Load-bearing decisions so far:
   data) name it, an unclaimed one failing the open
   (`*filestore.UnclaimedArtifactsError`; `WithArtifactOwners` states
   owners), which the standalone host passes; and requests and
-  responses (built, ADR 0030, below); plus planned gaps, each its own
-  issue: an agent module's `Bundle` and the app process contract
-  (`MAESTRO_AGENTS_SESSION_TOKEN`, `-addr` with port 0, one JSON ready
-  line on stdout, `/healthz`, SIGTERM), both #32; schedule triggers
-  (MODE-4, #33); and the in-run wait with headless hosts (STM-8, #34)
+  responses (built, ADR 0030, below); and an agent module's `Bundle` and
+  the app process contract (built, ADR 0032, below); plus planned gaps,
+  each its own issue: the app host's request and run pages and the
+  bundles' renderers (#32 PR B2); schedule triggers (MODE-4, #33); and the
+  in-run wait with headless hosts (STM-8, #34)
 - MCP-served tools (TOOL-6, ADR 0025, Proposed): an agent type grants a
   served tool with `agent.ServedTool[D](source, name, effect, contract)`
   beside its own (its effect and contract the type's, never the
