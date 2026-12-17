@@ -43,6 +43,11 @@ checked before a repeat, waking on every unlock, admission at the signal
 artifacts (section 4); output bounded (section 5); headers of a response
 never written (section 6).
 
+Round 3, all accepted: no trigger is queued for an answer, so none can be
+left (section 2, replacing round 2's cleanup); runs the host does not
+serve, and reads that do not hold up writes (section 3); answer sizes
+(section 4); a final response after a 1xx (section 6).
+
 ## 1. The run list: `store.RunLister` (ADR item 19)
 
     type RunLister interface {
@@ -93,11 +98,17 @@ nothing and takes no admission slot (item 4). In order:
 5. Make the run.
 
 **Making the run.** Acceptance is the run's existence, nothing after it.
-The run is made on a context a departing browser does not cancel. On any
-error from the enqueue or the create, the run is looked up again:
+The run is made on a context a departing browser does not cancel, by
+`CreateRun` **alone**, with no trigger queued first. The queue holds a
+trigger until its run exists; an answer has nowhere to wait: it becomes a
+run now or is refused. `CreateRun` is one atomic write, conditional on
+(instance, trigger ID), and never reads the queue, so there is no moment
+between two writes to recover from and no payload that can be left behind.
+(The Outputs ledger's pending entry is still written first, and swept as
+today when no run follows.) On an error, the run is looked up again:
 
 - found: accepted;
-- certainly absent: the trigger is removed and the error returned;
+- certainly absent: the error is returned and the request stays open;
 - the lookup fails too: `ErrUnknownOutcome` (503): the answer may have been
   recorded, so look at the request again. If the store must be reopened
   (`store.ErrUnusable`, the file store after a failed journal), no reload
@@ -105,14 +116,7 @@ error from the enqueue or the create, the run is looked up again:
   today, the process exits 1, and the store recovered by the next start
   says whether the run exists. The page says to open the app again.
 
-**Leftover triggers.** Removing the trigger after the run exists is
-cleanup: a failure is logged and never changes the answer. What a failure
-or a crash leaves is removed, idempotently, when the run is next activated
-(`activate` removes its run's trigger first), when the answer is repeated
-(step 2), and by section 3's walk for a submitted run already ended. So no
-payload stays queued for good, and nothing is submitted twice.
-
-`makeRun` is split so file runs and `submit` keep their behavior.
+File runs, `Submit` and `Respond` keep `makeRun` and its queue unchanged.
 
 **Waking the watch.** The watch gets a wake channel holding one pending
 wake. Every release of an instance's lock by anything but the watch itself
@@ -135,11 +139,9 @@ under a session, neither is an error (422) on all three paths, and one
 given is kept for the session once the answer is accepted. With a bearer
 token there is no session and the name is optional.
 
-Tests: failures injected before the enqueue, before the create, after the
-create commits (its error indeterminate) and at the trigger's removal; a
-real file store poisoned after its journal is renamed, then reopened; a
-crash between the create and the trigger's removal, and then no trigger
-left; a trigger ID another type's `Submit` used; a repeat while the handler
+Tests: failures injected before the create and after it commits (its error
+indeterminate); a real file store poisoned after its journal is renamed,
+then reopened; no trigger queued at any point; a trigger ID another type's `Submit` used; a repeat while the handler
 holds the lock; a `Submit` cancelled while it waits for a slot, with a
 one-hour poll interval; a POST that reaches admission after the signal and
 before `stop`; two simultaneous answers make one
@@ -154,17 +156,29 @@ record for each page is too slow. `standalone` keeps an index in memory,
 built from the record and never stored:
 
 - At `Run`, one goroutine takes `RunIDs` once and reads each run and its
-  requests, one at a time, so a write waits for one small read at most.
+  requests, one at a time.
   It runs on a context `Run` owns, which `Run` cancels and then joins on
   every return, a fatal one included: the caller's context may still be
   live then.
 - `activate` indexes its run when it ends, whatever the outcome, before it
   takes the run off the set of active runs.
-- Both call one idempotent function, which checks that a request is open
+- Both call one idempotent function, which passes over a run the host does
+  not serve (`serves`, as the run list and `Accept` use it: a removed
+  agent's requests could not be answered), checks that a request is open
   before adding it and once more after, so it cannot add back one that was
   answered meanwhile.
 
-**Closing.** Every run is made by one function, which drops the index entry
+**Reads that do not hold up writes.** `storecore.Entries` reads a whole
+record under the store's lock and looks at its context only once, so one
+long record would delay every agent's writes and a stop. It will read in
+batches, letting go of the lock and checking the context between them. A
+record is append-only, so what it returns is still the record as it stood
+at one moment of the read. Every reader gains, `agent.Status` included; the
+interface does not change. Tests: a write completes, and a cancelled read
+returns, in the middle of a long record; `storetest` unchanged and passing.
+
+**Closing.** `makeRun` and `Accept`, the two places a run is made, call one
+function that drops the index entry
 of that run's **instance and trigger ID** once the run exists, the pair
 `RequestOpen` asks about: another instance may use the same trigger ID. So entries go when they are
 answered, by any path (a page, the API, `Respond`, `Submit`), with nobody
@@ -225,7 +239,14 @@ the new ones included.
   session's name.
 - A run page refreshes itself (`<meta>`) while the run is not terminal. A
   page with a form never does.
-- Bodies: 1 MiB on the two answering routes, 64 KiB elsewhere.
+- **Answer sizes.** An answer's value is at most 1 MiB of JSON, the bound a
+  request itself has; contract.md will state it for the app host. The two
+  answering routes and the renderers' mount take bodies of 4 MiB, since
+  URL encoding can triple a value, so what fits one way in fits all of
+  them, and the value is measured once decoded, in the one way in (413).
+  A schema whose smallest answer is larger cannot be answered from a page:
+  the page says so when an answer is refused for its size, and
+  `Workspace.Respond` in process has no such bound. Other routes: 64 KiB.
 
 **Downloads.** Only a digest the run **published**, not any artifact its
 instance is linked to. Streamed through `store.ArtifactOpener`, always
@@ -275,7 +296,7 @@ is drawn in its row. Otherwise it draws:
 Any other schema (arrays, deeper objects, type lists, no type outside the
 per-row case, boolean schemas), and a form of more than 2000 controls, gets
 one raw-JSON field with the schema shown. The limit is there because a
-browser and the 1 MiB body must carry the form. **Every** form also links
+browser and the 4 MiB body must carry the form. **Every** form also links
 to its raw-JSON version, since a schema may accept values no control
 offers.
 
@@ -330,18 +351,20 @@ needs to tell apart: `ErrNotAllowed`, `ErrNoOperator`, `ErrNoRequest`,
 - Mounted behind the host's checks: Host, session, and, for any method but
   GET and HEAD, Origin and CSRF from the `X-CSRF-Token` header or a
   urlencoded form's `csrf` field. The host reads that form to check it,
-  within 1 MiB, and hands the renderer the same bytes. Another content type
+  within 4 MiB, and hands the renderer the same bytes. Another content type
   needs the header.
 - Its path must be clean as sent (no empty, `.` or `..` segment, no `%2F`),
   else 404; the mount is exact, so `/agents/a` and an unknown bundle are
   404.
 - The request it gets has no `Cookie` and no `Authorization`, so a module
   never holds the session's credential.
-- It writes through a host-owned `http.ResponseWriter`. Immediately before
-  the headers go out, by `WriteHeader` (1xx included), the first `Write`, a
-  `Flush`, or the renderer's return with nothing written (the host then
-  writes the 200 itself), that writer sets the host's security headers over whatever the
-  renderer put there and drops a `Set-Cookie` of the session's name. It
+- It writes through a host-owned `http.ResponseWriter`. Every time
+  headers go out (a 1xx, the final `WriteHeader`, the first `Write`, a
+  `Flush`), that writer sets the host's security headers over whatever the
+  renderer put there and drops a `Set-Cookie` of the session's name. What it
+  tracks is whether a **final** status went out, not whether any header
+  did: if the renderer returns without one, after a 103 too, the host
+  writes the 200 itself through the same step. It
   offers `Flush` and write deadlines, not `Unwrap` or `Hijack`, so nothing
   passes it by.
 - A panic is logged without its value, which could quote content. Before

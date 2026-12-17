@@ -572,13 +572,17 @@ multi-user deployment does not use it.
     with every check `Respond` makes, and returns; the watch activates
     it. Nothing is accepted before that run is durable, and nothing is
     lost after: acceptance is the run's existence, whatever fails later.
+    The run is made without queueing a trigger (ADR 0017 item 12's
+    steps are for input that must wait for its run), so nothing between
+    two writes needs recovery. An answer's value is at most 1 MiB, as a
+    request is.
     A busy instance is refused at once and the request stays open. Every
     answer (a page's, the API's, a renderer's) goes through one admission
     point, closed when the process begins to stop.
 21. **Open requests are indexed in memory.** A request stays open until
     it is answered, however many runs follow it, so a page of recent
     runs could hide one. The workspace builds the index from the
-    execution records when it starts running, and looks at each run
+    execution records of the runs it serves when it starts running, and looks at each run
     again when its activation ends; an entry goes when its answer's run is
     made, and a read adds what the runs active at that moment have
     opened. It is never stored, so it cannot disagree with the
