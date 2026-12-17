@@ -137,14 +137,13 @@ const maxFolderTries = 100
 // is taken or it has none, the first free of the title with its name, its
 // name, and its name numbered. Which names are one folder is the volume's
 // to say (it may ignore case, or how an accented letter is spelled, or
-// more), so each is tried in a scratch folder of the workspace, beside one
-// with the control folder's name. It names every linked agent, not only
+// more), so each is tried in a scratch folder, beside one with the control
+// folder's name. The scratch folder is made in the workspace itself, as
+// the agents' will be, since the rule can be a folder's own, passed on to
+// those made in it (ext4). It names every linked agent, not only
 // the chosen, so an agent's folder does not depend on the choice.
 func setupFolders(w *os.Root, agents []SetupAgent, titles map[string]string) (_ map[string]string, err error) {
-	if err = ensureDir(w, workspaceHidden); err != nil {
-		return nil, fmt.Errorf("standalone: %w", err)
-	}
-	scratch := tempName(workspaceHidden)
+	scratch := tempName(".")
 	if err = w.Mkdir(scratch, workspaceDirPerm); err != nil {
 		return nil, fmt.Errorf("standalone: name the agents' folders: %w", err)
 	}

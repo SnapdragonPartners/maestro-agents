@@ -46,7 +46,7 @@ func (s *server) setupView(provider, model string, agents []string) *setupView {
 		v.Providers = append(v.Providers, c)
 	}
 	for _, a := range s.options.Agents {
-		v.Agents = append(v.Agents, choice{Value: a.Type, Label: a.Title, Note: a.Bundle, Chosen: slices.Contains(agents, a.Type)})
+		v.Agents = append(v.Agents, choice{Value: a.Type, Label: a.Title, Note: a.Name, Chosen: slices.Contains(agents, a.Type)})
 	}
 	return v
 }

@@ -84,8 +84,13 @@ func newServer(h *process, token, addr string) (*server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("templates: %w", err)
 	}
+	hosts := []string{addr, net.JoinHostPort("localhost", port)}
+	if port == "80" {
+		// HTTP's own port, which a browser leaves out of Host and Origin.
+		hosts = append(hosts, strings.TrimSuffix(addr, ":80"), "localhost")
+	}
 	s := &server{
-		h: h, token: token, pages: pages, hosts: []string{addr, net.JoinHostPort("localhost", port)},
+		h: h, token: token, pages: pages, hosts: hosts,
 		sessions: sessions{m: map[string]*session{}, cookie: cookiePrefix + port},
 	}
 	s.routes = map[string]route{

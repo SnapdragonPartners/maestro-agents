@@ -417,7 +417,7 @@ func TestSetupFolders(t *testing.T) {
 			t.Errorf("%s titled %q: folder %q, want %q", r.name, r.title, got["type-"+r.name], r.want)
 		}
 	}
-	if left, _ := os.ReadDir(filepath.Join(dir, workspaceHidden)); len(left) != 0 {
+	if left, _ := os.ReadDir(dir); len(left) != 0 {
 		t.Fatalf("left %v", left)
 	}
 }

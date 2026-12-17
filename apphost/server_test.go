@@ -314,3 +314,46 @@ func rawRequest(t *testing.T, addr, text string) int {
 	_ = resp.Body.Close()
 	return resp.StatusCode
 }
+
+// A browser leaves port 80 out of Host and Origin: both are then this
+// server's, and only then.
+func TestPort80(t *testing.T) {
+	for addr, want := range map[string][]string{
+		"127.0.0.1:80": {"127.0.0.1", "127.0.0.1:80", "localhost", "localhost:80"},
+		"[::1]:80":     {"[::1]", "[::1]:80", "localhost", "localhost:80"},
+	} {
+		s, err := newServer(newTestServer(t).h, testToken, addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, csrf := signedIn(s)
+		form := url.Values{fieldCSRF: {csrf}, fieldProvider: {""}, fieldModel: {""}, fieldKey: {""}}.Encode()
+		for _, host := range want {
+			as := func(r *http.Request) { r.Host = host }
+			if w := ask(s, "GET", "/healthz", "", as); w.Code != http.StatusOK {
+				t.Errorf("%s: host %s = %d", addr, host, w.Code)
+			}
+			if w := ask(s, "POST", "/setup", form, as, cookie(c), header("Origin", "http://"+host)); w.Code != http.StatusUnprocessableEntity {
+				t.Errorf("%s: a form from %s = %d", addr, host, w.Code)
+			}
+		}
+		for _, host := range []string{"", "evil.example", "evil.example:80", "127.0.0.1:81", "::1"} {
+			if w := ask(s, "GET", "/healthz", "", func(r *http.Request) { r.Host = host }); w.Code != http.StatusMisdirectedRequest {
+				t.Errorf("%s: host %q = %d", addr, host, w.Code)
+			}
+		}
+	}
+}
+
+// Two agents with one title are told apart on the setup page.
+func TestSetupPageTellsAgentsApart(t *testing.T) {
+	s := newTestServer(t)
+	s.options.Agents = []standalone.SetupAgent{{Type: "T1", Name: "one", Title: "Reader"}, {Type: "T2", Name: "two", Title: "Reader"}}
+	c, _ := signedIn(s)
+	page := ask(s, "GET", "/setup", "", cookie(c)).Body.String()
+	for _, want := range []string{`Reader <span class="note">(one)</span>`, `Reader <span class="note">(two)</span>`} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the page lacks %s", want)
+		}
+	}
+}
