@@ -398,6 +398,11 @@ func TestSetupFolders(t *testing.T) {
 		{"k", "k2", "k (k2)"},
 		{"Caf\u00e9", "c1", "Caf\u00e9"},
 		{"Cafe\u0301", "c2", "Cafe\u0301 (c2)"}, // the same name, spelled with a combining accent
+		{"Box\u1e69", "b1", "Box\u1e69"},
+		{"Boxs\u0323\u0307", "b2", "Boxs\u0323\u0307 (b2)"}, // two accents on one letter
+		{"Boxs\u0307\u0323", "b3", "Boxs\u0307\u0323 (b3)"}, // in the other order
+		{"\u212az\u00e9", "q1", "\u212az\u00e9"},
+		{"Kze\u0301", "q2", "Kze\u0301 (q2)"},
 	} {
 		got := setupFolder(a.title, a.name, taken)
 		if got != a.want {

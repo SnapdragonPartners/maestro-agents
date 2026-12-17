@@ -132,13 +132,25 @@ func (p *AppProgram) Setup() (SetupOptions, error) {
 // without the letters accents follow. Names that only look alike share it
 // too, which costs a longer folder name and no more.
 func folderSkeleton(name string) string {
-	var out []rune
+	out := make([]rune, 0, len(name))
+	marked := true // whether the last letter is gone already, or there is none
 	for _, r := range name {
-		if unicode.Is(unicode.M, r) && len(out) > 0 {
-			out = out[:len(out)-1]
+		switch r {
+		case '\u212a', '\u037e', '\u1fef':
+			// The only characters whose normal form is one ASCII
+			// character: the Kelvin sign, the Greek question mark and the
+			// Greek varia.
+			r = map[rune]rune{'\u212a': 'K', '\u037e': ';', '\u1fef': '`'}[r]
 		}
-		if r < utf8.RuneSelf {
-			out = append(out, r)
+		switch {
+		case unicode.Is(unicode.M, r):
+			if !marked {
+				out, marked = out[:len(out)-1], true
+			}
+		case r < utf8.RuneSelf:
+			out, marked = append(out, r), false
+		default:
+			marked = true
 		}
 	}
 	return string(out)
