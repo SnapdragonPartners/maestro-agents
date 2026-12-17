@@ -613,8 +613,10 @@ multi-user deployment does not use it.
       awaits the slots (item 4's cap is on work, and this is none). Its
       earlier steps' publications are copied by the next sweep, one at
       a time, not by the activation. A stop the watch cannot act on yet,
-      its instance held or its retry delay running, stays noticed until
-      it can. It does wait for the watch's own pass in progress, a scan
+      its instance held, its retry delay running, its activation ended
+      without an outcome, or its cancel request unread, stays noticed
+      until it can, and the watch wakes when a retry delay is over,
+      whatever its poll interval. It does wait for the watch's own pass in progress, a scan
       of the inboxes or a sweep of pending copies, which a run's work
       never extends; a pass a stop wakes dispatches before it sweeps. Another process's host still learns
       at its next heartbeat, which the app host, the store's only

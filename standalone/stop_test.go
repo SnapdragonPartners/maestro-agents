@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -176,6 +177,80 @@ func TestStopRetriedAfterAFailedClaim(t *testing.T) {
 	if st, err := ws.Status(ctx, busy); err != nil || st.Phase != agent.PhaseRunning || claims < 3 {
 		t.Fatalf("the busy run = %+v, %v, after %d claims", st.Phase, err, claims)
 	}
+}
+
+// cancelReadStore fails reads of cancel requests while failing is set.
+type cancelReadStore struct {
+	store.Store
+	failing atomic.Bool
+}
+
+func (s *cancelReadStore) CancelRequest(ctx context.Context, run string) (store.CancelRequest, bool, error) {
+	if s.failing.Load() {
+		return store.CancelRequest{}, false, errors.New("the disk is busy")
+	}
+	return s.Store.CancelRequest(ctx, run) //nolint:wrapcheck // a test double
+}
+
+// A stop the watch could not read is looked for again, though the watch's
+// one slot is at work.
+func TestStopAfterAFailedRead(t *testing.T) {
+	ctx := context.Background()
+	w := newWSAgent()
+	p := wsProgram(w)
+	dir := t.TempDir()
+	cfg := wsConfig(askAgents("100ms"))
+	cfg["concurrency"] = 1
+	writeWSConfig(t, dir, cfg)
+	ws := openWS(t, p, dir)
+	reads := &cancelReadStore{Store: ws.h.st}
+	ws.h.st = reads
+	defer runWS(t, ws)()
+	writeFile(t, filepath.Join(dir, "a/Inbox/1.txt"), "block")
+	busy := <-w.started
+	stopped := store.Run{ID: "a.z", Instance: "a.z", AgentType: "reader", TriggerID: "z", TriggerKind: agent.TriggerFolder}
+	if _, _, err := ws.h.st.CreateRun(ctx, stopped); err != nil {
+		t.Fatal(err)
+	}
+	reads.failing.Store(true)
+	if _, err := ws.Stop(ctx, stopped.ID); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond) // passes that cannot read it
+	reads.failing.Store(false)
+	eventually(t, "the stopped run ended", func() bool {
+		st, err := ws.Status(ctx, stopped.ID)
+		return err == nil && st.Phase == agent.PhaseCancelled
+	})
+	if st, err := ws.Status(ctx, busy); err != nil || st.Phase != agent.PhaseRunning {
+		t.Fatalf("the busy run = %+v, %v", st.Phase, err)
+	}
+}
+
+// A stop retried after failed claims is retried when its delay is over,
+// not at the hourly poll.
+func TestStopRetriedAtItsDelay(t *testing.T) {
+	ctx := context.Background()
+	p := wsProgram(newWSAgent())
+	dir := t.TempDir()
+	writeWSConfig(t, dir, wsConfig(askAgents("1h")))
+	ws := openWS(t, p, dir)
+	// Its claims fail twice, for retry delays of one and two seconds;
+	// the store is wrapped, and the run stopped, before the watch starts.
+	faulty := &faultyStore{Store: ws.h.st, claimFailures: 2}
+	ws.h.st = faulty
+	stopped := store.Run{ID: "a.z", Instance: "a.z", AgentType: "reader", TriggerID: "z", TriggerKind: agent.TriggerFolder}
+	if _, _, err := ws.h.st.CreateRun(ctx, stopped); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws.Stop(ctx, stopped.ID); err != nil {
+		t.Fatal(err)
+	}
+	defer runWS(t, ws)()
+	eventually(t, "the stopped run ended", func() bool {
+		st, err := ws.Status(ctx, stopped.ID)
+		return err == nil && st.Phase == agent.PhaseCancelled
+	})
 }
 
 // A stopped run takes no slot: it ends while submissions hold every one,

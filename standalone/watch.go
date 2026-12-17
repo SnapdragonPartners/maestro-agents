@@ -190,14 +190,35 @@ func (h *host) watch(ctx context.Context) int {
 			}
 			return w.exitCode()
 		}
+		retry, stopRetry := w.retryTimer()
 		select {
 		case <-wctx.Done():
 		case r := <-w.results:
 			w.done(r, wctx.Err() != nil)
 		case <-tick.C:
 		case <-w.wake: // a run was accepted, or a lock or slot came free
+		case <-retry: // a retry delay is over
+		}
+		stopRetry()
+	}
+}
+
+// retryTimer fires when the first retry delay still running is over, so a
+// run waits out its delay and no longer, however long the poll interval
+// (ADR 0032, item 23); it never fires when none is running.
+func (w *watcher) retryTimer() (<-chan time.Time, func()) {
+	var first time.Time
+	now := time.Now()
+	for _, at := range w.notBefore {
+		if at.After(now) && (first.IsZero() || at.Before(first)) {
+			first = at
 		}
 	}
+	if first.IsZero() {
+		return nil, func() {}
+	}
+	t := time.NewTimer(first.Sub(now))
+	return t.C, func() { t.Stop() }
 }
 
 // pass is one pass of the watch: claimable runs first, so unfinished work
@@ -410,7 +431,13 @@ func (w *watcher) claimable(ctx context.Context) ([]store.Claimable, map[string]
 		if w.fatal || ctx.Err() != nil {
 			return nil, nil, false
 		}
-		if w.cancelRequested(ctx, c.Run) {
+		requested, known := w.cancelRequested(ctx, c.Run)
+		if !known {
+			// Perhaps a stop: looked at again on the next pass, slots
+			// full or not (ADR 0032, item 23).
+			w.stopNoticed.Store(true)
+		}
+		if requested {
 			stopping[c.Run] = true
 		}
 	}
@@ -456,15 +483,16 @@ func (w *watcher) delayed(c store.Claimable, now time.Time, requested bool) (wai
 
 // cancelRequested reports whether a run has a cancel request: such a run
 // takes no slot, and is claimed past its retry delay once, so its activation
-// commits cancelled (ADR 0024, item 6). A failed read counts as none; the run is
-// claimed after its delay all the same.
-func (w *watcher) cancelRequested(ctx context.Context, run string) bool {
+// commits cancelled (ADR 0024, item 6). A failed read counts as none for
+// this pass, and known is false.
+func (w *watcher) cancelRequested(ctx context.Context, run string) (requested, known bool) {
 	_, ok, err := w.st.CancelRequest(ctx, run)
 	if err != nil {
 		w.logger.Warn("standalone: cannot read a run's cancel request", "run", run, "error_class", errorClass(err))
 		w.fatal = w.fatal || errors.Is(err, store.ErrUnusable)
+		return false, false
 	}
-	return ok && err == nil
+	return ok, true
 }
 
 // done records an activation's result. During a shutdown, a run left
