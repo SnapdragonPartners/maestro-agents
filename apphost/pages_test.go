@@ -254,7 +254,7 @@ func TestPagesShowAgentContentAsText(t *testing.T) {
 	for _, want := range []string{
 		"Some text &lt;script", "<dt>Fund</dt>", "x := 1", "&#43; &lt;script", `class="right">1,204.50<`,
 		`<a href="https://example.com/report?a=1" rel="noreferrer noopener" target="_blank">example.com</a>`,
-		`href="#cite-1">[1]`, `id="cite-3"`, ", page 3", `maxlength="100"`, `value="0" required> approve`,
+		`href="#cite-1">[1]`, `id="cite-3"`, ", page 3", `maxlength="100"`, `value="0" required> <span class="text">approve`,
 	} {
 		if !strings.Contains(page, want) {
 			t.Errorf("the request's page lacks %s", want)
@@ -496,6 +496,39 @@ func TestDownloadNames(t *testing.T) {
 	}
 	if w := l.get("/api/runs/" + req.Run + "/artifacts/" + st.Artifacts[0].Digest + "?name=other.txt"); w.Code != http.StatusNotFound {
 		t.Errorf("a name the run did not publish = %d", w.Code)
+	}
+}
+
+// Text is shown in a page up to the limit, whatever size the record says.
+func TestInlineTextKeepsItsLimit(t *testing.T) {
+	l := newLive(t)
+	run := l.drop(t, "a.txt", "go").Run
+	ws := l.s.h.ws.Load()
+	st, err := ws.Status(context.Background(), run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	size := int(st.Artifacts[0].Size)
+	st.Artifacts[0].Size = 1
+	r := &request{Request: httptest.NewRequest("GET", "/", nil)}
+	for limit, want := range map[int]int{size - 1: 0, size: size} {
+		if got, err := l.s.inlineText(r, ws, &st, st.Artifacts[0].Digest, limit); err != nil || len(got) != want {
+			t.Errorf("limit %d = %d bytes, %v; want %d", limit, len(got), err, want)
+		}
+	}
+}
+
+// Choices that differ only in their spaces are shown with all of them.
+func TestChoicesKeepTheirSpaces(t *testing.T) {
+	l := newLive(t)
+	page := l.get("/requests/" + l.drop(t, "a.txt", `{"enum":["a ","a  "]}`).ID).Body.String()
+	for _, want := range []string{`<span class="text">&#34;a &#34;</span>`, `<span class="text">&#34;a  &#34;</span>`} {
+		if !strings.Contains(page, want) {
+			t.Errorf("no %s in the page", want)
+		}
+	}
+	if css := l.get("/static/style.css").Body.String(); !strings.Contains(css, ".text { white-space: pre-wrap;") {
+		t.Error("the text class does not keep spaces")
 	}
 }
 

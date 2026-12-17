@@ -56,7 +56,7 @@ Contents:
 | `Controller.Activate(ctx, ActivationInput)` | exists ([ADR 0007](adr/0007-agent-types-and-the-run-controller.md)) | Run a claimed run up to `MaxSteps` steps, or to its end. |
 | `ControlPlane.RequestCancel(ctx, run, cause)`, `Reader.CancelRequest(run)` | exists ([ADR 0024](adr/0024-the-external-contract.md), item 6) | Stop a run, whoever is executing it (below). |
 | `agent.Status(ctx, reader, run)`, `agent.InstanceStatus(ctx, reader, instance)`, `Reader.Runs(ctx, instance, RunQuery)` | exists ([ADR 0024](adr/0024-the-external-contract.md), item 7) | A run's or an instance's derived status, and an instance's runs paged: section 2. |
-| `agent.FindRequest`, `agent.CheckResponse`, `agent.RunRequests`, `agent.OpenRequests`, `Reader.RunByTrigger(ctx, instance, triggerID)` | exists ([ADR 0030](adr/0030-requests-responses-and-display-blocks.md)) | Read a request, check a response, and find open requests; a request is open until a run exists for its ID as the trigger ID: section 4. |
+| `agent.FindRequest`, `agent.CheckResponse`, `agent.RunRequests`, `agent.ScanRequests`, `agent.OpenRequests`, `Reader.RunByTrigger(ctx, instance, triggerID)` | exists ([ADR 0030](adr/0030-requests-responses-and-display-blocks.md)) | Read a request, check a response, and find open requests; a request is open until a run exists for its ID as the trigger ID: section 4. |
 
 `ActivationInput` (exists) carries:
 
@@ -667,6 +667,20 @@ instance's runs exactly as `Runs` does and returns
 query's `After`, set even when the page had no open requests). A
 `request_opened` telemetry event (`request`, `request_kind`, `handler`;
 the title in `detail`, through the redactor) is a hint to refresh.
+`agent.ScanRequests(ctx, reader, run, fn)` gives `RunRequests`' answer
+one request at a time, for a host that keeps less than the whole.
+
+Two optional store interfaces serve such a host (ADR 0032, item 19),
+found by type assertion. The memory and file stores implement them;
+Postgres and the wire form do not:
+
+- `store.RunLister`: `RunsByPrefix(ctx, prefix, types, query)` pages the
+  runs of every instance whose ID starts with `prefix`, ordered and
+  paged as `Runs` is, and `RunIDs(ctx)` returns every run's ID;
+- `store.RecordScanner`: `ScanEntries(ctx, run, after, fn)` gives
+  `Entries`' answer one entry at a time. `agent.ScanRequests` and
+  `agent.Status` use it when the store has it, and otherwise read the
+  record whole.
 
 **Headless hosts** (planned, #34) will declare it when configured. Until
 the in-run wait exists, a host with nobody to answer leaves requests
@@ -822,7 +836,7 @@ unknown one is.
 | `GET /api/agents` | `{"agents": [{"name", "display_name", "agent_type", "bundle", "namespace", "inbox", "outputs", "pages"}]}`, `pages` the path of the bundle's renderer, absent without one. |
 | `GET /api/runs?agent=NAME` | `{"runs", "more", "next"}`, newest first, each run as the next route gives it. Optional `status` (`runnable`, `succeeded`, `failed`, `cancelled`), `limit` (25 by default, at most 100) and `after` (the last page's `next`). |
 | `GET /api/runs/{run}` | The run's status (section 2), with `agent` and `input`, its file's name. A host that knows the run's ID, from an answer or as `<agent>.sha256-<hex>` of a file, needs no list. |
-| `GET /api/runs/{run}/artifacts/{digest}` | A file the run published, as a download: `application/octet-stream` whatever type the agent gave it. Optional `name`, which of the names the run published that content under (the first by default); one it did not is not found. A connection that ends before `Content-Length` bytes means the file could not be read whole. |
+| `GET /api/runs/{run}/artifacts/{digest}` | A file the run published, as a download: `application/octet-stream` whatever type the agent gave it. Optional `name`, which of the names the run published that content under (the first by default); one it did not is not found. A connection that ends before `Content-Length` bytes means the file could not be read whole. A `HEAD` answers from the run's record, without reading the content, so only a `GET` says it can be read. |
 | `GET /api/requests` | `{"requests", "total", "more", "complete"}`, the open requests of every agent, oldest first, without their bodies. Optional `limit` (50, at most 100) and `after` (a request ID). `complete` is false while the host is still reading the runs there were when it started, or cannot read one. |
 | `GET /api/requests/{request}` | The request (section 4), with `agent`, `answered_by` (the run that acts on its answer, empty while it is open) and `answerable` (false when the program no longer has its handler). |
 | `POST /api/requests/{request}/response` | Takes `{"value", "operator"}` as `application/json`, `operator` optional with a bearer token. 202 `{"run", "created"}` once the answer is recorded: `run` will act on it, and `created` is false if the request was answered before. 409: the agent is still at work on the item, so try again. 413: the value is over 1 MiB. 422: the schema refuses it. 503: the app is closing, or cannot say whether the answer was recorded, so read the request again first. |

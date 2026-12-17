@@ -2,7 +2,6 @@ package standalone
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -295,7 +294,8 @@ func (h *host) walkRuns(ctx context.Context) {
 // OpenRequests returns a page of the workspace's open requests, oldest
 // first: at most limit (all for zero) of those after the request after
 // names, empty for the first page. That request may have been answered
-// since; one that names no request is ErrNoRequest.
+// since; one that names no request of a run the workspace serves
+// is ErrNoRequest, as Request has it.
 func (ws *Workspace) OpenRequests(ctx context.Context, after string, limit int) (OpenRequestPage, error) {
 	if limit < 0 {
 		return OpenRequestPage{}, fmt.Errorf("%w: negative limit", ErrInvalid)
@@ -306,12 +306,9 @@ func (ws *Workspace) OpenRequests(ctx context.Context, after string, limit int) 
 	}
 	page := OpenRequestPage{Total: len(all), Complete: complete}
 	if after != "" {
-		last, err := agent.FindRequest(ctx, ws.h.st, after)
-		switch {
-		case errors.Is(err, store.ErrNotFound), errors.Is(err, store.ErrInvalid):
-			return OpenRequestPage{}, fmt.Errorf("%w: %q", ErrNoRequest, after)
-		case err != nil:
-			return OpenRequestPage{}, fmt.Errorf("standalone: read request %q: %w", after, err)
+		last, err := ws.h.request(ctx, after)
+		if err != nil {
+			return OpenRequestPage{}, err
 		}
 		i, found := slices.BinarySearchFunc(all, &last, func(r OpenRequest, l *agent.Request) int { //nolint:gocritic // hugeParam: the signature is slices'
 			return byOpening(r.OpenedAt, r.ID, l.OpenedAt, l.ID)

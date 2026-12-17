@@ -45,7 +45,7 @@
 
 {{define "control"}}{{$c := .}}{{if eq .Kind "choice"}}<fieldset><legend>{{.Label}}</legend>
 {{with .Help}}<small>{{.}}</small>{{end}}
-{{range $i, $o := .Options}}<label class="check"><input type="radio" name="{{$c.Field}}" value="{{$i}}"{{if $o.Chosen}} checked{{end}}{{if $c.Must}} required{{end}}> {{$o.Label}}{{with $o.Code}} <code class="note">{{.}}</code>{{end}}</label>
+{{range $i, $o := .Options}}<label class="check"><input type="radio" name="{{$c.Field}}" value="{{$i}}"{{if $o.Chosen}} checked{{end}}{{if $c.Must}} required{{end}}> <span class="text">{{$o.Label}}</span>{{with $o.Code}} <code class="note">{{.}}</code>{{end}}</label>
 {{end}}{{if not .Must}}<label class="check"><input type="radio" name="{{.Field}}" value=""> {{noAnswer}}</label>
 {{end}}</fieldset>
 {{else}}<p><label for="{{.Field}}">{{.Label}}</label>

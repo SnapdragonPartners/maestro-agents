@@ -363,11 +363,12 @@ func (s *server) inlineText(r *request, ws *standalone.Workspace, st *standalone
 	if a.Size > int64(limit) {
 		return "", nil
 	}
-	data, err := io.ReadAll(rc)
+	// The size is the record's word; the read keeps to the limit itself.
+	data, err := io.ReadAll(io.LimitReader(rc, int64(limit)+1))
 	if err != nil {
 		return "", err //nolint:wrapcheck // failure logs it
 	}
-	if !utf8.Valid(data) {
+	if len(data) > limit || !utf8.Valid(data) {
 		return "", nil
 	}
 	return string(data), nil

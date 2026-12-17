@@ -400,6 +400,9 @@ func TestOpenRequests(t *testing.T) {
 	if _, err = ws.Request(ctx, ids[1]); !errors.Is(err, ErrNoRequest) {
 		t.Fatalf("a removed agent's request = %v", err)
 	}
+	if _, err = ws.OpenRequests(ctx, ids[1], 0); !errors.Is(err, ErrNoRequest) {
+		t.Fatalf("a removed agent's request as a cursor = %v", err)
+	}
 	if _, err = ws.Status(ctx, strings.TrimSuffix(ids[1], ".1.0")); !errors.Is(err, ErrNoRun) {
 		t.Fatalf("a removed agent's run = %v", err)
 	}

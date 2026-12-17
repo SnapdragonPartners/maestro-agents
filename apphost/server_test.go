@@ -76,6 +76,29 @@ func ask(s *server, method, target, body string, opts ...reqOption) *httptest.Re
 	return w
 }
 
+// Routes are tried in no order, so no path may match two patterns: some
+// segment must be a different literal in each.
+func TestNoPathHasTwoRoutes(t *testing.T) {
+	var patterns []string
+	for p, rt := range newTestServer(t).routes {
+		if rt.mount == nil && strings.Contains(p, "{") {
+			patterns = append(patterns, p)
+		}
+	}
+	for i, p := range patterns {
+		for _, q := range patterns[i+1:] {
+			a, b := strings.Split(p, "/"), strings.Split(q, "/")
+			apart := len(a) != len(b)
+			for j := range min(len(a), len(b)) {
+				apart = apart || a[j] != b[j] && !strings.HasPrefix(a[j], "{") && !strings.HasPrefix(b[j], "{")
+			}
+			if !apart {
+				t.Errorf("%s and %s match one path", p, q)
+			}
+		}
+	}
+}
+
 // Every route in the table refuses what its policy says it must, so one
 // added later is covered by being there.
 func TestEveryRoutesChecks(t *testing.T) {
