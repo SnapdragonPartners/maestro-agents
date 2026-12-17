@@ -198,6 +198,7 @@ func (h *host) watch(ctx context.Context) int {
 		case r := <-w.results:
 			w.done(r, wctx.Err() != nil)
 		case <-tick.C:
+		case <-w.wake: // a run was accepted, or a lock or slot came free
 		}
 	}
 }

@@ -503,7 +503,7 @@ consumer-facing reference is [docs/contract.md](../contract.md).
       the package is `bundle`: `bundle.Bundle{Name, Version, Agents,
       Handlers}`, each `bundle.Agent` a type with an optional title and
       default configuration, checked by `Bundle.Check` and registered by
-      `bundle.Register`; the renderer arrives with PR B2.
+      `bundle.Register`; its renderer, `Bundle.Renderer`, is #32 PR B2.
 
 ### Layer 3: the app process
 
@@ -571,8 +571,9 @@ consumer-facing reference is [docs/contract.md](../contract.md).
     - **As built (#32 PR B1, ADR 0032):** the process contract of item
       15 is `apphost.Main`, with the sign-in, the request checks, the
       setup, `/healthz` and `GET /api/agents`; `-addr`'s host is
-      `127.0.0.1`, `[::1]` or `localhost` alone. The generic request and
-      run pages and the renderers are PR B2.
+      `127.0.0.1`, `[::1]` or `localhost` alone.
+    - **As built (#32 PR B2, ADR 0032):** the generic request and run
+      pages, their `/api/` routes and the bundles' renderers.
 
 ### What is planned, stated so consumers wire against it
 

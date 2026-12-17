@@ -1,0 +1,30 @@
+{{define "runtable"}}<div class="wide"><table>
+<thead><tr><th>Started</th><th>File</th><th>Status</th></tr></thead>
+<tbody>
+{{range .}}<tr><td><a href="/runs/{{.Run}}">{{stamp .CreatedAt}}</a></td><td>{{or .Input "—"}}</td><td>{{.Phase}}{{with .Requests}} <span class="note">({{len .}} waiting for you)</span>{{end}}</td></tr>
+{{end}}</tbody>
+</table></div>{{end}}
+
+{{define "runs"}}{{template "head" .}}{{template "nav"}}
+{{with .Data}}{{$v := .}}<nav aria-label="Agents">{{range .Agents}}<a href="/runs?agent={{.Name}}"{{if eq .Name $v.Agent}} aria-current="page"{{end}}>{{.DisplayName}}</a> {{end}}</nav>
+<nav aria-label="Status"><a href="/runs?agent={{.Agent}}"{{if not .Status}} aria-current="page"{{end}}>All</a> {{range .Statuses}}<a href="/runs?agent={{$v.Agent}}&amp;status={{.}}"{{if eq (print .) $v.Status}} aria-current="page"{{end}}>{{if eq (print .) "runnable"}}unfinished{{else}}{{.}}{{end}}</a> {{end}}</nav>
+{{if .Runs}}{{template "runtable" .Runs}}{{else}}<p>No runs.</p>{{end}}
+{{if .Next}}<p><a href="/runs?agent={{.Agent}}{{with .Status}}&amp;status={{.}}{{end}}&amp;after={{.Next}}">Older</a></p>
+{{end}}{{end}}{{template "foot" .}}{{end}}
+
+{{define "run"}}{{template "head" .}}{{template "nav"}}
+{{with .Data}}{{$run := .Run}}<dl>
+<dt>Agent</dt><dd><a href="/runs?agent={{.Agent}}">{{.Agent}}</a></dd>
+<dt>Status</dt><dd>{{.Phase}}{{with .Reason.Code}} ({{.}}){{end}}</dd>
+{{with .State}}<dt>Now in</dt><dd>{{.Name}}</dd>
+{{end}}<dt>Started</dt><dd>{{stamp .CreatedAt}}</dd>
+<dt>Last activity</dt><dd>{{stamp .LastActivity}}</dd>
+<dt>Run</dt><dd><code>{{.Run}}</code></dd>
+</dl>
+{{with .Requests}}<h2>Waiting for you</h2>
+<ul>{{range .}}<li><a href="/requests/{{.ID}}">{{.Title}}</a></li>
+{{end}}</ul>
+{{end}}{{with .Artifacts}}<h2>Files</h2>
+<ul>{{range .}}<li><a href="/runs/{{$run}}/artifacts/{{.Digest}}?name={{.Name}}" download>{{.Name}}</a> <span class="note">{{size .Size}}</span></li>
+{{end}}</ul>
+{{end}}{{end}}{{template "foot" .}}{{end}}

@@ -56,7 +56,7 @@ Contents:
 | `Controller.Activate(ctx, ActivationInput)` | exists ([ADR 0007](adr/0007-agent-types-and-the-run-controller.md)) | Run a claimed run up to `MaxSteps` steps, or to its end. |
 | `ControlPlane.RequestCancel(ctx, run, cause)`, `Reader.CancelRequest(run)` | exists ([ADR 0024](adr/0024-the-external-contract.md), item 6) | Stop a run, whoever is executing it (below). |
 | `agent.Status(ctx, reader, run)`, `agent.InstanceStatus(ctx, reader, instance)`, `Reader.Runs(ctx, instance, RunQuery)` | exists ([ADR 0024](adr/0024-the-external-contract.md), item 7) | A run's or an instance's derived status, and an instance's runs paged: section 2. |
-| `agent.FindRequest`, `agent.CheckResponse`, `agent.RunRequests`, `agent.OpenRequests`, `Reader.RunByTrigger(ctx, instance, triggerID)` | exists ([ADR 0030](adr/0030-requests-responses-and-display-blocks.md)) | Read a request, check a response, and find open requests; a request is open until a run exists for its ID as the trigger ID: section 4. |
+| `agent.FindRequest`, `agent.CheckResponse`, `agent.RunRequests`, `agent.ScanRequests`, `agent.OpenRequests`, `Reader.RunByTrigger(ctx, instance, triggerID)` | exists ([ADR 0030](adr/0030-requests-responses-and-display-blocks.md)) | Read a request, check a response, and find open requests; a request is open until a run exists for its ID as the trigger ID: section 4. |
 
 `ActivationInput` (exists) carries:
 
@@ -667,6 +667,20 @@ instance's runs exactly as `Runs` does and returns
 query's `After`, set even when the page had no open requests). A
 `request_opened` telemetry event (`request`, `request_kind`, `handler`;
 the title in `detail`, through the redactor) is a hint to refresh.
+`agent.ScanRequests(ctx, reader, run, fn)` gives `RunRequests`' answer
+one request at a time, for a host that keeps less than the whole.
+
+Two optional store interfaces serve such a host (ADR 0032, item 19),
+found by type assertion. The memory and file stores implement them;
+Postgres and the wire form do not:
+
+- `store.RunLister`: `RunsByPrefix(ctx, prefix, types, query)` pages the
+  runs of every instance whose ID starts with `prefix`, ordered and
+  paged as `Runs` is, and `RunIDs(ctx)` returns every run's ID;
+- `store.RecordScanner`: `ScanEntries(ctx, run, after, fn)` gives
+  `Entries`' answer one entry at a time. `agent.ScanRequests` and
+  `agent.Status` use it when the store has it, and otherwise read the
+  record whole.
 
 **Headless hosts** (planned, #34) will declare it when configured. Until
 the in-run wait exists, a host with nobody to answer leaves requests
@@ -760,12 +774,27 @@ bundle.Bundle{
   twice (as agents, handlers or both), a configuration that is not JSON
   and a bad title; `bundle.Register` also refuses a bundle name or type name
   two bundles share.
-- **Planned (#32 PR B2):** an optional **renderer**,
-  `func(bundle.RendererEnv) http.Handler`, that draws the module's
-  requests better than the generic pages do, mounted under
-  `/agents/<bundle name>/` behind the host's session, given a
-  `store.Reader`, a `Respond` function and the operator's name, never a
-  directory.
+- Its **renderer** (optional), `Renderer func(bundle.RendererEnv)
+  http.Handler`, draws the module's own pages, which the app host serves
+  under `/agents/<bundle name>/` behind its sign-in and request checks.
+  Every request can be answered on the generic pages without one. The
+  environment has a `store.Reader`, the bundle's configured agents, the
+  mount's path, the session's operator name and CSRF token, and
+  `Respond(r, bundle.Answer{Request, Operator, Value})`, never a
+  directory or a credential. What a renderer must know:
+  - `Respond` works only while the renderer handles `r`, and only for a
+    method other than GET and HEAD, whose requests carry the CSRF token
+    (a urlencoded form's field `csrf`, or the `X-CSRF-Token` header) in a
+    body of at most 4 MiB. Its errors are the `bundle.Err...` values.
+  - A request keeps its whole path, has no `Cookie` or `Authorization`
+    header, and never has an empty or dot segment or an escaped
+    separator in its path.
+  - The host's security headers stand whatever the renderer sets, so its
+    scripts and styles are files of its own, under its mount, never
+    inline.
+  - It must return when its request's context ends, or it holds up the
+    host's stop. A panic is a 500, or a connection cut short once the
+    response has begun.
 
 Everything a host reads is a public package of the module, and nothing
 a consumer needs is under `internal/`. `cmd/<agent>` is a thin `main`
@@ -773,7 +802,7 @@ over the standalone host. A host that wants the agent's data for a
 richer view reads it through the module's public packages over
 `store.Reader`. Answers still go through requests.
 
-## 6. The app process (exists, `apphost`, ADR 0032; request and run pages are #32 PR B2)
+## 6. The app process (exists, `apphost`, ADR 0032)
 
 The macOS app (or any launcher) starts one host executable, which has
 agent bundles linked in. Its `main` is
@@ -788,15 +817,32 @@ agent bundles linked in. Its `main` is
 | Logs | stderr. |
 | Health | `GET /healthz`, no session needed: `{"version", "store": "ok" \| "unavailable" \| "unconfigured"}` (`unconfigured` until first-run setup completes; `unavailable` once the store has not answered for 10 seconds). It never waits on the store. |
 | Browser sign-in | Open `<url>auth/session?token=<token>`: a launcher that set the token builds it from the ready line's `url`, percent-encoding the token as a query value, and a host that drew its own writes it to stderr. It sets a per-port session cookie and redirects to `/`. The link stays valid, so it can reopen the UI. |
-| Control calls | `/api/...` with `Authorization: Bearer <token>`. Built: `GET /api/agents` (`{"agents": [{"name", "display_name", "agent_type", "bundle", "namespace", "inbox", "outputs"}]}`; 503 before setup). Errors are `{"error"}`. |
+| Control calls | `/api/...` with `Authorization: Bearer <token>`: the routes below. |
 | Stop | SIGTERM (or SIGINT). The host stops at the next step boundary; requests in progress get 3 seconds, then their connections are closed. An output still being copied is finished at the next start. Wait at least 5 seconds before SIGKILL. |
 | First run | Setup in the browser: model provider, model, key and agents. The key is kept in the user's configuration folder, never in the workspace. |
 
 The host runs every linked agent type over one store. Each type has its
 own namespace, trigger, inbox and configuration under the workspace. It
-serves the setup page and a home page with the agents and their folders;
-generic request and run pages, their `/api/` routes and each bundle's
-renderer are #32 PR B2.
+serves setup, the agents and their folders, what waits for a person, each
+agent's runs with their files, a page for each request with a form drawn
+from its response schema, and each bundle's renderer.
+
+**The `/api/` routes.** Errors are `{"error"}`; every route but health is
+503 before setup. A run or request of no configured agent is 404, as an
+unknown one is.
+
+| Route | Answer |
+|---|---|
+| `GET /api/agents` | `{"agents": [{"name", "display_name", "agent_type", "bundle", "namespace", "inbox", "outputs", "pages"}]}`, `pages` the path of the bundle's renderer, absent without one. |
+| `GET /api/runs?agent=NAME` | `{"runs", "more", "next"}`, newest first, each run as the next route gives it. Optional `status` (`runnable`, `succeeded`, `failed`, `cancelled`), `limit` (25 by default, at most 100) and `after` (the last page's `next`). |
+| `GET /api/runs/{run}` | The run's status (section 2), with `agent` and `input`, its file's name. A host that knows the run's ID, from an answer or as `<agent>.sha256-<hex>` of a file, needs no list. |
+| `GET /api/runs/{run}/artifacts/{digest}` | A file the run published, as a download: `application/octet-stream` whatever type the agent gave it. Optional `name`, which of the names the run published that content under (the first by default); one it did not is not found. A connection that ends before `Content-Length` bytes means the file could not be read whole. A `HEAD` answers from the run's record, without reading the content, so only a `GET` says it can be read. |
+| `GET /api/requests` | `{"requests", "total", "more", "complete"}`, the open requests of every agent, oldest first, without their bodies. Optional `limit` (50, at most 100) and `after` (a request ID). `complete` is false while the host is still reading the runs there were when it started, or cannot read one. |
+| `GET /api/requests/{request}` | The request (section 4), with `agent`, `answered_by` (the run that acts on its answer, empty while it is open) and `answerable` (false when the program no longer has its handler, or a run of another type took the request's ID). |
+| `POST /api/requests/{request}/response` | Takes `{"value", "operator"}` as `application/json`, `operator` optional with a bearer token. 202 `{"run", "created"}` once the answer is recorded: `run` will act on it, and `created` is false if the request was answered before. 409: the agent is still at work on the item, so try again. 413: the value is over 1 MiB. 422: the schema refuses it. 503: the app is closing, or cannot say whether the answer was recorded, so read the request again first. |
+
+An answer is recorded, not yet acted on, when the response arrives:
+follow its `run`. Nothing is lost if the host stops then.
 
 **What the server defends against.** Pages of other sites in the same
 browser, and other processes that can reach loopback: every request must
@@ -813,8 +859,10 @@ session cookie. The app host is for a person's own computer.
 The host the process runs can also be opened in process:
 `standalone.OpenWorkspace(ctx, standalone.AppProgram{Bundles: ...}, dir,
 stderr)` returns a `*standalone.Workspace` (`Run`, `Submit`, `Respond`,
-`Agents`, `Store`, `Close`), and `ErrNotConfigured` when the workspace
-has no configuration yet. `SetupWorkspace` makes one and returns the
+`Accept`, `Agents`, `Runs`, `Status`, `Request`, `OpenRequests`, `Store`,
+`Close`), and `ErrNotConfigured` when the workspace has no configuration
+yet. `Respond` runs the handler to its end; `Accept` records the answer
+and returns, and `Run` acts on it. `SetupWorkspace` makes one and returns the
 workspace open (`AppProgram.Setup` lists what it can offer): the key goes
 to `<user config dir>/maestro-agents/workspace-….json`, owner-only, and
 the configuration is published only once the workspace has opened, never

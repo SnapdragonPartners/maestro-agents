@@ -63,8 +63,10 @@ type process struct {
 	// writeTimeout is the constant but in tests.
 	writeTimeout time.Duration
 	work         sync.WaitGroup
-	mu           sync.Mutex
-	state        state
+	// answers are the answers being recorded.
+	answers sync.WaitGroup
+	mu      sync.Mutex
+	state   state
 }
 
 // newProcess opens a configured workspace and builds the server; a
@@ -108,6 +110,8 @@ func (h *process) url() string { return "http://" + h.ln.Addr().String() + "/" }
 // process's context. It reports false when the process is stopping or has
 // one already: the workspace stays the caller's to close.
 func (h *process) install(ws *standalone.Workspace) bool {
+	// Before the lock: it is the bundles' code.
+	mounts := h.srv.renderers(ws)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.state != stateSetup {
@@ -115,6 +119,7 @@ func (h *process) install(ws *standalone.Workspace) bool {
 	}
 	h.state = stateRunning
 	h.healthy.Store(time.Now().UnixNano()) // it just opened
+	h.srv.mounts.Store(&mounts)
 	h.ws.Store(ws)
 	h.work.Go(func() {
 		code, err := ws.Run(h.runCtx)
@@ -211,6 +216,7 @@ func (h *process) stop(ctx context.Context, hs *http.Server, endRequests context
 		_ = hs.Close()
 	}
 	inflight.closeAndWait()
+	h.answers.Wait()
 	// The health check is joined too. A read of its that is stuck waits for
 	// the store's lock or holds it, and Close needs that lock itself, so not
 	// joining it would end no stop sooner.

@@ -3,14 +3,20 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{{.Title}}</title>
+{{if .Refresh}}<meta http-equiv="refresh" content="5">
+{{end}}<title>{{.Title}}</title>
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
 <main>
 <h1>{{.Title}}</h1>
 {{end}}
+{{define "nav"}}<nav><a href="/">Agents</a> <a href="/requests">Waiting for you</a> <a href="/runs">Runs</a></nav>
+{{end}}
 {{define "foot"}}</main>
 </body>
 </html>
 {{end}}
+{{define "error"}}{{template "head" .}}{{template "nav"}}
+<p class="error" role="alert">{{.Data}}</p>
+{{template "foot" .}}{{end}}

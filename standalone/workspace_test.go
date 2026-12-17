@@ -50,6 +50,14 @@ func (w *wsAgent) typ(name string) *agent.Type[struct{}] {
 	}
 }
 
+// quiet is typ without the request kinds it declares, for a program that has
+// lost the handler.
+func (w *wsAgent) quiet(name string) *agent.Type[struct{}] {
+	t := w.typ(name)
+	t.Requests = nil
+	return t
+}
+
 func (w *wsAgent) read(ctx context.Context, env *agent.Env, d struct{}) (agent.Transition[struct{}], error) {
 	rc, _, err := env.OpenInput(ctx)
 	if err != nil {

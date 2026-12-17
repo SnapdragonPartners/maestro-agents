@@ -53,6 +53,11 @@ type host struct {
 	now    func() time.Time
 	// submitted holds the program's submitted agent types (ADR 0021).
 	submitted map[string]bool
+	// requests indexes the app host's open requests, and wake, holding one
+	// pending wake, starts its watch's next pass at once (ADR 0032, items
+	// 20 and 21); nil for ADR 0017's host.
+	requests *requestIndex
+	wake     chan struct{}
 	// locks serializes activations per instance in the process.
 	locks instanceLocks
 	// appPrincipal and appConcurrency are the app host's shared settings.
@@ -112,8 +117,10 @@ func (h *host) makeRun(ctx context.Context, t *store.Trigger, runID, agentType s
 		TriggerID: t.ID, TriggerKind: t.Kind, Trigger: t.Payload,
 	})
 	if err != nil {
+		h.requests.unsure(t.ID) // it may have been made
 		return store.Run{}, fmt.Errorf("create run: %w", err)
 	}
+	h.requests.answered(t.Instance, t.ID)
 	if err := h.st.RemoveTrigger(ctx, t.Instance, t.ID); err != nil {
 		return store.Run{}, fmt.Errorf("remove trigger: %w", err)
 	}
@@ -141,6 +148,7 @@ func (h *host) activate(ctx context.Context, run *store.Run) *result {
 		// Every caller checks serves first; this is the second check.
 		return h.afterError(dctx, run, fmt.Errorf("%w: run %s", errAnotherConfiguration, run.ID), nil)
 	}
+	defer h.activating(ctx, run.ID)()
 	own, err := h.st.Claim(dctx, run.Instance, h.owner, leaseDuration)
 	if err != nil {
 		return h.afterError(dctx, run, fmt.Errorf("claim: %w", err), nil)

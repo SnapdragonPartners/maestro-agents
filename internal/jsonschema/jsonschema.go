@@ -339,9 +339,11 @@ type Problem struct {
 	Message string
 }
 
-// ValidationError lists every problem Validate found, in a stable order.
+// ValidationError lists the problems found, in a stable order: every one,
+// unless Truncated says ValidateUpTo stopped looking at its limit.
 type ValidationError struct {
-	Problems []Problem
+	Problems  []Problem
+	Truncated bool
 }
 
 // String is the problem as Error lists it: its location, "(root)" for
@@ -349,9 +351,12 @@ type ValidationError struct {
 func (p Problem) String() string { return display(p.Pointer) + ": " + p.Message }
 
 func (e *ValidationError) Error() string {
-	parts := make([]string, len(e.Problems))
-	for i, p := range e.Problems {
-		parts[i] = p.String()
+	parts := make([]string, 0, len(e.Problems)+1)
+	for _, p := range e.Problems {
+		parts = append(parts, p.String())
+	}
+	if e.Truncated {
+		parts = append(parts, "and perhaps more")
 	}
 	return strings.Join(parts, "; ")
 }
@@ -360,22 +365,66 @@ func (e *ValidationError) Error() string {
 // an error; one the schema rejects returns a *ValidationError listing
 // every problem.
 func (s *Schema) Validate(raw json.RawMessage) error {
+	return s.ValidateUpTo(raw, 0)
+}
+
+// ValidateUpTo is Validate for a value nobody vouches for: it stops
+// looking once the problems found come to limit bytes of text (0 is no
+// limit). Every item of a long array can repeat a message as long as the
+// schema, so listing them all can take the product of the two in memory.
+func (s *Schema) ValidateUpTo(raw json.RawMessage, limit int) error {
 	v, err := decode(raw)
 	if err != nil {
 		return err
 	}
-	var probs []Problem
-	s.root.validate(v, "", &probs)
-	if len(probs) > 0 {
-		return &ValidationError{Problems: probs}
+	probs := problems{limit: limit}
+	s.root.validate(v, nil, &probs)
+	if len(probs.list) > 0 {
+		return &ValidationError{Problems: probs.list, Truncated: probs.full()}
 	}
 	return nil
 }
 
-func (n *node) validate(v any, at string, probs *[]Problem) {
-	add := func(format string, args ...any) {
-		*probs = append(*probs, Problem{Pointer: at, Message: fmt.Sprintf(format, args...)})
+// problems collects what a validation finds, up to limit bytes of text if
+// limit is positive.
+type problems struct {
+	list  []Problem
+	size  int
+	limit int
+}
+
+func (ps *problems) full() bool { return ps.limit > 0 && ps.size >= ps.limit }
+
+func (ps *problems) add(at *path, format string, args ...any) {
+	if ps.full() {
+		return
 	}
+	p := Problem{Pointer: at.pointer(), Message: fmt.Sprintf(format, args...)}
+	ps.list = append(ps.list, p)
+	ps.size += len(p.Pointer) + len(p.Message)
+}
+
+// path is where a validation is: a token under its parent, nil for the
+// whole value. The pointer is written out only for a problem.
+type path struct {
+	parent *path
+	token  string
+}
+
+func (p *path) pointer() string {
+	var tokens []string
+	for ; p != nil; p = p.parent {
+		tokens = append(tokens, "/"+escape(p.token))
+	}
+	slices.Reverse(tokens)
+	return strings.Join(tokens, "")
+}
+
+func (n *node) validate(v any, at *path, probs *problems) {
+	if probs.full() {
+		return
+	}
+	add := func(format string, args ...any) { probs.add(at, format, args...) }
 	if n.boolean != nil {
 		if !*n.boolean {
 			add("no value is allowed here")
@@ -437,7 +486,7 @@ func (n *node) validateString(x string, add func(string, ...any)) {
 	}
 }
 
-func (n *node) validateArray(x []any, at string, add func(string, ...any), probs *[]Problem) {
+func (n *node) validateArray(x []any, at *path, add func(string, ...any), probs *problems) {
 	if n.minItems != nil && len(x) < *n.minItems {
 		add("must have at least %d items", *n.minItems)
 	}
@@ -446,24 +495,30 @@ func (n *node) validateArray(x []any, at string, add func(string, ...any), probs
 	}
 	if n.items != nil {
 		for i, e := range x {
-			n.items.validate(e, fmt.Sprintf("%s/%d", at, i), probs)
+			if probs.full() {
+				return
+			}
+			n.items.validate(e, &path{at, strconv.Itoa(i)}, probs)
 		}
 	}
 }
 
-func (n *node) validateObject(x map[string]any, at string, add func(string, ...any), probs *[]Problem) {
+func (n *node) validateObject(x map[string]any, at *path, add func(string, ...any), probs *problems) {
 	for _, r := range n.required {
 		if _, ok := x[r]; !ok {
 			add("missing required property %q", r)
 		}
 	}
 	for _, k := range sortedKeys(x) {
-		child := at + "/" + escape(k)
+		if probs.full() {
+			return
+		}
+		child := &path{at, k}
 		if p, ok := n.properties[k]; ok {
 			p.validate(x[k], child, probs)
 		} else if n.additional != nil {
 			if n.additional.boolean != nil && !*n.additional.boolean {
-				*probs = append(*probs, Problem{Pointer: child, Message: "is not an allowed property"})
+				probs.add(child, "is not an allowed property")
 				continue
 			}
 			n.additional.validate(x[k], child, probs)

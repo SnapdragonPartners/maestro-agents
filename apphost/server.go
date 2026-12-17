@@ -2,6 +2,7 @@ package apphost
 
 import (
 	"bytes"
+	"cmp"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
+	"unicode/utf8"
 
 	"github.com/SnapdragonPartners/maestro-agents/standalone"
 )
@@ -25,8 +28,16 @@ var templateFS embed.FS
 //go:embed static/style.css
 var styleCSS []byte
 
-// maxBody bounds a request's body.
-const maxBody = 64 << 10
+// maxBody bounds a request's body, and maxAnswerBody one that carries an
+// answer: URL encoding can triple a value, so whatever fits maxValue fits.
+const (
+	maxBody       = 64 << 10
+	maxAnswerBody = 4 << 20
+)
+
+// maxPage bounds a page made in memory, whatever made it long: what it
+// shows is an agent's.
+const maxPage = 16 << 20
 
 // policy is who a route answers.
 type policy int
@@ -40,13 +51,18 @@ const (
 	policyAPI
 )
 
-// route is one path of the server: who it answers and how. GET also
-// serves HEAD unless noHead. The table is the only way to register a
+// route is one path of the server: who it answers and how. A path's
+// segments in braces are parameters (idSegment). GET also serves HEAD
+// unless noHead. The table is the only way to register a
 // handler, so none exists without a policy.
 type route struct {
 	get, post handler
+	// mount is a bundle's renderer's: every method, and every path under it.
+	mount handler
 	// form is what a page's POST body must hold, beside its CSRF token.
-	form   formSpec
+	form formSpec
+	// body bounds the request's body: maxBody for zero.
+	body   int64
 	policy policy
 	noHead bool
 }
@@ -60,6 +76,8 @@ type request struct {
 	*http.Request
 	sess *session
 	form url.Values
+	// ids are the path's parameters.
+	ids map[string]string
 }
 
 // server answers the process's HTTP requests.
@@ -67,8 +85,11 @@ type server struct {
 	h      *process
 	pages  *template.Template
 	routes map[string]route
-	hosts  []string
+	// mounts are the bundles' renderers, by bundle, once there is a
+	// workspace.
+	mounts atomic.Pointer[map[string]*renderer]
 	token  string
+	hosts  []string
 	// options are what setup offers, in a process that started in setup.
 	options  standalone.SetupOptions
 	sessions sessions
@@ -80,7 +101,7 @@ func newServer(h *process, token, addr string) (*server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the address %q: %w", addr, err)
 	}
-	pages, err := template.ParseFS(templateFS, "templates/*.html")
+	pages, err := template.New("pages").Funcs(template.FuncMap{"stamp": stamp, "size": sizeOf, "noAnswer": func() string { return noAnswer }}).ParseFS(templateFS, "templates/*.html")
 	if err != nil {
 		return nil, fmt.Errorf("templates: %w", err)
 	}
@@ -96,11 +117,27 @@ func newServer(h *process, token, addr string) (*server, error) {
 	s.routes = map[string]route{
 		"/healthz":          {policy: policyPublic, get: s.healthz},
 		"/static/style.css": {policy: policyPublic, get: s.style},
+		mountPath:           {policy: policyPage, mount: s.renderBundle, body: maxAnswerBody},
 		// A sign-in opens a session, so a HEAD must not.
 		"/auth/session": {policy: policyPublic, get: s.signIn, noHead: true},
 		"/":             {policy: policyPage, get: s.home},
 		"/setup":        {policy: policyPage, get: s.setupPage, post: s.setupSubmit, form: formSpec{one: []string{fieldProvider, fieldModel, fieldKey}, many: []string{fieldAgent}}},
-		"/api/agents":   {policy: policyAPI, get: s.apiAgents},
+		"/requests":     {policy: policyPage, get: s.requestsPage},
+		"/requests/{request}": {
+			policy: policyPage, get: s.requestPage, post: s.requestSubmit, body: maxAnswerBody,
+			form: formSpec{one: []string{fieldOperator}, prefix: fieldValue},
+		},
+		"/runs":                          {policy: policyPage, get: s.runsPage},
+		"/runs/{run}":                    {policy: policyPage, get: s.runPage},
+		"/runs/{run}/artifacts/{digest}": {policy: policyPage, get: s.download},
+
+		"/api/agents":                        {policy: policyAPI, get: s.apiAgents},
+		"/api/requests":                      {policy: policyAPI, get: s.apiRequests},
+		"/api/requests/{request}":            {policy: policyAPI, get: s.apiRequest},
+		"/api/requests/{request}/response":   {policy: policyAPI, post: s.apiRespond, body: maxAnswerBody},
+		"/api/runs":                          {policy: policyAPI, get: s.apiRuns},
+		"/api/runs/{run}":                    {policy: policyAPI, get: s.apiRun},
+		"/api/runs/{run}/artifacts/{digest}": {policy: policyAPI, get: s.download},
 	}
 	return s, nil
 }
@@ -131,7 +168,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, hr *http.Request) {
 		return
 	}
 	path, _, _ := strings.Cut(hr.RequestURI, "?")
-	rt, ok := s.routes[path]
+	rt, ids, ok := s.route(path)
 	if !ok {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
@@ -142,8 +179,8 @@ func (s *server) ServeHTTP(w http.ResponseWriter, hr *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	hr.Body = http.MaxBytesReader(w, hr.Body, maxBody)
-	r := &request{Request: hr}
+	hr.Body = http.MaxBytesReader(w, hr.Body, cmp.Or(rt.body, maxBody))
+	r := &request{Request: hr, ids: ids}
 	if err := s.check(&rt, r); err != nil {
 		s.refuse(w, rt.policy, err)
 		return
@@ -151,8 +188,76 @@ func (s *server) ServeHTTP(w http.ResponseWriter, hr *http.Request) {
 	handle(w, r)
 }
 
+// route finds a path's route and the path's parameters. A path is matched
+// as it was sent, segment by segment and never decoded, so no spelling of
+// one is another.
+func (s *server) route(path string) (route, map[string]string, bool) {
+	if strings.Contains(path, "{") {
+		return route{}, nil, false // a pattern is no path
+	}
+	if rt, ok := s.routes[path]; ok {
+		return rt, nil, true
+	}
+	if name, ok := mounted(path); ok {
+		return s.routes[mountPath], map[string]string{"bundle": name}, true
+	}
+	segs := strings.Split(path, "/")
+	for pattern, rt := range s.routes {
+		if rt.mount != nil {
+			continue // matched above, or refused
+		}
+		if ids, ok := matchPath(strings.Split(pattern, "/"), segs); ok {
+			return rt, ids, true
+		}
+	}
+	return route{}, nil, false
+}
+
+// matchPath matches a path's segments against a pattern's. No two patterns
+// match one path.
+func matchPath(pattern, path []string) (map[string]string, bool) {
+	if len(pattern) != len(path) {
+		return nil, false
+	}
+	ids := map[string]string{}
+	for i, p := range pattern {
+		name, param := strings.CutPrefix(p, "{")
+		switch {
+		case !param && p != path[i]:
+			return nil, false
+		case param:
+			if !idSegment(path[i]) {
+				return nil, false
+			}
+			ids[strings.TrimSuffix(name, "}")] = path[i]
+		}
+	}
+	return ids, true
+}
+
+// idSegment reports whether a path segment can be an ID the app host makes:
+// 1 to 255 bytes of letters, digits, '.', '_' and '-', and not a dot
+// segment.
+func idSegment(s string) bool {
+	if s == "" || len(s) > 255 || s == "." || s == ".." {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '.' && c != '_' && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
 func (rt *route) forMethod(m string) handler {
 	switch {
+	case rt.mount != nil:
+		if slices.Contains(mountMethods(), m) {
+			return rt.mount
+		}
+		return nil
 	case m == http.MethodGet, m == http.MethodHead && !rt.noHead:
 		return rt.get
 	case m == http.MethodPost:
@@ -161,7 +266,17 @@ func (rt *route) forMethod(m string) handler {
 	return nil
 }
 
+// mountMethods are the methods a renderer may be asked.
+func mountMethods() []string {
+	return []string{http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete}
+}
+
+func unsafeMethod(m string) bool { return m != http.MethodGet && m != http.MethodHead }
+
 func (rt *route) allow() string {
+	if rt.mount != nil {
+		return strings.Join(mountMethods(), ", ")
+	}
 	var m []string
 	if rt.get != nil {
 		m = append(m, http.MethodGet)
@@ -177,7 +292,7 @@ func (rt *route) allow() string {
 
 // check applies a route's policy.
 func (s *server) check(rt *route, r *request) error {
-	unsafe := r.Method != http.MethodGet && r.Method != http.MethodHead
+	unsafe := unsafeMethod(r.Method)
 	switch rt.policy {
 	case policyPublic:
 		if unsafe {
@@ -226,6 +341,13 @@ func (rt *route) checkUnsafe(r *request) error {
 		}
 		return nil
 	}
+	if rt.mount != nil {
+		t, err := formToken(r.Request)
+		if err == nil && !same(t, r.sess.csrf) {
+			err = &refusal{"the form has expired: reload the page", http.StatusForbidden}
+		}
+		return err
+	}
 	var err error
 	if r.form, err = rt.form.read(r.Request); err != nil {
 		return err
@@ -255,9 +377,13 @@ func (s *server) refuse(w http.ResponseWriter, p policy, err error) {
 // fieldCSRF is the form field of a session's CSRF token.
 const fieldCSRF = "csrf"
 
-// formSpec names a form's fields: those given exactly once, and those
-// that may repeat.
-type formSpec struct{ one, many []string }
+// formSpec names a form's fields: those given exactly once, those that may
+// repeat, and the prefix of those given once or not at all, which the
+// handler judges.
+type formSpec struct {
+	prefix    string
+	one, many []string
+}
 
 // read parses a form from the request's body alone: never the URL's
 // query, which FormValue would merge in, so a key or token there counts
@@ -282,18 +408,29 @@ func (f *formSpec) read(r *http.Request) (url.Values, error) {
 	if err != nil {
 		return nil, &refusal{"the form does not parse", http.StatusBadRequest}
 	}
+	if err = f.check(form); err != nil {
+		return nil, err
+	}
+	return form, nil
+}
+
+func (f *formSpec) check(form url.Values) error {
 	for name, values := range form {
-		once := name == fieldCSRF || slices.Contains(f.one, name)
+		once := name == fieldCSRF || slices.Contains(f.one, name) || f.prefix != "" && strings.HasPrefix(name, f.prefix)
+		// json.Marshal would replace what is not UTF-8 and change an answer.
+		if !utf8.ValidString(name) || slices.ContainsFunc(values, func(v string) bool { return !utf8.ValidString(v) }) {
+			return &refusal{"the form is not UTF-8", http.StatusBadRequest}
+		}
 		if !once && !slices.Contains(f.many, name) || once && len(values) != 1 {
-			return nil, &refusal{"the form has an unknown or repeated field", http.StatusBadRequest}
+			return &refusal{"the form has an unknown or repeated field", http.StatusBadRequest}
 		}
 	}
 	for _, name := range append([]string{fieldCSRF}, f.one...) {
 		if !form.Has(name) {
-			return nil, &refusal{"the form is missing a field", http.StatusBadRequest}
+			return &refusal{"the form is missing a field", http.StatusBadRequest}
 		}
 	}
-	return form, nil
+	return nil
 }
 
 // view is a page's data.
@@ -301,11 +438,22 @@ type view struct {
 	Data  any
 	Title string
 	CSRF  string
+	// Refresh reloads the page every few seconds: never one with a form.
+	Refresh bool
 }
 
 func (s *server) render(w http.ResponseWriter, status int, name string, v *view) {
-	var b bytes.Buffer
-	if err := s.pages.ExecuteTemplate(&b, name, v); err != nil {
+	b, err := s.draw(name, v)
+	s.send(w, status, name, b, err)
+}
+
+// send answers with a page draw made, or with why it could not.
+func (s *server) send(w http.ResponseWriter, status int, name string, b *pageBuffer, err error) {
+	if errors.Is(err, errLongPage) {
+		http.Error(w, "this page is too long to show; the same content is served under /api/", http.StatusInternalServerError)
+		return
+	}
+	if err != nil {
 		s.h.logger.Error("apphost: a page does not render", "page", name, "error", err)
 		http.Error(w, "the page could not be made", http.StatusInternalServerError)
 		return
@@ -313,6 +461,27 @@ func (s *server) render(w http.ResponseWriter, status int, name string, v *view)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	_, _ = w.Write(b.Bytes())
+}
+
+// draw makes a page in memory; errLongPage is one past maxPage.
+func (s *server) draw(name string, v *view) (*pageBuffer, error) {
+	b := &pageBuffer{max: maxPage}
+	return b, s.pages.ExecuteTemplate(b, name, v) //nolint:wrapcheck // render logs it
+}
+
+var errLongPage = errors.New("the page is too long")
+
+// pageBuffer is a page being made, of at most max bytes.
+type pageBuffer struct {
+	bytes.Buffer
+	max int
+}
+
+func (b *pageBuffer) Write(p []byte) (int, error) {
+	if b.Len()+len(p) > b.max {
+		return 0, errLongPage
+	}
+	return b.Buffer.Write(p) //nolint:wrapcheck // never fails
 }
 
 type apiError struct {
@@ -365,31 +534,31 @@ type agentView struct {
 	standalone.AgentInfo
 	Inbox   string `json:"inbox"`
 	Outputs string `json:"outputs"`
+	// Pages is the path of its bundle's own pages, if it has any.
+	Pages string `json:"pages,omitempty"`
 }
 
 func (s *server) agents(ws *standalone.Workspace) []agentView {
 	infos := ws.Agents()
+	var mounts map[string]*renderer
+	if m := s.mounts.Load(); m != nil {
+		mounts = *m
+	}
 	out := make([]agentView, 0, len(infos))
 	for _, a := range infos {
 		dir := filepath.Join(s.h.dir, a.DisplayName)
-		out = append(out, agentView{AgentInfo: a, Inbox: filepath.Join(dir, "Inbox"), Outputs: filepath.Join(dir, "Outputs")})
+		v := agentView{AgentInfo: a, Inbox: filepath.Join(dir, "Inbox"), Outputs: filepath.Join(dir, "Outputs")}
+		if mounts[a.Bundle] != nil {
+			v.Pages = "/agents/" + a.Bundle + "/"
+		}
+		out = append(out, v)
 	}
 	return out
 }
 
-func (s *server) home(w http.ResponseWriter, r *request) {
-	ws := s.h.ws.Load()
+func (s *server) apiAgents(w http.ResponseWriter, r *request) {
+	ws := s.workspace(w, r)
 	if ws == nil {
-		redirect(w, "/setup")
-		return
-	}
-	s.render(w, http.StatusOK, "home", &view{Title: "Agents", CSRF: r.sess.csrf, Data: s.agents(ws)})
-}
-
-func (s *server) apiAgents(w http.ResponseWriter, _ *request) {
-	ws := s.h.ws.Load()
-	if ws == nil {
-		s.json(w, http.StatusServiceUnavailable, apiError{"setup is not finished"})
 		return
 	}
 	s.json(w, http.StatusOK, struct {

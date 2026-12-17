@@ -1,10 +1,30 @@
-{{define "home"}}{{template "head" .}}
-<p>Drop a file into an agent's inbox and it starts work. What it makes appears in its outputs folder.</p>
-{{range .Data}}<section>
+{{define "home"}}{{template "head" .}}{{template "nav"}}
+<section>
+<h2>Waiting for you</h2>
+{{with .Data.Requests}}{{template "requestlist" .Requests}}
+{{if .More}}<p><a href="/requests">All {{.Total}} waiting</a></p>
+{{end}}{{template "incomplete" .Complete}}{{end}}</section>
+{{range .Data.Agents}}<section>
 <h2>{{.DisplayName}}</h2>
+{{with .Pages}}<p><a href="{{.}}">Open its own pages</a></p>
+{{end}}<p>Drop a file into the inbox and the agent starts work. What it makes appears in the outputs folder.</p>
 <dl>
 <dt>Inbox</dt><dd><code>{{.Inbox}}</code></dd>
 <dt>Outputs</dt><dd><code>{{.Outputs}}</code></dd>
 </dl>
-</section>
+{{if .Runs}}{{template "runtable" .Runs}}
+<p><a href="/runs?agent={{.Name}}">All runs</a></p>
+{{end}}</section>
 {{end}}{{template "foot" .}}{{end}}
+
+{{define "requestlist"}}{{if .}}<ul class="requests">
+{{range .}}<li><a href="/requests/{{.ID}}">{{.Title}}</a> <span class="note">{{.Agent}}, {{stamp .OpenedAt}}{{if not .Answerable}}, cannot be answered here{{end}}</span></li>
+{{end}}</ul>{{else}}<p>Nothing is waiting.</p>{{end}}{{end}}
+
+{{define "incomplete"}}{{if not .}}<p class="note">Still looking through earlier runs, so there may be more.</p>
+{{end}}{{end}}
+
+{{define "requests"}}{{template "head" .}}{{template "nav"}}
+{{with .Data}}{{template "requestlist" .Requests}}
+{{template "incomplete" .Complete}}{{with .Next}}<p><a href="/requests?after={{.}}">More</a></p>
+{{end}}{{end}}{{template "foot" .}}{{end}}

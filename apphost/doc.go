@@ -1,4 +1,4 @@
-// Package apphost is the app host's process (ADR 0032, items 13 to 18):
+// Package apphost is the app host's process (ADR 0032, items 13 to 22):
 // the executable a launcher such as the macOS app starts, which runs the
 // agents of the bundles linked into it over one workspace and serves
 // their pages on loopback. Its main is
@@ -14,4 +14,8 @@
 // can reach loopback. Every request passes one route table and its checks
 // (server.go), and nothing but /healthz, the static files and the sign-in
 // is answered without the token or a session.
+//
+// What the pages show, an agent wrote, perhaps from a document somebody
+// sent: the templates escape all of it, and a file it made is only ever a
+// download. Every answer to a request goes through process.answer.
 package apphost

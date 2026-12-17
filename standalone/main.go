@@ -520,7 +520,7 @@ func (h *host) runInput(ctx context.Context, path string) (Report, error) {
 	if err = h.locks.lock(ctx, in.instance); err != nil {
 		return Report{}, fmt.Errorf("waiting for instance %s: %w", in.instance, err)
 	}
-	defer h.locks.unlock(in.instance)
+	defer h.unlock(in.instance)
 	a, _ := h.agentOf(in.instance) // ADR 0017's host: its one agent
 	run, err := h.makeFileRun(dctx, in, agent.TriggerOneShot, a)
 	if err != nil {

@@ -662,3 +662,17 @@ func registryManifest(t testing.TB, d agent.Definition) agent.Manifest {
 	}
 	return m
 }
+
+// A response wrong in every row is refused without every mistake being
+// written out.
+func TestCheckResponseBoundsItsMistakes(t *testing.T) {
+	req := agent.Request{ID: "r.1.1", ResponseSchema: json.RawMessage(
+		`{"type":"array","items":{"enum":[` + strings.Repeat(`"abcdefgh",`, 4000) + `"z"]}}`)}
+	err := agent.CheckResponse(&req, json.RawMessage("["+strings.Repeat("1,", 16000)+"1]"))
+	if !errors.Is(err, agent.ErrInvalidResponse) {
+		t.Fatalf("CheckResponse = %v, want ErrInvalidResponse", err)
+	}
+	if n := len(err.Error()); n > 128<<10 {
+		t.Errorf("the error is %d bytes", n)
+	}
+}

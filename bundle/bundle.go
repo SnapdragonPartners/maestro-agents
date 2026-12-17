@@ -2,15 +2,16 @@
 // (ADR 0032, items 1 to 3; ADR 0024, item 14): a Bundle names the
 // module's agent types a host may configure as agents, with an optional
 // display title and default configuration for each, and the submitted
-// types that act on responses (handlers). It imports the agent package
-// and the standard library only, so a module's agent packages never
-// link a host.
+// types that act on responses (handlers) and, optionally, the module's own
+// pages. It imports the agent and store packages and the standard library
+// only, so a module's agent packages never link a host.
 package bundle
 
 import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"reflect"
 	"strings"
 	"unicode"
@@ -31,6 +32,12 @@ const MaxFolderNameBytes = 100
 
 // A Bundle is an agent module's exported value.
 type Bundle struct {
+	// Renderer is optional: it builds the bundle's own pages, which a host
+	// that has pages serves under /agents/<Name>/ behind its sign-in and
+	// request checks (ADR 0032, items 2 and 16). Every request can also be
+	// answered on the host's generic pages. The handler must return when
+	// its request's context ends, or it holds up the host's stop.
+	Renderer func(RendererEnv) http.Handler
 	// Name is the module's short name: 1 to MaxNameBytes bytes of
 	// [a-z0-9-], starting with a letter. A host mounts the bundle's
 	// pages under it and logs it.

@@ -128,9 +128,15 @@ func DecodeResponse(env *Env) (Response, error) {
 	return r, nil
 }
 
+// maxResponseMistakes is how many bytes of mistakes CheckResponse looks
+// for: a response comes from outside, and a schema can find one, as long
+// as its list of allowed values, in every row.
+const maxResponseMistakes = 16 << 10
+
 // CheckResponse checks a response value against its request's schema, the
 // authority on what may be answered. A host checks every response with it
-// before it submits the handler's run.
+// before it submits the handler's run. The error names a response's first
+// mistakes, not all of them when there are very many.
 func CheckResponse(req *Request, value json.RawMessage) error {
 	s, err := jsonschema.Compile(req.ResponseSchema)
 	if err != nil {
@@ -141,7 +147,7 @@ func CheckResponse(req *Request, value json.RawMessage) error {
 	if err := checkStrictJSON(value); err != nil {
 		return fmt.Errorf("%w: request %q: %w", ErrInvalidResponse, req.ID, err)
 	}
-	if err := s.Validate(value); err != nil {
+	if err := s.ValidateUpTo(value, maxResponseMistakes); err != nil {
 		return fmt.Errorf("%w: request %q: %w", ErrInvalidResponse, req.ID, err)
 	}
 	return nil
@@ -414,52 +420,79 @@ func FindRequest(ctx context.Context, r store.Reader, id string) (Request, error
 	if !ok {
 		return Request{}, fmt.Errorf("agent: request %q: %w (not a request ID)", id, store.ErrNotFound)
 	}
-	reqs, err := RunRequests(ctx, r, run)
-	if err != nil {
-		return Request{}, fmt.Errorf("agent: request %q: %w", id, err)
-	}
-	for i := range reqs {
-		if reqs[i].ID == id {
-			return reqs[i], nil
+	var found *Request
+	err := ScanRequests(ctx, r, run, func(req *Request) error {
+		if req.ID == id {
+			found = req
 		}
+		return nil
+	})
+	switch {
+	case err != nil:
+		return Request{}, fmt.Errorf("agent: request %q: %w", id, err)
+	case found == nil:
+		return Request{}, fmt.Errorf("agent: request %q: %w", id, store.ErrNotFound)
 	}
-	return Request{}, fmt.Errorf("agent: request %q: %w", id, store.ErrNotFound)
+	return *found, nil
 }
 
 // RunRequests returns every request a run opened, answered or not, in
 // record order, from its whole execution record. An unknown run returns
 // store.ErrNotFound.
 func RunRequests(ctx context.Context, r store.Reader, runID string) ([]Request, error) {
-	if _, err := r.Run(ctx, runID); err != nil {
-		return nil, fmt.Errorf("agent: requests of run %q: %w", runID, err)
-	}
-	es, err := r.Entries(ctx, runID, 0)
-	if err != nil {
-		return nil, fmt.Errorf("agent: requests of run %q: %w", runID, err)
-	}
-	out := make([]Request, 0, countEntries(es, EntryRequestOpened))
-	for i := range es {
-		if es[i].Kind != EntryRequestOpened {
-			continue
-		}
-		req, err := entryRequest(&es[i])
-		if err != nil {
-			return nil, fmt.Errorf("agent: requests of run %q: %w", runID, err)
-		}
-		out = append(out, req)
+	out := []Request{}
+	if err := ScanRequests(ctx, r, runID, func(req *Request) error {
+		out = append(out, *req)
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
 
-// countEntries counts the entries of a kind.
-func countEntries(es []store.Entry, kind string) int {
-	n := 0
+// ScanRequests calls fn with every request a run opened, answered or not,
+// in record order, and returns the first error, fn's unchanged. With a
+// store.RecordScanner it holds one at a time, for a caller that keeps less
+// than RunRequests returns: a run may open 100 of nearly 1 MiB. An unknown
+// run returns store.ErrNotFound.
+func ScanRequests(ctx context.Context, r store.Reader, runID string, fn func(*Request) error) error {
+	if _, err := r.Run(ctx, runID); err != nil {
+		return fmt.Errorf("agent: requests of run %q: %w", runID, err)
+	}
+	var ferr error
+	err := scanEntries(ctx, r, runID, 0, func(e store.Entry) error {
+		if e.Kind != EntryRequestOpened {
+			return nil
+		}
+		req, err := entryRequest(&e)
+		if err == nil {
+			ferr = fn(&req)
+			err = ferr
+		}
+		return err
+	})
+	if err != nil && ferr == nil {
+		return fmt.Errorf("agent: requests of run %q: %w", runID, err)
+	}
+	return ferr
+}
+
+// scanEntries calls fn with each entry of a run's record past after, one at a time from
+// a store that is a store.RecordScanner, so the record is never held whole.
+func scanEntries(ctx context.Context, r store.Reader, run string, after uint64, fn func(store.Entry) error) error {
+	if s, ok := r.(store.RecordScanner); ok {
+		return s.ScanEntries(ctx, run, after, fn) //nolint:wrapcheck // the caller names the run
+	}
+	es, err := r.Entries(ctx, run, after)
+	if err != nil {
+		return err //nolint:wrapcheck // the caller names the run
+	}
 	for i := range es {
-		if es[i].Kind == kind {
-			n++
+		if err := fn(es[i]); err != nil {
+			return err
 		}
 	}
-	return n
+	return nil
 }
 
 // RequestOpen reports whether a request is open: no run exists for its

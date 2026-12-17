@@ -225,27 +225,20 @@ func progress(ctx context.Context, r store.Reader, run *store.Run, st *RunStatus
 	if covered > 0 {
 		after = covered - 1
 	}
-	es, err := r.Entries(ctx, run.ID, after)
-	if err != nil {
-		return err //nolint:wrapcheck // the caller adds its context
-	}
-	started, err := foldEntries(es, st)
-	if err != nil {
+	f := newStatusFold(cs, covered, st)
+	if err := scanEntries(ctx, r, run.ID, after, f.add); err != nil {
 		return err
 	}
-	if err := publishedStatus(cs, es, covered, st); err != nil {
-		return err
-	}
-	if err := requestsStatus(ctx, r, run, cs, es, covered, st); err != nil {
+	if err := openRequests(ctx, r, run, f.requests, st); err != nil {
 		return err
 	}
 	var used Consumption
-	limits := started
+	limits := f.started
 	switch {
 	case cs != nil:
 		st.State = &StateStatus{Name: cs.State, Kind: cs.StateKind}
 		limits = &budgetsAt{budgets: cs.Budgets}
-		used = tailConsumption(cs, es, covered)
+		used = f.consumed()
 	case run.Status.Terminal() && len(run.Consumed) > 0:
 		if err := json.Unmarshal(run.Consumed, &used); err != nil {
 			return fmt.Errorf("decode consumption: %w", err)
@@ -279,68 +272,92 @@ func ownCheckpoint(ctx context.Context, r store.Reader, run *store.Run) (*checkp
 	return &s, cp.RecordSeq, nil
 }
 
-// foldEntries takes the step and last activity from the entries, and
-// returns the budgets of the run_started entry among them, nil if there is
-// none.
-func foldEntries(es []store.Entry, st *RunStatus) (*budgetsAt, error) {
-	var started *budgetsAt
-	for i := range es {
-		e := &es[i]
-		st.Step = max(st.Step, e.Step)
-		if e.At.After(st.LastActivity) {
-			st.LastActivity = e.At
-		}
-		if e.Kind == EntryRunStarted {
-			var rs RunStarted
-			if err := decode(e, &rs); err != nil {
-				return nil, fmt.Errorf("entry %d: %w", e.Seq, err)
-			}
-			started = &budgetsAt{budgets: rs.Budgets}
-		}
-	}
-	return started, nil
+// statusFold takes what a status shows from a record's entries, one at a
+// time, so a status never holds a record, whatever its entries carry.
+type statusFold struct {
+	st *RunStatus
+	cs *checkpointState
+	// started is the budgets of the run_started entry, nil if it was not
+	// among those read.
+	started *budgetsAt
+	// tail charges used as recovery charges the entries past the
+	// checkpoint (ADR 0009), and base is the checkpoint's consumption.
+	tail *tailFold
+	used *Consumption
+	// requests are the run's, open or not (ADR 0030): the checkpoint's,
+	// then the entries'.
+	requests []RequestStatus
+	base     Consumption
+	covered  uint64
+	refused  bool
 }
 
-// publishedStatus lists the run's publications (ADR 0029, item 5): the
-// checkpoint's and the entries after the one it covers, or every entry's
-// when the status read the whole record.
-func publishedStatus(cs *checkpointState, es []store.Entry, covered uint64, st *RunStatus) error {
-	if cs != nil {
-		st.Artifacts = append(st.Artifacts, cs.Published...)
+// newStatusFold starts from the run's checkpoint, which holds what the
+// entries up to the one it covers added; nil when the whole record is read.
+func newStatusFold(cs *checkpointState, covered uint64, st *RunStatus) *statusFold {
+	f := &statusFold{st: st, cs: cs, covered: covered}
+	if cs == nil {
+		return f
 	}
-	for i := range es {
-		e := &es[i]
-		if e.Kind != EntryArtifactPublished || (cs != nil && e.Seq <= covered) {
-			continue
-		}
-		var p ArtifactPublished
-		if err := decode(e, &p); err != nil {
+	st.Artifacts = append(st.Artifacts, cs.Published...)
+	f.requests = append(f.requests, cs.Requests...)
+	if cs.Consumed != nil {
+		f.base = cs.Consumed.clone()
+	}
+	used := f.base.clone()
+	f.used = &used
+	f.tail = &tailFold{used: f.used}
+	return f
+}
+
+func (f *statusFold) add(e store.Entry) error { //nolint:gocritic // hugeParam: store.RecordScanner's signature
+	f.st.Step = max(f.st.Step, e.Step)
+	if e.At.After(f.st.LastActivity) {
+		f.st.LastActivity = e.At
+	}
+	if e.Kind == EntryRunStarted {
+		var rs RunStarted
+		if err := decode(&e, &rs); err != nil {
 			return fmt.Errorf("entry %d: %w", e.Seq, err)
 		}
-		st.Artifacts = append(st.Artifacts, p.status())
+		f.started = &budgetsAt{budgets: rs.Budgets}
+	}
+	if f.cs != nil && e.Seq <= f.covered {
+		return nil
+	}
+	if f.tail != nil && !f.refused {
+		f.refused = f.tail.add(&e) != nil
+	}
+	switch e.Kind {
+	case EntryArtifactPublished:
+		var p ArtifactPublished
+		if err := decode(&e, &p); err != nil {
+			return fmt.Errorf("entry %d: %w", e.Seq, err)
+		}
+		f.st.Artifacts = append(f.st.Artifacts, p.status())
+	case EntryRequestOpened:
+		req, err := entryRequest(&e)
+		if err != nil {
+			return err
+		}
+		f.requests = append(f.requests, req.status())
 	}
 	return nil
 }
 
-// requestsStatus lists the run's open requests (ADR 0030): of the
-// checkpoint's and the entries after the one it covers, or every entry's
-// when the status read the whole record, those with no handler's run.
-func requestsStatus(ctx context.Context, r store.Reader, run *store.Run, cs *checkpointState, es []store.Entry, covered uint64, st *RunStatus) error {
-	all := make([]RequestStatus, 0, countEntries(es, EntryRequestOpened))
-	if cs != nil {
-		all = append(all, cs.Requests...)
+// consumed is the run's consumption as of its latest entry. A tail the fold
+// refused (the run ended between the reads, or a record this version cannot
+// read) leaves the checkpoint's.
+func (f *statusFold) consumed() Consumption {
+	if f.refused {
+		return f.base
 	}
-	for i := range es {
-		e := &es[i]
-		if e.Kind != EntryRequestOpened || (cs != nil && e.Seq <= covered) {
-			continue
-		}
-		req, err := entryRequest(e)
-		if err != nil {
-			return err
-		}
-		all = append(all, req.status())
-	}
+	f.tail.interrupt()
+	return *f.used
+}
+
+// openRequests lists those of a run's requests with no handler's run.
+func openRequests(ctx context.Context, r store.Reader, run *store.Run, all []RequestStatus, st *RunStatus) error {
 	for _, rs := range all {
 		_, answered, err := r.RunByTrigger(ctx, run.Instance, rs.ID)
 		if err != nil {
@@ -351,29 +368,6 @@ func requestsStatus(ctx context.Context, r store.Reader, run *store.Run, cs *che
 		}
 	}
 	return nil
-}
-
-// tailConsumption is the run's consumption as of its latest entry: the
-// checkpoint's, charged the tail's model attempts as recovery charges them
-// (ADR 0009). A tail the fold refuses (the run ended between the reads, or
-// a record this version cannot read) leaves the checkpoint's.
-func tailConsumption(cs *checkpointState, es []store.Entry, covered uint64) Consumption {
-	var base Consumption
-	if cs.Consumed != nil {
-		base = cs.Consumed.clone()
-	}
-	used := base.clone()
-	f := &tailFold{used: &used}
-	for i := range es {
-		if es[i].Seq <= covered {
-			continue
-		}
-		if err := f.add(&es[i]); err != nil {
-			return base
-		}
-	}
-	f.interrupt()
-	return used
 }
 
 func budgetStatus(b *Budgets, used *Consumption) *BudgetUse {
