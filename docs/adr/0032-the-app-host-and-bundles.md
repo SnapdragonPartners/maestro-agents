@@ -610,7 +610,11 @@ multi-user deployment does not use it.
       run nothing is executing, which it activates **without a slot**:
       such an activation commits `cancelled` before any step, so it
       makes no model call, and it never waits behind work that holds or
-      awaits the slots (item 4's cap is on work, and this is none). Another process's host still learns
+      awaits the slots (item 4's cap is on work, and this is none). Its
+      earlier steps' publications are copied by the next sweep, one at
+      a time, not by the activation. It does wait for the watch's own
+      pass in progress, a scan of the inboxes or a sweep of pending
+      copies, which a run's work never extends. Another process's host still learns
       at its next heartbeat, which the app host, the store's only
       opener, never needs.
     - **The page asks first**, on a page of its own: a stop cannot be

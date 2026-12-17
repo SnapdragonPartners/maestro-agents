@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/SnapdragonPartners/maestro-agents/agent"
@@ -67,6 +68,10 @@ type host struct {
 	appPrincipal string
 	owner        string
 	oneOnce      sync.Once
+	// stopNoticed tells the watch a run was asked to stop since it last
+	// looked, so a watch whose slots are full still looks (ADR 0032, item
+	// 23).
+	stopNoticed atomic.Bool
 	// maxInput bounds an input file.
 	maxInput       int64
 	appConcurrency int
@@ -145,6 +150,14 @@ func (h *host) makeFileRun(ctx context.Context, in *input, kind string, a *agent
 // activate claims a run's instance and activates the run (ADR 0017, items
 // 14, 17 and 18). It always returns a result.
 func (h *host) activate(ctx context.Context, run *store.Run) *result {
+	return h.activateRun(ctx, run, true)
+}
+
+// activateRun is activate, copying a terminal run's publications into
+// Outputs if copy is true; otherwise the next sweep copies them, one at a
+// time (ADR 0032, item 11), as for an activation that took no slot (item
+// 23).
+func (h *host) activateRun(ctx context.Context, run *store.Run, copyOut bool) *result {
 	dctx := context.WithoutCancel(ctx)
 	a, ok := h.agentOf(run.Instance)
 	if !ok || !h.serves(run.Instance, run.AgentType) {
@@ -192,7 +205,7 @@ func (h *host) activate(ctx context.Context, run *store.Run) *result {
 	}
 	h.logger.Info("standalone: run activated", "run", run.ID, "status", out.Status, "reason", out.Reason.Code,
 		"budget", out.Reason.Budget, "steps", out.Steps)
-	if h.sink != nil {
+	if h.sink != nil && copyOut {
 		h.sink.afterActivation(ctx, h, run, out.Status)
 	}
 	return &result{Run: run.ID, Instance: run.Instance, Outcome: out, Status: out.Status, Reason: out.Reason}

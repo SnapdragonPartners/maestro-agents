@@ -71,9 +71,9 @@ func TestStopQueuedRun(t *testing.T) {
 	}
 }
 
-// A stopped run does not wait behind a run that sorts before it for the
-// one slot, which a run at work holds.
-func TestStoppedRunIsClaimedFirst(t *testing.T) {
+// A watch whose every slot is at work still looks when a run is asked to
+// stop, though it reads nothing otherwise.
+func TestStopBesideFullWatch(t *testing.T) {
 	ctx := context.Background()
 	w := newWSAgent()
 	p := wsProgram(w)
@@ -84,33 +84,21 @@ func TestStoppedRunIsClaimedFirst(t *testing.T) {
 	ws := openWS(t, p, dir)
 	defer runWS(t, ws)()
 	writeFile(t, filepath.Join(dir, "a/Inbox/1.txt"), "block")
-	first := <-w.started
-	writeFile(t, filepath.Join(dir, "a/Inbox/2.txt"), "block too")
-	var other string
-	eventually(t, "the second run made", func() bool {
-		runs, _, err := ws.Runs(ctx, "a", store.RunQuery{Newest: true, Limit: 1})
-		if err != nil || len(runs) == 0 {
-			return false
-		}
-		other = runs[0].ID
-		return other != first
-	})
-	last := store.Run{ID: "a.z", Instance: "a.z", AgentType: "reader", TriggerID: "z", TriggerKind: agent.TriggerFolder}
-	if _, _, err := ws.h.st.CreateRun(ctx, last); err != nil {
+	busy := <-w.started
+	stopped := store.Run{ID: "a.z", Instance: "a.z", AgentType: "reader", TriggerID: "z", TriggerKind: agent.TriggerFolder}
+	if _, _, err := ws.h.st.CreateRun(ctx, stopped); err != nil {
 		t.Fatal(err)
 	}
-	for _, id := range []string{last.ID, first} {
-		if _, err := ws.Stop(ctx, id); err != nil {
-			t.Fatal(err)
-		}
+	time.Sleep(300 * time.Millisecond) // polls that find the watch full
+	if _, err := ws.Stop(ctx, stopped.ID); err != nil {
+		t.Fatal(err)
 	}
-	if next := <-w.started; next != other {
-		t.Fatalf("%s started, want %s", next, other)
-	}
-	// The other run has the one slot for good, so the stopped run had it
-	// before.
-	if st, err := ws.Status(ctx, last.ID); err != nil || st.Phase != agent.PhaseCancelled {
-		t.Fatalf("the stopped run = %+v, %v", st, err)
+	eventually(t, "the stopped run ended", func() bool {
+		st, err := ws.Status(ctx, stopped.ID)
+		return err == nil && st.Phase == agent.PhaseCancelled
+	})
+	if st, err := ws.Status(ctx, busy); err != nil || st.Phase != agent.PhaseRunning {
+		t.Fatalf("the busy run = %+v, %v", st.Phase, err)
 	}
 }
 
@@ -149,6 +137,7 @@ func TestStoppedRunTakesNoSlot(t *testing.T) {
 	for range cap(ws.h.slots) {
 		ws.h.slots.release()
 	}
+	ws.h.wakeWatch() // as a submission's unlock does after its release
 	// The slots it took none of are all there.
 	eventually(t, "the other run ended", func() bool {
 		run, err := ws.h.st.Run(ctx, "a.y")

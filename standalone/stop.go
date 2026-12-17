@@ -46,6 +46,7 @@ func (ws *Workspace) Stop(ctx context.Context, id string) (Stopped, error) {
 	if recorded {
 		h.logger.Info("standalone: stop requested", "run", run.ID)
 		h.beatNow(run.Instance)
+		h.stopNoticed.Store(true)
 		h.wakeWatch()
 	}
 	return Stopped{Run: run.ID, Ended: !recorded}, nil

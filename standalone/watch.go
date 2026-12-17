@@ -325,65 +325,81 @@ func (w *watcher) scanFolder(ctx context.Context, s *scanner) {
 // commits cancelled before any step, so it never waits behind work that can
 // take hours, whatever holds the slots or waits for one.
 func (w *watcher) dispatch(ctx context.Context) {
-	claimable, stopping := w.claimable(ctx)
+	noticed := w.stopNoticed.Swap(false)
+	if !noticed && len(w.inflight)-len(w.unslotted) >= w.concurrency() {
+		// Nothing can start but a run asked to stop, and none was since
+		// the last look: no need to read the store. A request recorded
+		// by another way than Stop waits for a free slot, as before.
+		return
+	}
+	claimable, stopping, ok := w.claimable(ctx)
+	if !ok && noticed {
+		w.stopNoticed.Store(true) // not looked at: look again
+	}
 	now := time.Now()
 	for _, c := range claimable {
 		if w.fatal || ctx.Err() != nil {
 			return
 		}
-		free := stopping[c.Run]
-		if !free && len(w.inflight)-len(w.unslotted) >= w.concurrency() || w.inflight[c.Instance] || w.refused[c.Run] {
-			continue
-		}
-		wait, expedite := w.delayed(c, now, free)
-		if wait {
-			continue
-		}
-		run, ok := w.claimableRun(ctx, c)
-		if !ok {
-			continue
-		}
-		if !w.locks.tryLock(c.Instance) {
-			continue // a submission is running on it (ADR 0021, item 3)
-		}
-		if !free && !w.slots.tryAcquire() {
-			// Every slot is taken by a submission or a response (ADR 0032,
-			// item 4): try again at the next tick.
-			w.locks.unlock(c.Instance)
-			continue
-		}
-		if expedite {
-			// Spent only once the activation starts: a run left waiting
-			// for a lock keeps its bypass (ADR 0024, item 6).
-			w.expedited[c.Run] = true
-		}
-		if free {
-			w.unslotted[c.Instance] = true
-		}
-		w.inflight[c.Instance] = true
-		go func() { w.results <- w.activate(ctx, &run) }()
+		w.start(ctx, c, stopping[c.Run], now)
 	}
 }
 
+// start activates one claimable run, unless it must wait: for its retry
+// delay, its instance, or a slot, which a run asked to stop (free) does not
+// take.
+func (w *watcher) start(ctx context.Context, c store.Claimable, free bool, now time.Time) {
+	if !free && len(w.inflight)-len(w.unslotted) >= w.concurrency() || w.inflight[c.Instance] || w.refused[c.Run] {
+		return
+	}
+	wait, expedite := w.delayed(c, now, free)
+	if wait {
+		return
+	}
+	run, ok := w.claimableRun(ctx, c)
+	if !ok {
+		return
+	}
+	if !w.locks.tryLock(c.Instance) {
+		return // a submission is running on it (ADR 0021, item 3)
+	}
+	if !free && !w.slots.tryAcquire() {
+		// Every slot is taken by a submission or a response (ADR 0032,
+		// item 4): try again at the next tick.
+		w.locks.unlock(c.Instance)
+		return
+	}
+	if expedite {
+		// Spent only once the activation starts: a run left waiting for a
+		// lock keeps its bypass (ADR 0024, item 6).
+		w.expedited[c.Run] = true
+	}
+	if free {
+		w.unslotted[c.Instance] = true
+	}
+	w.inflight[c.Instance] = true
+	go func() { w.results <- w.activateRun(ctx, &run, !free) }()
+}
+
 // claimable lists the claimable runs, and those of them with a cancel
-// request; none if it cannot list them.
-func (w *watcher) claimable(ctx context.Context) ([]store.Claimable, map[string]bool) {
+// request, reporting false if it could not.
+func (w *watcher) claimable(ctx context.Context) ([]store.Claimable, map[string]bool, bool) {
 	runs, err := w.st.Claimable(ctx)
 	if err != nil {
 		w.logger.Error("standalone: cannot list claimable runs", "error_class", errorClass(err))
 		w.fatal = w.fatal || errors.Is(err, store.ErrUnusable)
-		return nil, nil
+		return nil, nil, false
 	}
 	stopping := map[string]bool{}
 	for _, c := range runs {
 		if w.fatal || ctx.Err() != nil {
-			return nil, nil
+			return nil, nil, false
 		}
 		if w.cancelRequested(ctx, c.Run) {
 			stopping[c.Run] = true
 		}
 	}
-	return runs, stopping
+	return runs, stopping, true
 }
 
 // claimableRun reads a claimable run, reporting false for one it cannot
