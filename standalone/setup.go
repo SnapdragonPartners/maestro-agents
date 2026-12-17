@@ -25,6 +25,7 @@ import (
 
 	"github.com/SnapdragonPartners/maestro-agents/agent"
 	"github.com/SnapdragonPartners/maestro-agents/bundle"
+	"github.com/SnapdragonPartners/maestro-agents/store/filestore"
 )
 
 // ErrConfigured is SetupWorkspace's error for a workspace that has a
@@ -133,7 +134,46 @@ func (p *AppProgram) Setup() (SetupOptions, error) {
 // maxFolderTries bounds the names tried for one agent's folder.
 const maxFolderTries = 100
 
-// setupFolders names each linked agent's folder: its title, or, when that
+// boundFolders reads the folder of every agent the workspace's store binds
+// already, by the agent's name: those an interrupted setup chose, which are
+// fixed for the store's life whatever the workspace has now. A workspace
+// without a store has none. The store is closed again: the open that
+// follows checks the bindings under its own lock.
+func boundFolders(ctx context.Context, w *os.Root, abs string) (_ map[string]string, err error) {
+	for _, d := range []string{workspaceHidden, workspaceStore} {
+		if _, err = w.Lstat(d); errors.Is(err, fs.ErrNotExist) {
+			return map[string]string{}, nil
+		}
+		// As openWorkspace checks it: never a link out of the workspace.
+		if err = ensureDir(w, d); err != nil {
+			return nil, fmt.Errorf("standalone: %w", err)
+		}
+	}
+	if err = ownerOnly(w, workspaceHidden); err != nil {
+		return nil, fmt.Errorf("standalone: %w", err)
+	}
+	st, err := filestore.Open(filepath.Join(abs, filepath.FromSlash(workspaceStore))) //nolint:contextcheck // filestore.Open takes no context
+	if err != nil {
+		return nil, fmt.Errorf("standalone: store: %w", err)
+	}
+	defer func() {
+		if cerr := st.Close(); cerr != nil && err == nil {
+			err = fmt.Errorf("standalone: store: %w", cerr)
+		}
+	}()
+	b, _, _, err := loadBindings(ctx, st)
+	if err != nil {
+		return nil, fmt.Errorf("standalone: %w", err)
+	}
+	out := map[string]string{}
+	for name, own := range b.Agents {
+		out[name] = own.DisplayName
+	}
+	return out, nil
+}
+
+// setupFolders names each linked agent's folder, by the agent's name: the
+// one the store binds it to, if it does; otherwise its title, or, when that
 // is taken or it has none, the first free of the title with its name, its
 // name, and its name numbered. It names every linked agent, not only the
 // chosen, so an agent's folder does not depend on the choice.
@@ -145,7 +185,7 @@ const maxFolderTries = 100
 // in the workspace itself, as the agents' will be, since the rule can be a
 // folder's own, passed on to those made in it (ext4). A workspace that
 // lets nothing be made in it has only the folders it was provided with.
-func setupFolders(w *os.Root, agents []SetupAgent, titles map[string]string) (_ map[string]string, err error) {
+func setupFolders(w *os.Root, agents []SetupAgent, titles, bound map[string]string) (_ map[string]string, err error) {
 	scratch := tempName(".")
 	err = w.Mkdir(scratch, workspaceDirPerm)
 	switch {
@@ -163,12 +203,18 @@ func setupFolders(w *os.Root, agents []SetupAgent, titles map[string]string) (_ 
 			return nil, fmt.Errorf("standalone: name the agents' folders: %w", err)
 		}
 	}
-	out := map[string]string{}
+	out, err := takeBound(w, scratch, bound)
+	if err != nil {
+		return nil, err
+	}
 	for _, a := range agents {
+		if _, ok := out[a.Name]; ok {
+			continue
+		}
 		var last error
 		for name := range folderNames(titles[a.Type], a.Name) {
 			if last = tryFolder(w, scratch, name, out); last == nil {
-				out[a.Type] = name
+				out[a.Name] = name
 				break
 			}
 		}
@@ -178,7 +224,24 @@ func setupFolders(w *os.Root, agents []SetupAgent, titles map[string]string) (_ 
 		// With nothing to be made, an agent without a folder is refused
 		// only if it was chosen, when the workspace opens.
 		if last != nil {
-			out[a.Type] = a.Name
+			out[a.Name] = a.Name
+		}
+	}
+	return out, nil
+}
+
+// takeBound starts the names taken with the bound ones, in the scratch
+// folder too, if there is one: a bound folder may be gone from the
+// workspace, and its name is taken all the same.
+func takeBound(w *os.Root, scratch string, bound map[string]string) (map[string]string, error) {
+	out := map[string]string{}
+	for name, folder := range bound {
+		out[name] = folder
+		if scratch == "" {
+			continue
+		}
+		if err := w.Mkdir(path.Join(scratch, folder), workspaceDirPerm); err != nil && !errors.Is(err, fs.ErrExist) {
+			return nil, fmt.Errorf("standalone: name the agents' folders: %w", err)
 		}
 	}
 	return out, nil
@@ -303,7 +366,7 @@ func SetupWorkspace(ctx context.Context, p AppProgram, dir string, in SetupInput
 	if err != nil {
 		return nil, err
 	}
-	a, err := newSetupAttempt(&p, w, abs, &in, agents)
+	a, err := newSetupAttempt(ctx, &p, w, abs, &in, agents)
 	if err != nil {
 		_ = w.Close()
 		return nil, err
@@ -332,7 +395,7 @@ type setupAttempt struct {
 
 // newSetupAttempt makes an attempt, having judged everything that can be
 // before the key is written anywhere.
-func newSetupAttempt(p *AppProgram, w *os.Root, abs string, in *SetupInput, agents []SetupAgent) (*setupAttempt, error) {
+func newSetupAttempt(ctx context.Context, p *AppProgram, w *os.Root, abs string, in *SetupInput, agents []SetupAgent) (*setupAttempt, error) {
 	if err := notConfigured(w); err != nil {
 		return nil, err
 	}
@@ -345,7 +408,11 @@ func newSetupAttempt(p *AppProgram, w *os.Root, abs string, in *SetupInput, agen
 	if err != nil {
 		return nil, err
 	}
-	folders, err := setupFolders(w, o.Agents, p.titles())
+	bound, err := boundFolders(ctx, w, abs)
+	if err != nil {
+		return nil, err
+	}
+	folders, err := setupFolders(w, o.Agents, p.titles(), bound)
 	if err != nil {
 		return nil, err
 	}
@@ -482,7 +549,7 @@ func (in *SetupInput) config(agents []SetupAgent, folders map[string]string, sec
 		// The folder is stated, since the bindings fix it and a bundle's
 		// title may change; the instance configuration is not, so it
 		// follows the bundle's default.
-		c.Agents[a.Name] = AgentConfig{AgentType: a.Type, DisplayName: folders[a.Type], Trigger: AgentTrigger{Kind: agent.TriggerFolder}}
+		c.Agents[a.Name] = AgentConfig{AgentType: a.Type, DisplayName: folders[a.Name], Trigger: AgentTrigger{Kind: agent.TriggerFolder}}
 	}
 	data, err := json.MarshalIndent(&c, "", "  ")
 	if err != nil {

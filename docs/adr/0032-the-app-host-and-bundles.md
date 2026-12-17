@@ -490,9 +490,12 @@ multi-user deployment does not use it.
     later attempt matches any bindings an interrupted one wrote, and its
     entry states its folder's name, which the bindings fix, so a
     bundle's new title never stops the workspace opening. That name is
-    the title unless it is taken, which the volume decides (names are
-    tried in a scratch folder), since the page offers no way to change
-    it. It builds the candidate configuration, validates it
+    the one the store already binds, if an interrupted attempt bound one;
+    otherwise the title unless it is taken, which the volume decides
+    (names are tried in a scratch folder), since the page offers no way
+    to change it. A folder of that name whose `Outputs` the user cannot
+    write is an error, not a name that is taken: it is theirs to fix. It
+    builds the candidate configuration, validates it
     in full (the bundles' default configurations against their schemas
     included), checks the secrets directory (an owner-only directory,
     not a link, created owner-only if absent) before the key is written

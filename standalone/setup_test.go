@@ -408,13 +408,13 @@ func TestSetupFolders(t *testing.T) {
 		agents = append(agents, SetupAgent{Type: "type-" + r.name, Name: r.name})
 		titles["type-"+r.name] = r.title
 	}
-	got, err := setupFolders(w, agents, titles)
+	got, err := setupFolders(w, agents, titles, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, r := range rows {
-		if got["type-"+r.name] != r.want {
-			t.Errorf("%s titled %q: folder %q, want %q", r.name, r.title, got["type-"+r.name], r.want)
+		if got[r.name] != r.want {
+			t.Errorf("%s titled %q: folder %q, want %q", r.name, r.title, got[r.name], r.want)
 		}
 	}
 	if left, _ := os.ReadDir(dir); len(left) != 0 {
@@ -560,5 +560,51 @@ func TestSetupPassesOverUnusableFolders(t *testing.T) {
 		if !fileIs(file, "notes")() {
 			t.Fatalf("%s was changed", at)
 		}
+	}
+}
+
+// A setup after one interrupted before it published keeps the folder the
+// store binds, though a better name has come free since, and no other
+// agent takes that folder, even if it is gone.
+func TestSetupKeepsTheBoundFolder(t *testing.T) {
+	for _, gone := range []bool{false, true} {
+		f := newSetupFixture(t)
+		inTheWay := filepath.Join(f.dir, "Reader Agent")
+		writeFile(t, inTheWay, "notes")
+		stopped := f.p
+		stopped.setupAt = func(p string) error {
+			if p == setupOpened {
+				return errors.New("stopped")
+			}
+			return nil
+		}
+		if _, err := SetupWorkspace(context.Background(), stopped, f.dir, setupInput("reader"), &f.logs); err == nil {
+			t.Fatal("the interrupted setup finished")
+		}
+		if err := os.Remove(inTheWay); err != nil {
+			t.Fatal(err)
+		}
+		const bound = "Reader Agent (reader)"
+		if gone {
+			if err := os.RemoveAll(filepath.Join(f.dir, bound)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for i := range f.p.Bundles[0].Agents {
+			if a := &f.p.Bundles[0].Agents[i]; a.Type.TypeName() == "other" {
+				a.Title = bound
+			}
+		}
+		ws, err := f.setup(setupInput("reader", "other"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, a := range ws.Agents() {
+			if (a.DisplayName == bound) != (a.Name == "reader") {
+				t.Errorf("gone %v: %s has folder %q", gone, a.Name, a.DisplayName)
+			}
+		}
+		_ = ws.Close()
+		openWS(t, f.p, f.dir)
 	}
 }
