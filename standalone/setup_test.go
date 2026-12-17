@@ -489,27 +489,35 @@ func TestAgentFolderIsNotTheHosts(t *testing.T) {
 }
 
 // A workspace provided with its folders, its own folder not writable, is
-// set up.
+// set up with those it has, under whichever of an agent's names.
 func TestSetupInAProvidedWorkspace(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root writes any folder")
 	}
-	f := newSetupFixture(t)
-	for _, d := range []string{workspaceHidden, "Reader Agent/Inbox", "Reader Agent/Outputs"} {
-		if err := os.MkdirAll(filepath.Join(f.dir, filepath.FromSlash(d)), 0o700); err != nil {
+	for _, folder := range []string{"Reader Agent", "Reader Agent (reader)", "reader"} {
+		f := newSetupFixture(t)
+		for _, d := range []string{workspaceHidden, folder + "/Inbox", folder + "/Outputs"} {
+			if err := os.MkdirAll(filepath.Join(f.dir, filepath.FromSlash(d)), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Chmod(f.dir, 0o500); err != nil { //nolint:gosec // G302: a directory
 			t.Fatal(err)
 		}
+		t.Cleanup(func() { _ = os.Chmod(f.dir, 0o700) }) //nolint:gosec // G302: a directory
+		if _, err := f.setup(setupInput("other")); err == nil {
+			t.Fatal("an agent without a folder was set up")
+		}
+		ws, err := f.setup(setupInput("reader"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := ws.Agents()[0].DisplayName; got != folder {
+			t.Fatalf("folder = %q, want %q", got, folder)
+		}
+		_ = ws.Close()
+		openWS(t, f.p, f.dir)
 	}
-	if err := os.Chmod(f.dir, 0o500); err != nil { //nolint:gosec // G302: a directory
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(f.dir, 0o700) }) //nolint:gosec // G302: a directory
-	ws, err := f.setup(setupInput("reader"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = ws.Close()
-	openWS(t, f.p, f.dir)
 }
 
 // An agent is chosen by its name in the configuration, whatever its type
@@ -531,20 +539,26 @@ func TestSetupChoosesByName(t *testing.T) {
 	_ = ws.Close()
 }
 
-// A title the workspace already uses for something other than a folder is
-// passed over, and what is there is left alone.
-func TestSetupPassesOverAFile(t *testing.T) {
-	f := newSetupFixture(t)
-	writeFile(t, filepath.Join(f.dir, "Reader Agent"), "notes")
-	ws, err := f.setup(setupInput("reader"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := ws.Agents()[0].DisplayName; got != "Reader Agent (reader)" {
-		t.Fatalf("folder = %q", got)
-	}
-	_ = ws.Close()
-	if !fileIs(filepath.Join(f.dir, "Reader Agent"), "notes")() {
-		t.Fatal("the file was changed")
+// A title whose place in the workspace is not usable is passed over, and
+// what is there is left alone.
+func TestSetupPassesOverUnusableFolders(t *testing.T) {
+	for _, at := range []string{"Reader Agent", "Reader Agent/Inbox", "Reader Agent/Outputs"} {
+		f := newSetupFixture(t)
+		file := filepath.Join(f.dir, filepath.FromSlash(at))
+		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, file, "notes")
+		ws, err := f.setup(setupInput("reader"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := ws.Agents()[0].DisplayName; got != "Reader Agent (reader)" {
+			t.Fatalf("%s: folder = %q", at, got)
+		}
+		_ = ws.Close()
+		if !fileIs(file, "notes")() {
+			t.Fatalf("%s was changed", at)
+		}
 	}
 }

@@ -135,32 +135,33 @@ const maxFolderTries = 100
 
 // setupFolders names each linked agent's folder: its title, or, when that
 // is taken or it has none, the first free of the title with its name, its
-// name, and its name numbered. Which names are one folder is the volume's
-// to say (it may ignore case, or how an accented letter is spelled, or
-// more), so each is tried in a scratch folder, beside one with the control
-// folder's name. The scratch folder is made in the workspace itself, as
-// the agents' will be, since the rule can be a folder's own, passed on to
-// those made in it (ext4). In a workspace whose own folder is not
-// writable, its agents' folders provided, it is made in the control
-// folder; the open checks the folders themselves either way. It names every linked agent, not only
-// the chosen, so an agent's folder does not depend on the choice.
+// name, and its name numbered. It names every linked agent, not only the
+// chosen, so an agent's folder does not depend on the choice.
+//
+// Which names are one folder is the volume's to say: it may ignore case,
+// or how an accented letter is spelled, or more. So a name the workspace
+// has is judged by what is there, and the others are tried in a scratch
+// folder, beside one with the control folder's name. That folder is made
+// in the workspace itself, as the agents' will be, since the rule can be a
+// folder's own, passed on to those made in it (ext4). A workspace that
+// lets nothing be made in it has only the folders it was provided with.
 func setupFolders(w *os.Root, agents []SetupAgent, titles map[string]string) (_ map[string]string, err error) {
 	scratch := tempName(".")
 	err = w.Mkdir(scratch, workspaceDirPerm)
-	if errors.Is(err, fs.ErrPermission) {
-		scratch = tempName(workspaceHidden)
-		err = w.Mkdir(scratch, workspaceDirPerm)
-	}
-	if err != nil {
+	switch {
+	case errors.Is(err, fs.ErrPermission):
+		scratch = ""
+	case err != nil:
 		return nil, fmt.Errorf("standalone: name the agents' folders: %w", err)
-	}
-	defer func() {
-		if rerr := w.RemoveAll(scratch); rerr != nil && err == nil {
-			err = fmt.Errorf("standalone: name the agents' folders: %w", rerr)
+	default:
+		defer func() {
+			if rerr := w.RemoveAll(scratch); rerr != nil && err == nil {
+				err = fmt.Errorf("standalone: name the agents' folders: %w", rerr)
+			}
+		}()
+		if err = w.Mkdir(path.Join(scratch, workspaceHidden), workspaceDirPerm); err != nil {
+			return nil, fmt.Errorf("standalone: name the agents' folders: %w", err)
 		}
-	}()
-	if err := w.Mkdir(path.Join(scratch, workspaceHidden), workspaceDirPerm); err != nil {
-		return nil, fmt.Errorf("standalone: name the agents' folders: %w", err)
 	}
 	out := map[string]string{}
 	for _, a := range agents {
@@ -171,40 +172,68 @@ func setupFolders(w *os.Root, agents []SetupAgent, titles map[string]string) (_ 
 				break
 			}
 		}
-		if last != nil {
+		if last != nil && scratch != "" {
 			return nil, fmt.Errorf("standalone: no folder name for agent %s: %w", a.Name, last)
+		}
+		// With nothing to be made, an agent without a folder is refused
+		// only if it was chosen, when the workspace opens.
+		if last != nil {
+			out[a.Type] = a.Name
 		}
 	}
 	return out, nil
 }
 
-// tryFolder takes a folder name if the configuration and the volume both
-// tell it from those taken, and what the workspace has at that name, if
-// anything, is a folder of its own.
+// tryFolder takes a folder name if the configuration tells it from those
+// taken, and the workspace has a usable folder of its own there or the
+// scratch folder shows that one can be made.
 func tryFolder(w *os.Root, scratch, name string, taken map[string]string) error {
 	if err := bundle.ValidFolderName(name); err != nil {
 		return err //nolint:wrapcheck // the caller names the agent
 	}
-	there, err := w.Lstat(name)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err //nolint:wrapcheck // the caller names the agent
-	}
-	if there != nil && !there.IsDir() {
-		return fmt.Errorf("the workspace has a %q that is not a folder", name)
-	}
-	used := func(t string) bool {
-		fi, err := w.Lstat(t)
-		return err == nil && there != nil && os.SameFile(fi, there)
-	}
-	if used(workspaceHidden) {
-		return fmt.Errorf("%q is the host's own folder", name)
-	}
 	for _, t := range taken {
-		if strings.EqualFold(t, name) || used(t) {
+		if strings.EqualFold(t, name) {
 			return fmt.Errorf("%q is taken", name)
 		}
 	}
+	there, err := w.Lstat(name)
+	switch {
+	case err == nil:
+		return usableFolder(w, name, there, taken)
+	case !errors.Is(err, fs.ErrNotExist):
+		return err //nolint:wrapcheck // the caller names the agent
+	case scratch == "":
+		return fmt.Errorf("the workspace has no folder %q, and none can be made in it", name)
+	}
 	return w.Mkdir(path.Join(scratch, name), workspaceDirPerm) //nolint:wrapcheck // the caller names the agent
+}
+
+// usableFolder refuses what the workspace has at name unless it is a
+// folder, neither the host's own nor one another agent's name reaches,
+// whose Inbox and Outputs are folders or absent.
+func usableFolder(w *os.Root, name string, there fs.FileInfo, taken map[string]string) error {
+	if !there.IsDir() {
+		return fmt.Errorf("the workspace has a %q that is not a folder", name)
+	}
+	others := []string{workspaceHidden}
+	for _, t := range taken {
+		others = append(others, t)
+	}
+	for _, o := range others {
+		if fi, err := w.Lstat(o); err == nil && os.SameFile(fi, there) {
+			return fmt.Errorf("%q is the folder %q", name, o)
+		}
+	}
+	for _, sub := range []string{inboxFolder, outputsFolder} {
+		fi, err := w.Lstat(path.Join(name, sub))
+		if err == nil && !fi.IsDir() {
+			return fmt.Errorf("%s/%s is not a folder", name, sub)
+		}
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err //nolint:wrapcheck // the caller names the agent
+		}
+	}
+	return nil
 }
 
 // folderNames yields the names an agent's folder may have, best first.
