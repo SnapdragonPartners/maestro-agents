@@ -537,7 +537,9 @@ multi-user deployment does not use it.
     blocks, file names, artifacts) is untrusted content: it is escaped,
     and an artifact is only ever a download, never a page of this
     origin. A renderer is linked code, trusted as the program is, but
-    is never handed the session's cookie or the token.
+    is never handed the session's cookie or the token, can answer only from
+    a request that passed the checks of an unsafe method, and cannot
+    loosen the response headers.
 17. **The model credential's secrets file** is ADR 0022 item 5's,
     under `<user config dir>/maestro-agents/` instead of `addepar/`,
     never in the workspace, and named per setup attempt
@@ -568,14 +570,17 @@ multi-user deployment does not use it.
     must not wait for. The app host's server makes the handler's run,
     with every check `Respond` makes, and returns; the watch activates
     it. Nothing is accepted before that run is durable, and nothing is
-    lost after. A busy instance is refused at once and the request stays
-    open.
+    lost after: acceptance is the run's existence, whatever fails later.
+    A busy instance is refused at once and the request stays open. Every
+    answer (a page's, the API's, a renderer's) goes through one admission
+    point, closed when the process begins to stop.
 21. **Open requests are indexed in memory.** A request stays open until
     it is answered, however many runs follow it, so a page of recent
     runs could hide one. The workspace builds the index from the
     execution records when it starts running, and looks at each run
-    again when its activation ends; a read checks that each request is
-    still open. It is never stored, so it cannot disagree with the
+    again when its activation ends; an entry goes when its answer's run is
+    made, and a read adds what the runs active at that moment have
+    opened. It is never stored, so it cannot disagree with the
     record after a restart, and a page says when it is not complete yet.
 22. **The operator's name is asked for where an answer is given**, kept
     for the session and changeable there, not before any page is shown

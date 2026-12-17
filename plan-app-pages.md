@@ -18,6 +18,25 @@ trusted as the rest of the program is.
 answer is given, not "before anything else" as ADR 0022 item 7 has it
 (section 5). The rest of the plan does not depend on it.
 
+## Codex round 1 dispositions
+
+| # | Finding | Disposition |
+|---|---|---|
+| 1 | acceptance and trigger cleanup | section 2, Making the run |
+| 2 | an answer being recorded | section 2, steps 1 to 3 |
+| 3 | wake when a slot frees | section 2, Waking the watch |
+| 4 | answers at shutdown | section 2, One way in |
+| 5 | join the walk | section 3 |
+| 6 | requests of a run still active | section 3, Reading |
+| 7 | pruning without a reader | section 3, Closing |
+| 8 | verify before the last bytes | section 4, Downloads |
+| 9 | total inline content | section 5, Blocks |
+| 10 | omitted or empty | section 5, The form |
+| 11 | per-row tables without a type | section 5, The form |
+| 12 | one name flow | section 2, One way in; section 5 |
+| 13 | a renderer answering from a GET | section 6 |
+| 14 | renderer response headers | section 6 |
+
 ## 1. The run list: `store.RunLister` (ADR item 19)
 
     type RunLister interface {
@@ -46,22 +65,51 @@ request cannot wait on it. New:
     func (ws *Workspace) Accept(ctx context.Context, a Answer) (Accepted, error)
     type Accepted struct { Run string; Created bool }
 
-It makes every check `Respond` makes (one shared function), takes the
-instance's lock **without waiting**, and makes the handler's run. It
-activates nothing and drains nothing, so it takes no admission slot (item
-4). The watch activates the run; a wake channel makes that prompt instead
-of at the next poll. An instance locked or with an unfinished run is
-`ErrBusy` and the request stays open. Once the run exists the answer is
-durable: a crash after it changes nothing. A request already answered
-returns that run, `Created` false, also when that run is executing.
+It shares `Respond`'s checks (one function), activates nothing, drains
+nothing and takes no admission slot (item 4). In order:
 
-The run is made on a context a departing browser does not cancel. The
-trigger is removed if the run is refused, as in `submit`.
+1. Look up the run of (instance, request ID). If it exists, return it,
+   `Created` false, whoever holds the instance: a repeat is answered while
+   the handler runs.
+2. Check the answer, then try the instance's lock **without waiting**.
+   Held: `ErrBusy`. So a second answer that arrives while the first is
+   being recorded is told to retry, and a retry gets the first one's run.
+3. Under the lock, look up again, then refuse with `ErrBusy` if the
+   instance has an unfinished run. The request stays open.
+4. Make the run.
 
-Tests: accepted while another agent's model call holds every slot; a held
-lock; two simultaneous answers make one run and both name it; a crash
-between the run and its activation; a wake with a long poll interval; an
-answer during a stop.
+**Making the run.** Acceptance is the run's existence, nothing after it.
+The run is made on a context a departing browser does not cancel. On any
+error from the enqueue or the create, the run is looked up again: found, it
+is accepted; certainly absent, the trigger is removed and the error
+returned; the lookup failing too, the error says the answer may have been
+recorded and to reload (503), and the request's page then shows the truth.
+Removing the trigger after the run exists is cleanup: a failure is a logged
+warning. `makeRun` is split so file runs and `submit` keep their behavior.
+
+**Waking the watch.** The watch gets a wake channel holding one pending
+wake. It is signalled after `Accept` releases its lock, and after `Submit`,
+`Respond` and `RunInput` have released **both** their slot and their
+instance's lock, since a dispatch between the two would pass over the
+instance. A dispatch that finds no slot is therefore always followed by a
+wake or one of the watch's own results.
+
+**One way in.** The page, the API and every renderer answer through one
+process function. Under the process's mutex it admits an answer only while
+the state is `running`, counts it, and `stop` waits for the count before it
+closes the workspace. Not admitted when stopping begins: 503, nothing made.
+Admitted: it finishes, and its run is durable for the next start. The same
+function settles the operator's name: the one given, else the session's;
+under a session, neither is an error (422) on all three paths, and one
+given is kept for the session once the answer is accepted. With a bearer
+token there is no session and the name is optional.
+
+Tests: failures injected before the enqueue, before the create, after the
+create commits (its error indeterminate) and at the trigger's removal; a
+repeat while the handler holds the lock; two simultaneous answers make one
+run, the loser getting its ID at once or on retry; every slot held by
+`Submit` with a one-hour poll interval; a POST paused before admission and
+one after it, at a stop; a crash between the run and its activation.
 
 ## 3. Open requests (ADR item 21)
 
@@ -70,18 +118,37 @@ record for each page is too slow. `standalone` keeps an index in memory,
 built from the record and never stored:
 
 - At `Run`, one goroutine walks every agent's runs, newest first, and
-  reads each run's requests.
-- `activate` looks at its run again when it ends, whatever the outcome.
-- Both call the same idempotent function; the index maps request ID to its
-  summary. An answered one is dropped when read: each read checks
-  `agent.RequestOpen` for what it returns.
+  indexes each run's open requests. It runs on `Run`'s context and is
+  joined on every return of `Run`, a fatal one included, so nothing reads
+  a store being closed.
+- `activate` indexes its run when it ends, whatever the outcome, before it
+  takes the run off the set of active runs.
+- Both call one idempotent function, which checks that a request is open
+  before adding it and once more after, so it cannot add back one that was
+  answered meanwhile.
 
-`Workspace.OpenRequests(ctx) (reqs []agent.Request, complete bool, err
-error)`, oldest first. `complete` is false while the walk runs or after it
-failed, and the page says so. A failed read is retried at the next poll.
-Summaries only (no body), so memory is bounded by open requests; the body
-is read when one is opened. Tests: a request older than a page of runs, one
-opened while the walk runs, a restart, a failed read then a good one.
+**Closing.** Every run is made by one function, which drops the index entry
+of the trigger's ID once the run exists. So entries go when they are
+answered, by any path (a page, the API, `Respond`, `Submit`), with nobody
+reading the list, and the index holds open requests only.
+
+**Reading.** `Workspace.OpenRequests(ctx) (reqs []agent.Request, complete
+bool, err error)`, oldest first. A run can open a request and go on for
+minutes, so a read first takes the set of active runs (at most
+`concurrency`) and reads their records too, then the index; since an
+activation is indexed before it leaves the set, none is missed between the
+two. Each result is checked open as it is returned. `complete` is false
+until the walk has ended and while any run's read has failed; a failed
+read is kept and retried at each poll. The page says when the list is not
+complete.
+
+The index holds summaries only (no body), so its memory is bounded by the
+open requests; the body is read when one is opened.
+
+Tests: a request older than a page of runs; one opened while the walk runs;
+one committed by a run still active; answers through `Respond` and the API
+with no list read, leaving the index empty; a stop and a fatal exit during
+the walk; a failed read then a good one; a restart.
 
 ## 4. Routes
 
@@ -125,36 +192,57 @@ instance is linked to. Streamed through `store.ArtifactOpener`, always
 `Content-Disposition: attachment` with the published name (encoded by
 `mime.FormatMediaType`), `application/octet-stream` and nosniff whatever
 media type the agent claimed, so agent content is never a page of this
-origin. `Content-Length` is set and a content error aborts the connection,
-never ending cleanly. The write deadline moves forward with each write, so
+origin. `Content-Length` is set, so a client could take the download as
+finished at its last byte: the copy holds back the last chunk it has read
+until the reader reports a verified EOF, and a content error aborts the
+connection with the download short. Tested with corruption that keeps the
+size, and with an empty artifact. The write deadline moves forward with each write, so
 a long download lives and a stalled client does not.
 
 ## 5. Requests as pages
 
 **Blocks.** Every v1 block: text (whitespace kept), fields, table
 (alignment, citations as links), list, code, citation. All through
-`html/template`. A code block's artifact is shown inline up to 256 KiB of
-valid UTF-8, and otherwise linked. A citation's URL is a link only as http
+`html/template`. Artifacts of code blocks are shown inline while they are
+valid UTF-8 and the **page's** total stays within 256 KiB, counting a digest
+each time it is shown; the rest are links. With the request's own 1 MiB
+limit, that bounds the page the server builds in memory. A citation's URL is a link only as http
 or https, with `rel="noreferrer noopener"`; its host is shown, since an
 agent chose it. An artifact citation links the download and states the
 page. A `document` is shown as text: this host resolves none. An unknown
 `blocks_version` shows title and prompt, says a newer host is needed, and
 offers no form.
 
-**The form** is built from the response schema, read in its own key order:
+**The form** is built from the response schema, read in its own key order.
+Tables answered per row are recognized first, by the body's
+`answer_per_row` and `properties.<table id>`, whether or not the schema or
+the table's property states a `type` (ADR 0030 item 9): each row's control
+is drawn in its row. Otherwise it draws:
 
 - a value that is a boolean, a string, a number or integer, or an `enum`
   or `const` of scalars;
-- an object of such properties;
-- a table with `answer_per_row`, whose object of rows each hold one of the
-  above, drawn in the table's rows.
+- an object of such properties.
 
-Any other schema (arrays, deeper objects, type lists, no type, boolean
-schemas) gets one raw-JSON field with the schema shown. A form over 2000
-fields does too. Field names are positions, never names from the schema. A
-choice is never preselected, whatever `default` says: the person chooses.
-A blank optional field is left out; a blank required string is sent empty
-and judged by the schema. `agent.CheckResponse` is the only judge of the
+Any other schema (arrays, deeper objects, type lists, no type outside the
+per-row case, boolean schemas), and a form of more than 2000 controls, gets
+one raw-JSON field with the schema shown. The limit is there because a
+browser and the 1 MiB body must carry the form. **Every** form also links
+to its raw-JSON version, since a schema may accept values no control
+offers.
+
+Values say exactly what was entered:
+
+- A choice is never preselected, whatever `default` says. An optional one
+  has a "no answer" option.
+- Strings are text areas, line ends normalized to LF, otherwise sent as
+  typed, never trimmed. A blank **required** string is sent as `""`. A
+  blank **optional** one is left out, and its label says so; where the
+  schema accepts `""`, a "send as empty" box beside it sends that instead.
+  That box with text typed is refused as contradictory.
+- Numbers are sent as the JSON number typed, never through a float.
+
+Field names are positions, never names from the schema.
+`agent.CheckResponse` is the only judge of the
 value: the form never offers what it refuses on purpose, and never
 replaces it. A refused or busy answer shows the page again with everything
 typed. A repeated or unknown field is 400.
@@ -163,8 +251,8 @@ After an answer: redirect to the handler's run. An answered request's page
 says so and links that run.
 
 **The operator's name** is a field on the answer form, prefilled from the
-session once given, required there, trimmed, 1 to 100 bytes of printable
-UTF-8. It is attribution only.
+session once given, trimmed, 1 to 100 bytes of printable UTF-8, and
+required as section 2's one way in has it. It is attribution only.
 
 ## 6. Renderers (ADR item 2)
 
@@ -172,16 +260,21 @@ UTF-8. It is attribution only.
         Store   store.Reader
         Agents  []AgentInfo // the configured agents of this bundle
         Base    string      // "/agents/<bundle>/"
-        Respond func(ctx context.Context, request string, value json.RawMessage) (run string, err error)
+        Respond func(r *http.Request, a Answer) (run string, err error)
         Operator func(ctx context.Context) string
         CSRF     func(ctx context.Context) string
     }
+    type Answer struct { Request string; Value json.RawMessage; Operator string }
 
 `bundle` gains imports of `store` and `net/http`, still no host. `Respond`
-is `Accept` limited to requests of this bundle's agents, with the request
-context's operator; with no name it is `bundle.ErrNoOperator`. `bundle`
-exports the errors a renderer needs to tell apart: `ErrNoOperator`,
-`ErrNoRequest`, `ErrBusy`, `ErrInvalidAnswer`.
+is section 2's one way in, limited to requests of this bundle's agents. A
+renderer collects a missing name in its own form and passes it as
+`Operator`. `Respond` works only for the request the renderer is handling,
+which must have passed the checks of an unsafe method: from a GET or HEAD,
+from another request's context, or after the handler has returned, it is
+`ErrNotAllowed` and nothing is made. `bundle` exports the errors a renderer
+needs to tell apart: `ErrNotAllowed`, `ErrNoOperator`, `ErrNoRequest`,
+`ErrBusy`, `ErrInvalidAnswer`, `ErrStopping`.
 
 - Built once, after the workspace opens. A nil handler, or a panic, is
   logged and that bundle has the generic pages alone.
@@ -194,9 +287,16 @@ exports the errors a renderer needs to tell apart: `ErrNoOperator`,
   else 404; the mount is exact, so `/agents/a` and an unknown bundle are
   404.
 - The request it gets has no `Cookie` and no `Authorization`, so a module
-  never holds the session's credential. The host's response headers are set
-  first; CSP and frame denial are restored if it changes them.
-- A panic is a logged 500 without its value, which could quote content.
+  never holds the session's credential.
+- It writes through a host-owned `http.ResponseWriter`. Immediately before
+  the headers go out, by `WriteHeader` (1xx included), the first `Write` or
+  a `Flush`, that writer sets the host's security headers over whatever the
+  renderer put there and drops a `Set-Cookie` of the session's name. It
+  offers `Flush` and write deadlines, not `Unwrap` or `Hijack`, so nothing
+  passes it by.
+- A panic is logged without its value, which could quote content. Before
+  the headers went out the answer is a 500; after, the connection is
+  aborted, so a partial page never looks whole.
 - The generic pages stay for every request: no answer needs a renderer.
 
 Also written to contract.md: a renderer ends when its request's context
