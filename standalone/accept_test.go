@@ -497,6 +497,54 @@ func TestLooksOfOneRunTakeTurns(t *testing.T) {
 	}
 }
 
+// A request answered while a look reads its run is not put back.
+func TestLookDoesNotPutBackAnAnswered(t *testing.T) {
+	ctx := context.Background()
+	p := wsProgram(newWSAgent())
+	dir, ids := askedWS(t, p, "a/Inbox/1.txt")
+	ws := openWS(t, p, dir)
+	st := &answeringStore{Store: ws.h.st}
+	ws.h.st = st
+	st.checked = func() {
+		if _, err := ws.Accept(ctx, Answer{Request: ids[0], Value: yes}); err != nil {
+			t.Error(err)
+		}
+	}
+	st.armed = true
+	ws.h.look(ctx, runOfRequest(ids[0]))
+	if n := openCount(t, ws); n != 0 {
+		t.Fatalf("%d open once answered", n)
+	}
+}
+
+// What the store could not say is read again; an ID no request has is not.
+func TestUnsureAnswerIsReadAgain(t *testing.T) {
+	x := newRequestIndex()
+	x.open["a.b"] = map[string]OpenRequest{"a.b.1.0": {Instance: "a.b", ID: "a.b.1.0"}}
+	x.unsure("a.b.1.0")
+	x.unsure("never.was.1.0")
+	x.unsure("plain")
+	if len(x.unread) != 1 || !x.unread["a.b"] {
+		t.Fatalf("unread = %v", x.unread)
+	}
+}
+
+// answeringStore calls checked just after it first finds a request open.
+type answeringStore struct {
+	store.Store
+	checked func()
+	armed   bool
+}
+
+func (s *answeringStore) RunByTrigger(ctx context.Context, instance, id string) (store.Run, bool, error) {
+	run, ok, err := s.Store.RunByTrigger(ctx, instance, id)
+	if s.armed {
+		s.armed = false
+		s.checked()
+	}
+	return run, ok, err //nolint:wrapcheck // the fake's
+}
+
 // A run of another type under a request's ID is no answer to it.
 func TestRequestTakenByAnotherType(t *testing.T) {
 	ctx := context.Background()

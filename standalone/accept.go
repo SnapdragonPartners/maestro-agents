@@ -95,6 +95,7 @@ func (h *host) acceptNew(ctx context.Context, req *agent.Request, payload json.R
 		case errors.Is(aerr, ErrInvalid):
 			return Accepted{}, aerr // another type's run has the ID
 		case aerr != nil:
+			h.requests.unsure(req.ID)
 			h.logger.Error("standalone: an answer's run has no confirmed outcome", "run", id, "error_class", errorClass(err))
 			// The lookup's error is kept too: it is the one that says the
 			// store must be reopened.

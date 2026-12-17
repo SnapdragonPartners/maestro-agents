@@ -443,8 +443,7 @@ type view struct {
 }
 
 func (s *server) render(w http.ResponseWriter, status int, name string, v *view) {
-	b := pageBuffer{max: maxPage}
-	err := s.pages.ExecuteTemplate(&b, name, v)
+	b, err := s.draw(name, v)
 	if errors.Is(err, errLongPage) {
 		http.Error(w, "this page is too long to show; the same content is served under /api/", http.StatusInternalServerError)
 		return
@@ -457,6 +456,12 @@ func (s *server) render(w http.ResponseWriter, status int, name string, v *view)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
 	_, _ = w.Write(b.Bytes())
+}
+
+// draw makes a page in memory; errLongPage is one past maxPage.
+func (s *server) draw(name string, v *view) (*pageBuffer, error) {
+	b := &pageBuffer{max: maxPage}
+	return b, s.pages.ExecuteTemplate(b, name, v) //nolint:wrapcheck // render logs it
 }
 
 var errLongPage = errors.New("the page is too long")

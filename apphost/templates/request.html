@@ -5,7 +5,8 @@
 {{else if .Newer}}<p class="error">The details of this request need a newer version of this app, so it cannot be answered here.</p>
 {{else if not .Answerable}}<p class="error">This request can no longer be answered in this app.</p>
 {{end}}<p class="text">{{.Prompt}}</p>
-{{if .Form}}<form method="post" action="/requests/{{.ID}}" autocomplete="off">
+{{if .Long}}<p class="error">The details are too long to show on a page. <a href="/api/requests/{{.ID}}">Read them as data</a>{{if .Form}}, then answer below{{end}}.</p>
+{{end}}{{if .Form}}<form method="post" action="/requests/{{.ID}}" autocomplete="off">
 <input type="hidden" name="csrf" value="{{$csrf}}">
 {{template "body" .}}
 {{with .Form}}{{if .Raw}}<p><label for="vjson">Answer, as JSON</label>

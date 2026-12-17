@@ -39,6 +39,8 @@ func TestAnswerFormSchemas(t *testing.T) {
 		"optional table, empty on purpose":         {schema: `{"properties":{"t":{"required":["a"],"properties":{"a":{"type":"string"},"b":{"type":"string"}}}}}`, body: perRow, form: url.Values{"v1": {""}, "v1e": {"1"}}, want: `{"t":{"a":""}}`},
 		"optional row, required choice, untouched": {schema: `{"required":["t"],"properties":{"t":{"properties":{"a":{"type":"object","required":["ok"],"properties":{"ok":{"type":"boolean"},"n":{"type":"number"}}},"b":{"type":"boolean"}}}}}`, body: perRow, want: `{"t":{}}`},
 
+		"zero spelled 0.0": {schema: `{"properties":{"t":{"required":["a"],"properties":{"a":{"type":"string","minLength":0.0,"maxLength":0}}}}}`, body: perRow, form: url.Values{"v1": {""}, "v1e": {"1"}}, want: `{"t":{"a":""}}`},
+
 		"untyped, no table":      {schema: `{"properties":{"s":{"type":"string"}}}`},
 		"a boolean schema":       {schema: `true`},
 		"an array":               {schema: `{"type":"array","items":{"type":"string"}}`},
@@ -80,6 +82,8 @@ func TestChoicesLookDifferent(t *testing.T) {
 	for schema, want := range map[string]string{
 		`{"enum":["1",1,"a","a ","null",null,"b"]}`:                       `"1" | 1 | "a" | "a " | "null" | null | "b"`,
 		`{"enum":["1",1,"\"1\""]}`:                                        `"1" | 1 | "\"1\""`,
+		`{"enum":["Caf\u00e9","Cafe\u0301","x"]}`:                         `"Caf\u00e9" | "Cafe\u0301" | "x"`,
+		`{"enum":["Caf\u00e9","Th\u00e9"]}`:                               "Caf\u00e9 | Th\u00e9",
 		`{"enum":["a","b c",2]}`:                                          `a | b c | 2`,
 		`{"type":"object","properties":{"x":{"enum":["No answer","x"]}}}`: `"No answer" | "x"`,
 	} {

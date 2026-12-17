@@ -12,6 +12,8 @@ import (
 	"strings"
 	"unicode"
 
+	"golang.org/x/text/unicode/norm"
+
 	"github.com/SnapdragonPartners/maestro-agents/blocks"
 )
 
@@ -299,9 +301,9 @@ func (b *formBuilder) scalar(n *node, path []string, name string, required bool)
 		c.Options = []option{{Label: "Yes", value: json.RawMessage("true")}, {Label: "No", value: json.RawMessage("false")}}
 	case n.str("type") == "string":
 		c.Kind = controlText
-		var least json.Number
+		var least float64 // JSON spells zero in more ways than one
 		_ = json.Unmarshal(n.kw["minLength"], &least)
-		c.CanBeEmpty = !c.Must() && (least == "" || least == "0")
+		c.CanBeEmpty = !c.Must() && least <= 0
 	case n.str("type") == "number", n.str("type") == "integer":
 		c.Kind = controlNumber
 	default:
@@ -349,18 +351,21 @@ const noAnswer = "No answer"
 
 // tellApart quotes every string of a choice if any two of its options
 // would look alike, such as "1" and 1, or one like noAnswer: the person
-// must see which they send. Quoted, two different values never look alike.
+// must see which they send. Quoted in ASCII, with every other character
+// by its code, two different values never look alike.
 func (c *control) tellApart() {
 	seen := map[string]bool{noAnswer: !c.Must()}
 	alike := false
 	for i := range c.Options {
-		alike = alike || seen[c.Options[i].Label]
-		seen[c.Options[i].Label] = true
+		// One letter can be spelled in several ways that are drawn alike.
+		look := norm.NFKC.String(c.Options[i].Label)
+		alike = alike || seen[look]
+		seen[look] = true
 	}
 	for i := range c.Options {
 		var s string
 		if v := bytes.TrimSpace(c.Options[i].value); alike && v[0] == '"' && json.Unmarshal(v, &s) == nil {
-			c.Options[i].Label = strconv.QuoteToGraphic(s)
+			c.Options[i].Label = strconv.QuoteToASCII(s)
 		}
 	}
 }

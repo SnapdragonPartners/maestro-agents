@@ -144,8 +144,9 @@ type requestView struct {
 	Blocks           []blockView
 	Cites            []citeView
 	standalone.RequestStatus
-	// Newer says the body is of a version this program does not know.
-	Newer bool
+	// Newer says the body is of a version this program does not know, and
+	// Long that it is too long to draw.
+	Newer, Long bool
 }
 
 // blockView is a display block as a page draws it.
@@ -251,7 +252,16 @@ func (s *server) showRequest(w http.ResponseWriter, r *request, ws *standalone.W
 			return
 		}
 	}
-	s.render(w, status, "request", &view{Title: v.Title, CSRF: r.sess.csrf, Data: v})
+	page := &view{Title: v.Title, CSRF: r.sess.csrf, Data: v}
+	if _, err := s.draw("request", page); errors.Is(err, errLongPage) {
+		// A body of empty cells is short as stored and long as a page. The
+		// request can still be answered, in JSON, its body read as stored.
+		v.Long, v.Blocks, v.Cites = true, nil, nil
+		if v.Form != nil {
+			v.Form = &answerForm{Schema: v.Form.Schema, Text: v.Form.Text, Raw: true, Only: true}
+		}
+	}
+	s.render(w, status, "request", page)
 }
 
 // drawBody makes the views of a request's blocks. Everything in them is an

@@ -117,6 +117,7 @@ func (h *host) makeRun(ctx context.Context, t *store.Trigger, runID, agentType s
 		TriggerID: t.ID, TriggerKind: t.Kind, Trigger: t.Payload,
 	})
 	if err != nil {
+		h.requests.unsure(t.ID) // it may have been made
 		return store.Run{}, fmt.Errorf("create run: %w", err)
 	}
 	h.requests.answered(t.Instance, t.ID)

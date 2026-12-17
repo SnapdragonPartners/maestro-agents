@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -49,9 +50,12 @@ func askType() *agent.Type[struct{}] {
 				t := agent.Goto("done", d)
 				t.Publish = []agent.Publication{p}
 				req := agent.Request{Kind: agent.RequestReview, Handler: "act", Title: "Review " + markup, Prompt: "Check it.\n" + markup}
-				if data[0] == '{' {
+				switch {
+				case data[0] == '{':
 					req.ResponseSchema = data
-				} else {
+				case string(data) == "long":
+					req.Body, req.ResponseSchema = sparseBody(), json.RawMessage(`{"type":"string"}`)
+				default:
 					req.Body, req.ResponseSchema = fullBody(p.Digest()), json.RawMessage(fullSchema)
 				}
 				t.Requests = []agent.Request{req}
@@ -66,6 +70,22 @@ const fullSchema = `{"type":"object","required":["records","verdict"],"additiona
  "verdict":{"enum":["keep","drop <b>"],"title":"Verdict"},
  "records":{"properties":{"r1":{"enum":["approve","reject"]},"r2":{"type":"object","properties":{"ok":{"type":"boolean"},"total":{"type":"number"}}}},"required":["r1"]},
  "note":{"type":"string","maxLength":20}}}`
+
+// sparseBody is short, and very long once drawn: tables of empty cells.
+func sparseBody() []blocks.Block {
+	var out []blocks.Block
+	for i := range 20 {
+		b := blocks.Block{Type: blocks.TypeTable, ID: fmt.Sprintf("t%d", i)}
+		for c := range blocks.MaxColumns {
+			b.Columns = append(b.Columns, blocks.Column{ID: fmt.Sprintf("c%d", c), Label: "c", Align: blocks.AlignCenter})
+		}
+		for r := range blocks.MaxRows {
+			b.Rows = append(b.Rows, blocks.Row{ID: fmt.Sprintf("r%d", r), Cells: map[string]string{}})
+		}
+		out = append(out, b)
+	}
+	return out
+}
 
 func fullBody(digest string) []blocks.Block {
 	table := blocks.Block{
@@ -523,5 +543,21 @@ func TestStopWaitsForAnswers(t *testing.T) {
 	case <-stopped:
 	case <-time.After(10 * time.Second):
 		t.Fatal("did not stop")
+	}
+}
+
+// A request too long to draw is still shown, and answered.
+func TestLongRequestIsAnswerable(t *testing.T) {
+	l := newLive(t)
+	req := l.drop(t, "long.txt", "long")
+	for _, q := range []string{"", "?raw=1"} {
+		w := l.get("/requests/" + req.ID + q)
+		if page := w.Body.String(); w.Code != http.StatusOK || !strings.Contains(page, "too long to show") || !strings.Contains(page, `name="vjson"`) || len(page) > 100_000 {
+			t.Fatalf("%q = %d, %d bytes", q, w.Code, len(page))
+		}
+	}
+	w := l.post("/requests/"+req.ID, url.Values{fieldOperator: {"Ann"}, fieldRaw: {`"ok"`}})
+	if w.Code != http.StatusSeeOther || !strings.HasPrefix(w.Header().Get("Location"), "/runs/") {
+		t.Fatalf("the answer = %d: %.500s", w.Code, w.Body)
 	}
 }
