@@ -836,7 +836,8 @@ unknown one is.
 | `GET /api/agents` | `{"agents": [{"name", "display_name", "agent_type", "bundle", "namespace", "inbox", "outputs", "pages"}]}`, `pages` the path of the bundle's renderer, absent without one. |
 | `GET /api/runs?agent=NAME` | `{"runs", "more", "next"}`, newest first, each run as the next route gives it. Optional `status` (`runnable`, `succeeded`, `failed`, `cancelled`), `limit` (25 by default, at most 100) and `after` (the last page's `next`). |
 | `GET /api/runs/{run}` | The run's status (section 2), with `agent` and `input`, its file's name. A host that knows the run's ID, from an answer or as `<agent>.sha256-<hex>` of a file, needs no list. |
-| `GET /api/runs/{run}/artifacts/{digest}` | A file the run published, as a download: `application/octet-stream` whatever type the agent gave it. Optional `name`, which of the names the run published that content under (the first by default); one it did not is not found. A connection that ends before `Content-Length` bytes means the file could not be read whole. A `HEAD` answers from the run's record, without reading the content, so only a `GET` says it can be read. |
+| `POST /api/runs/{run}/stop` | Asks the run to stop, for the operator (section 1's cancel request); no body is read. 202 `{"run", "recorded": true}` once the request is recorded: the run ends `cancelled`, usually at once, unless its last commit came first, so follow its status. 200 with `recorded` false: it had already ended. Asking again is safe. 503: the app is closing, or cannot say whether it was recorded. |
+| `GET /api/runs/{run}/artifacts/{digest}` | A file the run published, as a download: `application/octet-stream` whatever type the agent gave it. Optional `name`, which of the names the run published that content under (the first by default); one it did not is not found, and any other query is 400. A connection that ends before `Content-Length` bytes means the file could not be read whole. A `HEAD` answers from the run's record, without reading the content, so only a `GET` says it can be read. |
 | `GET /api/requests` | `{"requests", "total", "more", "complete"}`, the open requests of every agent, oldest first, without their bodies. Optional `limit` (50, at most 100) and `after` (a request ID). `complete` is false while the host is still reading the runs there were when it started, or cannot read one. |
 | `GET /api/requests/{request}` | The request (section 4), with `agent`, `answered_by` (the run that acts on its answer, empty while it is open) and `answerable` (false when the program no longer has its handler, or a run of another type took the request's ID). |
 | `POST /api/requests/{request}/response` | Takes `{"value", "operator"}` as `application/json`, `operator` optional with a bearer token. 202 `{"run", "created"}` once the answer is recorded: `run` will act on it, and `created` is false if the request was answered before. 409: the agent is still at work on the item, so try again. 413: the value is over 1 MiB. 422: the schema refuses it. 503: the app is closing, or cannot say whether the answer was recorded, so read the request again first. |
@@ -859,10 +860,10 @@ session cookie. The app host is for a person's own computer.
 The host the process runs can also be opened in process:
 `standalone.OpenWorkspace(ctx, standalone.AppProgram{Bundles: ...}, dir,
 stderr)` returns a `*standalone.Workspace` (`Run`, `Submit`, `Respond`,
-`Accept`, `Agents`, `Runs`, `Status`, `Request`, `OpenRequests`, `Store`,
-`Close`), and `ErrNotConfigured` when the workspace has no configuration
+`Accept`, `Stop`, `Agents`, `Runs`, `Status`, `Request`, `OpenRequests`,
+`Store`, `Close`), and `ErrNotConfigured` when the workspace has no configuration
 yet. `Respond` runs the handler to its end; `Accept` records the answer
-and returns, and `Run` acts on it. `SetupWorkspace` makes one and returns the
+and returns, and `Run` acts on it. `Stop` asks a run to stop. `SetupWorkspace` makes one and returns the
 workspace open (`AppProgram.Setup` lists what it can offer): the key goes
 to `<user config dir>/maestro-agents/workspace-….json`, owner-only, and
 the configuration is published only once the workspace has opened, never

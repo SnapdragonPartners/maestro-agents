@@ -129,6 +129,7 @@ func newServer(h *process, token, addr string) (*server, error) {
 		},
 		"/runs":                          {policy: policyPage, get: s.runsPage},
 		"/runs/{run}":                    {policy: policyPage, get: s.runPage},
+		"/runs/{run}/stop":               {policy: policyPage, get: s.stopPage, post: s.stopSubmit},
 		"/runs/{run}/artifacts/{digest}": {policy: policyPage, get: s.download},
 
 		"/api/agents":                        {policy: policyAPI, get: s.apiAgents},
@@ -137,6 +138,7 @@ func newServer(h *process, token, addr string) (*server, error) {
 		"/api/requests/{request}/response":   {policy: policyAPI, post: s.apiRespond, body: maxAnswerBody},
 		"/api/runs":                          {policy: policyAPI, get: s.apiRuns},
 		"/api/runs/{run}":                    {policy: policyAPI, get: s.apiRun},
+		"/api/runs/{run}/stop":               {policy: policyAPI, post: s.apiStop},
 		"/api/runs/{run}/artifacts/{digest}": {policy: policyAPI, get: s.download},
 	}
 	return s, nil

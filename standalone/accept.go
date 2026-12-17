@@ -12,10 +12,11 @@ import (
 	"github.com/SnapdragonPartners/maestro-agents/store"
 )
 
-// ErrUnknownOutcome is Accept's error when the store could not say whether
-// the answer was recorded: read the request again before answering again.
+// ErrUnknownOutcome is Accept's and Stop's error when the store could not
+// say whether the answer, or the request to stop, was recorded: read the
+// request again before answering again; stopping again is safe.
 // If it wraps store.ErrUnusable, only the store reopened can say.
-var ErrUnknownOutcome = errors.New("standalone: the answer may or may not have been recorded")
+var ErrUnknownOutcome = errors.New("standalone: it may or may not have been recorded")
 
 // Accepted is an answer recorded: the run that acts on it.
 type Accepted struct {
@@ -138,6 +139,11 @@ func (h *host) acceptedRun(ctx context.Context, req *agent.Request) (Accepted, b
 // watch's own unlocks do not wake it, or it would never rest.
 func (h *host) unlock(instance string) {
 	h.locks.unlock(instance)
+	h.wakeWatch()
+}
+
+// wakeWatch starts the watch's next pass at once.
+func (h *host) wakeWatch() {
 	select {
 	case h.wake <- struct{}{}:
 	default: // one is pending, or this is ADR 0017's host, which has none

@@ -1,0 +1,124 @@
+package standalone
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/SnapdragonPartners/maestro-agents/agent"
+	"github.com/SnapdragonPartners/maestro-agents/store"
+)
+
+// A run at work is told to stop at once, not at its next heartbeat, and
+// ends for the operator's reason; asking again changes nothing.
+func TestStopRunningRun(t *testing.T) {
+	ctx := context.Background()
+	w := newWSAgent()
+	p := wsProgram(w)
+	p.heartbeat = time.Hour
+	dir := t.TempDir()
+	writeWSConfig(t, dir, wsConfig(askAgents("100ms")))
+	ws := openWS(t, p, dir)
+	defer runWS(t, ws)()
+	writeFile(t, filepath.Join(dir, "a/Inbox/1.txt"), "block")
+	run := <-w.started
+	if st, err := ws.Stop(ctx, run); err != nil || st != (Stopped{Run: run, Recorded: true}) {
+		t.Fatalf("Stop = %+v, %v", st, err)
+	}
+	stopped := func() bool {
+		st, err := ws.Status(ctx, run)
+		return err == nil && st.Phase == agent.PhaseCancelled && st.Reason.Code == agent.ReasonOperator
+	}
+	eventually(t, "the run stopped", stopped)
+	if _, err := ws.Stop(ctx, run); err != nil || !stopped() {
+		t.Fatalf("stopped again: %v", err)
+	}
+	// A file's run and its instance share an ID.
+	eventually(t, "the activation over", func() bool { return !active(ws) })
+	if _, ok := ws.h.beats.Load(run); ok {
+		t.Fatal("the heartbeat left its channel")
+	}
+}
+
+// A run nothing is executing is claimed at once and ends without a step,
+// in a watch that would next look in an hour.
+func TestStopQueuedRun(t *testing.T) {
+	ctx := context.Background()
+	w := newWSAgent()
+	p := wsProgram(w)
+	dir := t.TempDir()
+	writeWSConfig(t, dir, wsConfig(askAgents("1h")))
+	ws := openWS(t, p, dir)
+	defer runWS(t, ws)()
+	// Made behind the watch's back, after its first pass.
+	eventually(t, "the watch at rest", func() bool { page, err := ws.OpenRequests(ctx, "", 0); return err == nil && page.Complete })
+	time.Sleep(100 * time.Millisecond)
+	run := store.Run{ID: "a.x", Instance: "a.x", AgentType: "reader", TriggerID: "x", TriggerKind: agent.TriggerFolder}
+	if _, _, err := ws.h.st.CreateRun(ctx, run); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := ws.Stop(ctx, run.ID); err != nil || !st.Recorded {
+		t.Fatalf("Stop = %+v, %v", st, err)
+	}
+	eventually(t, "the run stopped", func() bool {
+		st, err := ws.Status(ctx, run.ID)
+		return err == nil && st.Phase == agent.PhaseCancelled && st.Reason.Code == agent.ReasonOperator
+	})
+	if len(w.started) != 0 {
+		t.Fatal("the run took a step")
+	}
+}
+
+// cancelStore fails the next cancel request, after recording it if lands.
+type cancelStore struct {
+	store.Store
+	lands bool
+}
+
+func (s *cancelStore) RequestCancel(ctx context.Context, run string, cause store.CancelCause) (store.CancelRequest, bool, error) {
+	if s.lands {
+		_, _, _ = s.Store.RequestCancel(ctx, run, cause)
+	}
+	return store.CancelRequest{}, false, errors.New("the disk is gone")
+}
+
+// A run that has ended keeps its outcome, one the workspace does not serve
+// is none of its runs, and a store that cannot say is reported so.
+func TestStopRefusals(t *testing.T) {
+	ctx := context.Background()
+	p := wsProgram(newWSAgent())
+	dir, ids := askedWS(t, p, "a/Inbox/1.txt", "b/Inbox/2.txt")
+	agents := askAgents("100ms")
+	delete(agents, "b")
+	writeWSConfig(t, dir, wsConfig(agents))
+	ws := openWS(t, p, dir)
+	ended, removed := runOfRequest(ids[0]), runOfRequest(ids[1])
+	if st, err := ws.Stop(ctx, ended); err != nil || st != (Stopped{Run: ended}) {
+		t.Fatalf("an ended run = %+v, %v", st, err)
+	}
+	if st, err := ws.Status(ctx, ended); err != nil || st.Phase != agent.PhaseSucceeded || st.CancelRequested != nil {
+		t.Fatalf("its status = %+v, %v", st, err)
+	}
+	for _, id := range []string{"nope", "", removed} {
+		if _, err := ws.Stop(ctx, id); !errors.Is(err, ErrNoRun) {
+			t.Errorf("Stop(%q) = %v, want ErrNoRun", id, err)
+		}
+	}
+	if _, ok, err := ws.h.st.CancelRequest(ctx, removed); err != nil || ok {
+		t.Fatalf("a removed agent's run has a request: %v, %v", ok, err)
+	}
+	if _, _, err := ws.h.st.CreateRun(ctx, store.Run{ID: "a.x", Instance: "a.x", AgentType: "reader", TriggerID: "x"}); err != nil {
+		t.Fatal(err)
+	}
+	whole := ws.h.st
+	ws.h.st = &cancelStore{Store: whole, lands: true}
+	if _, err := ws.Stop(ctx, "a.x"); !errors.Is(err, ErrUnknownOutcome) {
+		t.Fatalf("an unsure store = %v", err)
+	}
+	ws.h.st = whole
+	if st, err := ws.Stop(ctx, "a.x"); err != nil || !st.Recorded {
+		t.Fatalf("asked again = %+v, %v", st, err)
+	}
+}

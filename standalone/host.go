@@ -58,6 +58,9 @@ type host struct {
 	// 20 and 21); nil for ADR 0017's host.
 	requests *requestIndex
 	wake     chan struct{}
+	// beats holds, by instance, the channel that makes its activation's
+	// heartbeat beat at once (beatNow).
+	beats sync.Map
 	// locks serializes activations per instance in the process.
 	locks instanceLocks
 	// appPrincipal and appConcurrency are the app host's shared settings.
@@ -222,15 +225,20 @@ func (h *host) afterError(ctx context.Context, run *store.Run, err error, fence 
 // startHeartbeat renews the claim's lease until ctx ends; the host ends
 // it when the activation returns. A heartbeat that returns a cancel
 // request cancels the activation with the request's cause (ADR 0024, item
-// 6) and goes on renewing the lease until the activation's final commit.
+// 6; beatNow makes it look at once) and goes on renewing the lease until the activation's final commit.
 // Its channel delivers one value when it has stopped: the
 // store.ErrUnusable that stopped it, after cancelling the activation (ADR
 // 0017, item 10), or nil.
 func (h *host) startHeartbeat(ctx context.Context, cancel context.CancelCauseFunc, f store.Fence) <-chan error {
 	done := make(chan error, 1)
+	// Before the activation reads its run's cancel request: one recorded
+	// after that read finds the channel here.
+	now := make(chan struct{}, 1)
+	h.beats.Store(f.Instance, now)
 	go func() {
 		var fatal error
 		defer func() { done <- fatal }()
+		defer h.beats.CompareAndDelete(f.Instance, now)
 		t := time.NewTicker(h.heartbeat)
 		defer t.Stop()
 		requested := false
@@ -239,6 +247,7 @@ func (h *host) startHeartbeat(ctx context.Context, cancel context.CancelCauseFun
 			case <-ctx.Done():
 				return
 			case <-t.C:
+			case <-now:
 			}
 			_, req, err := h.st.Heartbeat(context.WithoutCancel(ctx), f, leaseDuration)
 			switch {

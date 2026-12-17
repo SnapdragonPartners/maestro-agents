@@ -44,12 +44,17 @@ func (s *server) download(w http.ResponseWriter, r *request) {
 	if ws == nil {
 		return
 	}
+	q, err := query(r, "name")
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
 	st, err := ws.Status(r.Context(), r.ids["run"])
 	if err != nil {
 		s.fail(w, err)
 		return
 	}
-	a, rc, err := published(r.Context(), ws, &st, r.ids["digest"], r.URL.Query().Get("name"))
+	a, rc, err := published(r.Context(), ws, &st, r.ids["digest"], q.Get("name"))
 	if err != nil {
 		s.fail(w, err)
 		return

@@ -50,6 +50,10 @@ func askType() *agent.Type[struct{}] {
 				if err != nil {
 					return agent.Transition[struct{}]{}, err
 				}
+				if string(data) == "wait" {
+					<-ctx.Done()
+					return agent.Transition[struct{}]{}, ctx.Err()
+				}
 				p, err := agent.PublishBytes("diff.txt", "text/html", []byte("- old\n+ "+markup+"\n"))
 				if err != nil {
 					return agent.Transition[struct{}]{}, err
@@ -432,7 +436,7 @@ func TestRunsAPI(t *testing.T) {
 		t.Fatalf("status = %+v", st)
 	}
 	for path, want := range map[string]int{
-		"/api/runs": 400, "/api/runs?agent=nobody": 404, "/api/runs?agent=asker&status=running": 400, "/api/runs?agent=asker&limit=0": 400,
+		"/api/runs": 400, "/api/runs?agent=nobody": 404, "/api/runs?agent=asker&status=running": 400, "/api/runs?agent=asker&status=waiting": 400, "/api/runs?agent=asker&limit=0": 400,
 		"/api/runs?agent=asker&agent=asker": 400, "/api/runs?agent=asker&x=1": 400, "/api/runs?agent=asker&after=asker.none": 404,
 		"/api/runs/asker.none": 404, "/api/requests/asker.none.1.0": 404, "/api/requests/x": 404, "/api/requests/" + strings.Repeat("A", 200) + ".1.0": 404, "/api/requests?after=x": 404, "/api/requests?limit=x": 400,
 		"/runs?agent=nobody": 404, "/runs/asker.none": 404, "/requests/x": 404, "/requests?x=1": 400,
@@ -497,6 +501,11 @@ func TestDownloadNames(t *testing.T) {
 	if w := l.get("/api/runs/" + req.Run + "/artifacts/" + st.Artifacts[0].Digest + "?name=other.txt"); w.Code != http.StatusNotFound {
 		t.Errorf("a name the run did not publish = %d", w.Code)
 	}
+	for _, q := range []string{"?nam=diff.txt", "?name=diff.txt&name=x", "?name=%zz"} {
+		if w := l.get("/api/runs/" + req.Run + "/artifacts/" + st.Artifacts[0].Digest + q); w.Code != http.StatusBadRequest {
+			t.Errorf("%s = %d", q, w.Code)
+		}
+	}
 }
 
 // Text is shown in a page up to the limit, whatever size the record says.
@@ -515,6 +524,84 @@ func TestInlineTextKeepsItsLimit(t *testing.T) {
 		if got, err := l.s.inlineText(r, ws, &st, st.Artifacts[0].Digest, limit); err != nil || len(got) != want {
 			t.Errorf("limit %d = %d bytes, %v; want %d", limit, len(got), err, want)
 		}
+	}
+}
+
+// working gives the agent a file that keeps it at work, and waits for its
+// run to be.
+func (l *live) working(t *testing.T, name string) string {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(l.dir, "Asker", "Inbox", name), []byte("wait"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var page struct {
+		Runs []struct{ Run, Phase string }
+	}
+	eventually(t, "the run at work", func() bool {
+		w := l.get("/api/runs?agent=asker&status=runnable")
+		return json.Unmarshal(w.Body.Bytes(), &page) == nil && len(page.Runs) == 1 && page.Runs[0].Phase == "running"
+	})
+	return page.Runs[0].Run
+}
+
+// A run is stopped from its page, after a page that asks; once it is, or
+// has ended, there is nothing to stop.
+func TestStopFromAPage(t *testing.T) {
+	l := newLive(t)
+	run := l.working(t, "a<b>.txt")
+	link := `<a href="/runs/` + run + `/stop">`
+	if page := l.get("/runs/" + run).Body.String(); !strings.Contains(page, link) {
+		t.Fatalf("no link to stop the run: %s", page)
+	}
+	w := l.get("/runs/" + run + "/stop")
+	if page := w.Body.String(); w.Code != http.StatusOK || !strings.Contains(page, "a&lt;b&gt;.txt") || !strings.Contains(page, "cannot be undone") || strings.Contains(page, "http-equiv") {
+		t.Fatalf("the question = %d: %s", w.Code, page)
+	}
+	if st := l.get("/runs/" + run).Body.String(); !strings.Contains(st, "running") {
+		t.Fatal("asking stopped the run")
+	}
+	w = l.post("/runs/"+run+"/stop", url.Values{})
+	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/runs/"+run {
+		t.Fatalf("stopping = %d: %s", w.Code, w.Body)
+	}
+	eventually(t, "the run stopped", func() bool { return strings.Contains(l.get("/runs/"+run).Body.String(), "cancelled (operator)") })
+	if page := l.get("/runs/" + run).Body.String(); strings.Contains(page, link) {
+		t.Fatal("a stopped run can still be stopped")
+	}
+	for _, w := range []*httptest.ResponseRecorder{l.get("/runs/" + run + "/stop"), l.post("/runs/"+run+"/stop", url.Values{})} {
+		if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/runs/"+run {
+			t.Errorf("a stopped run's question = %d", w.Code)
+		}
+	}
+	if w := l.post("/runs/nope/stop", url.Values{}); w.Code != http.StatusNotFound {
+		t.Errorf("an unknown run = %d", w.Code)
+	}
+}
+
+func TestStopByAPI(t *testing.T) {
+	l := newLive(t)
+	run := l.working(t, "a.txt")
+	stop := func(run string) *httptest.ResponseRecorder {
+		return ask(l.s, "POST", "/api/runs/"+run+"/stop", "", header("Authorization", "Bearer "+l.s.token))
+	}
+	if w := stop(run); w.Code != http.StatusAccepted || strings.TrimSpace(w.Body.String()) != `{"run":"`+run+`","recorded":true}` {
+		t.Fatalf("stopping = %d: %s", w.Code, w.Body)
+	}
+	eventually(t, "the run stopped", func() bool { return strings.Contains(l.get("/api/runs/"+run).Body.String(), `"cancelled"`) })
+	ended := l.drop(t, "b.txt", "go").Run
+	eventually(t, "the other run over", func() bool { return strings.Contains(l.get("/api/runs/"+ended).Body.String(), `"succeeded"`) })
+	if w := stop(ended); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"recorded":false`) {
+		t.Fatalf("an ended run = %d: %s", w.Code, w.Body)
+	}
+	if w := stop("nope"); w.Code != http.StatusNotFound {
+		t.Fatalf("an unknown run = %d", w.Code)
+	}
+	// Told to stop, the process takes no more.
+	l.s.h.mu.Lock()
+	l.s.h.state = stateStopping
+	l.s.h.mu.Unlock()
+	if w := stop(ended); w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("while closing = %d", w.Code)
 	}
 }
 
@@ -594,7 +681,7 @@ func TestLongPage(t *testing.T) {
 // finished, and the workspace closes after it.
 func TestStopWaitsForAnswers(t *testing.T) {
 	l := newLive(t)
-	ws := l.s.h.admitAnswer()
+	ws := l.s.h.admit()
 	if ws == nil {
 		t.Fatal("not admitted")
 	}
@@ -608,10 +695,10 @@ func TestStopWaitsForAnswers(t *testing.T) {
 		t.Fatal("stopped with an answer being recorded")
 	case <-time.After(200 * time.Millisecond):
 	}
-	if l.s.h.admitAnswer() != nil {
+	if l.s.h.admit() != nil {
 		t.Fatal("admitted while stopping")
 	}
-	l.s.h.answers.Done()
+	l.s.h.writes.Done()
 	select {
 	case <-stopped:
 	case <-time.After(10 * time.Second):
