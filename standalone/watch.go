@@ -475,6 +475,11 @@ func (w *watcher) done(r *result, shuttingDown bool) {
 	delete(w.inflight, instance)
 	if w.unslotted[instance] {
 		delete(w.unslotted, instance)
+		if r.interrupted() && !shuttingDown && !errors.Is(r.Err, agent.ErrNotActivatable) {
+			// A stop not yet carried out: looked at again after its
+			// retry delay, slots full or not (ADR 0032, item 23).
+			w.stopNoticed.Store(true)
+		}
 	} else {
 		w.slots.release()
 	}
