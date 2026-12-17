@@ -117,7 +117,19 @@ func invalidAnswer(err error) string {
 	if _, after, ok := strings.Cut(msg, agent.ErrInvalidResponse.Error()+": "); ok {
 		msg = after
 	}
-	return "the answer is not one this request accepts: " + msg
+	return "the answer is not one this request accepts: " + clip(msg)
+}
+
+// maxMistakes bounds what is said of an answer's mistakes: a schema can
+// find one in every row.
+const maxMistakes = 4 << 10
+
+// clip cuts a long message at a character.
+func clip(msg string) string {
+	if len(msg) <= maxMistakes {
+		return msg
+	}
+	return strings.ToValidUTF8(msg[:maxMistakes], "") + " … and more"
 }
 
 // fail answers an API request with an error.

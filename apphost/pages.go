@@ -236,7 +236,7 @@ func (s *server) requestSubmit(w http.ResponseWriter, r *request) {
 		return
 	}
 	if err != nil {
-		v.Errors = err.Error()
+		v.Errors = clip(err.Error())
 		s.showRequest(w, r, ws, http.StatusUnprocessableEntity, v)
 		return
 	}

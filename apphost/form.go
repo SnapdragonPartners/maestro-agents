@@ -430,7 +430,7 @@ func (f *answerForm) read(form url.Values) (json.RawMessage, error) {
 		v, err := c.read(form, c.Required && (len(c.path) == 0 || given[pathKey(c.path[:len(c.path)-1])]))
 		values[i], draft[i] = v, v
 		if err != nil && c.Text != "" {
-			draft[i], _ = json.Marshal(c.Text)
+			draft[i], _ = encode(c.Text)
 		}
 		errs = append(errs, err)
 	}
@@ -507,7 +507,7 @@ func (f *answerForm) build(all []*control, values []json.RawMessage, given map[s
 			at(o.path)
 		}
 	}
-	v, err := json.Marshal(root)
+	v, err := encode(root)
 	if err != nil {
 		return nil, fmt.Errorf("encode the answer: %w", err)
 	}
@@ -564,11 +564,23 @@ func (c *control) text(form url.Values, typed string, required bool) (json.RawMe
 	case c.Text == "" && !required && !c.Empty:
 		return nil, nil //nolint:nilnil // left out
 	}
-	v, err := json.Marshal(c.Text)
+	v, err := encode(c.Text)
 	if err != nil {
 		return nil, fmt.Errorf("encode the answer: %w", err)
 	}
 	return v, nil
+}
+
+// encode is json.Marshal without its escapes for HTML, which make some
+// characters six bytes and would count against the answer's size.
+func encode(v any) (json.RawMessage, error) {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err //nolint:wrapcheck // the caller says what it encodes
+	}
+	return bytes.TrimSuffix(b.Bytes(), []byte("\n")), nil
 }
 
 // lines gives a text area's content its line ends back: a browser sends

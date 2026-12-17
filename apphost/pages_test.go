@@ -591,3 +591,25 @@ func TestUnreadableArtifact(t *testing.T) {
 		t.Fatalf("the download = %d", w.Code)
 	}
 }
+
+// An answer wrong in very many places is refused with its draft and some of
+// the mistakes, not all.
+func TestManyMistakes(t *testing.T) {
+	l := newLive(t)
+	req := l.drop(t, "a.json", `{"type":"array","items":{"enum":["`+strings.Repeat("allowed", 20)+`"]}}`)
+	draft := "[" + strings.Repeat("1,", 200_000) + "1]"
+	w := l.post("/requests/"+req.ID, url.Values{fieldOperator: {"Ann"}, fieldRaw: {draft}})
+	if page := w.Body.String(); w.Code != http.StatusUnprocessableEntity || !strings.Contains(page, "and more") || !strings.Contains(page, draft) || len(page) > len(draft)+20_000 {
+		t.Fatalf("= %d, %d bytes: %.600s", w.Code, w.Body.Len(), w.Body)
+	}
+}
+
+// A guided answer is measured as it was typed, markup and all.
+func TestGuidedAnswerSize(t *testing.T) {
+	l := newLive(t)
+	req := l.drop(t, "a.json", `{"type":"string"}`)
+	w := l.post("/requests/"+req.ID, url.Values{fieldOperator: {"Ann"}, "v1": {strings.Repeat("<&>", 200_000)}})
+	if w.Code != http.StatusSeeOther {
+		t.Fatalf("= %d: %.600s", w.Code, w.Body)
+	}
+}
