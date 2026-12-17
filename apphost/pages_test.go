@@ -584,13 +584,16 @@ func TestStopByAPI(t *testing.T) {
 	stop := func(run string) *httptest.ResponseRecorder {
 		return ask(l.s, "POST", "/api/runs/"+run+"/stop", "", header("Authorization", "Bearer "+l.s.token))
 	}
-	if w := stop(run); w.Code != http.StatusAccepted || strings.TrimSpace(w.Body.String()) != `{"run":"`+run+`","recorded":true}` {
+	if w := stop(run); w.Code != http.StatusAccepted || strings.TrimSpace(w.Body.String()) != `{"run":"`+run+`","ended":false}` {
 		t.Fatalf("stopping = %d: %s", w.Code, w.Body)
 	}
 	eventually(t, "the run stopped", func() bool { return strings.Contains(l.get("/api/runs/"+run).Body.String(), `"cancelled"`) })
+	if w := stop(run); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"ended":true`) {
+		t.Fatalf("asked again once stopped = %d: %s", w.Code, w.Body)
+	}
 	ended := l.drop(t, "b.txt", "go").Run
 	eventually(t, "the other run over", func() bool { return strings.Contains(l.get("/api/runs/"+ended).Body.String(), `"succeeded"`) })
-	if w := stop(ended); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"recorded":false`) {
+	if w := stop(ended); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"ended":true`) {
 		t.Fatalf("an ended run = %d: %s", w.Code, w.Body)
 	}
 	if w := stop("nope"); w.Code != http.StatusNotFound {

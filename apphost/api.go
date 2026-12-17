@@ -129,8 +129,8 @@ func (s *server) apiRun(w http.ResponseWriter, r *request) {
 	s.json(w, http.StatusOK, st)
 }
 
-// apiStop asks a run to stop: 202, since its own next commit ends it, or
-// 200 when it had already ended. The run is in the path, so no body is read.
+// apiStop asks a run to stop: 202, since it has yet to end, or 200 when it
+// had already ended. The run is in the path, so no body is read.
 func (s *server) apiStop(w http.ResponseWriter, r *request) {
 	if s.workspace(w, r) == nil {
 		return
@@ -141,7 +141,7 @@ func (s *server) apiStop(w http.ResponseWriter, r *request) {
 		return
 	}
 	status := http.StatusAccepted
-	if !st.Recorded {
+	if st.Ended {
 		status = http.StatusOK
 	}
 	s.json(w, status, st)

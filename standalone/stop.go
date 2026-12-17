@@ -11,17 +11,18 @@ import (
 // Stopped is what came of asking a run to stop.
 type Stopped struct {
 	Run string `json:"run"`
-	// Recorded is false when the run had already ended, and so keeps its
-	// outcome.
-	Recorded bool `json:"recorded"`
+	// Ended is true when the run had already ended, and so keeps its
+	// outcome, whatever was asked of it before.
+	Ended bool `json:"ended"`
 }
 
 // Stop asks a run to stop, for the person at the workspace (ADR 0032, item
-// 23): it records the cancel request of ADR 0024, item 6, and returns. The
-// run's own next commit ends it, cancelled for the reason "operator", unless
-// its last commit landed first; an activation in progress is told at once,
-// and a run between activations is claimed for it. Asking again changes
-// nothing. A run the workspace does not serve is ErrNoRun.
+// 23): it records the cancel request of ADR 0024, item 6, and returns. An
+// activation in progress is told at once, and a run between activations is
+// claimed for it before any other; it then ends cancelled, for the reason
+// "operator". A run that was already committing its end keeps that outcome,
+// so only its status says how it ended. Asking again changes nothing. A run
+// the workspace does not serve is ErrNoRun.
 //
 // ctx ends the read before the request is recorded, never its recording. An
 // error that leaves it unsure whether it was is ErrUnknownOutcome, and
@@ -31,6 +32,9 @@ func (ws *Workspace) Stop(ctx context.Context, id string) (Stopped, error) {
 	run, err := h.servedRun(ctx, id)
 	if err != nil {
 		return Stopped{}, err
+	}
+	if run.Status.Terminal() {
+		return Stopped{Run: run.ID, Ended: true}, nil
 	}
 	_, recorded, err := h.st.RequestCancel(context.WithoutCancel(ctx), run.ID, store.CancelOperator)
 	switch {
@@ -44,7 +48,7 @@ func (ws *Workspace) Stop(ctx context.Context, id string) (Stopped, error) {
 		h.beatNow(run.Instance)
 		h.wakeWatch()
 	}
-	return Stopped{Run: run.ID, Recorded: recorded}, nil
+	return Stopped{Run: run.ID, Ended: !recorded}, nil
 }
 
 // beatNow makes the heartbeat of an instance's activation, if there is one

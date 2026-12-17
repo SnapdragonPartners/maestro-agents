@@ -601,14 +601,15 @@ multi-user deployment does not use it.
     required before the release (2026-12-17). It is ADR 0024 item 6's
     cancel request with the cause `operator`, recorded by
     `Workspace.Stop` and admitted as an answer is (item 20), so a stop
-    is recorded or refused, never lost to the process ending. The run's
-    own next commit ends it, and one that commits its end first keeps
-    that outcome.
+    is recorded or refused, never lost to the process ending. A request
+    recorded is not yet a run stopped: an activation already committing
+    the run's end is not called back, and the run keeps that outcome.
     - **It takes effect at once.** An activation learns of a request
       from its heartbeat, which beats every 20 seconds; a stop makes
       that heartbeat beat immediately, and wakes the watch to claim a
       run nothing is executing. With every slot in use such a run waits
-      for one, shown as `stopping`. Another process's host still learns
+      for one, shown as `stopping`, and gets the next that comes free:
+      the watch claims runs with a cancel request before any other. Another process's host still learns
       at its next heartbeat, which the app host, the store's only
       opener, never needs.
     - **The page asks first**, on a page of its own: a stop cannot be

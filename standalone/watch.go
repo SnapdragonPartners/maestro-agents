@@ -321,10 +321,8 @@ func (w *watcher) dispatch(ctx context.Context) {
 	if len(w.inflight) >= w.concurrency() {
 		return
 	}
-	claimable, err := w.st.Claimable(ctx)
-	if err != nil {
-		w.logger.Error("standalone: cannot list claimable runs", "error_class", errorClass(err))
-		w.fatal = w.fatal || errors.Is(err, store.ErrUnusable)
+	claimable := w.claimable(ctx)
+	if w.fatal {
 		return
 	}
 	now := time.Now()
@@ -365,6 +363,31 @@ func (w *watcher) dispatch(ctx context.Context) {
 	}
 }
 
+// claimable lists the claimable runs, none if it cannot. Those with a
+// cancel request come first when there are more runs than free slots: ending
+// one takes a moment, and what it would wait behind can take hours (ADR
+// 0032, item 23).
+func (w *watcher) claimable(ctx context.Context) []store.Claimable {
+	runs, err := w.st.Claimable(ctx)
+	if err != nil {
+		w.logger.Error("standalone: cannot list claimable runs", "error_class", errorClass(err))
+		w.fatal = w.fatal || errors.Is(err, store.ErrUnusable)
+		return nil
+	}
+	if len(runs) <= w.concurrency()-len(w.inflight) {
+		return runs
+	}
+	stopped, others := make([]store.Claimable, 0, len(runs)), make([]store.Claimable, 0, len(runs))
+	for _, c := range runs {
+		if w.cancelRequested(ctx, c.Run) {
+			stopped = append(stopped, c)
+		} else {
+			others = append(others, c)
+		}
+	}
+	return append(stopped, others...)
+}
+
 // claimableRun reads a claimable run, reporting false for one it cannot
 // read (marking a store that must be reopened fatal) and for one this host
 // does not serve, which it refuses for the process's life (ADR 0017 item
@@ -403,7 +426,7 @@ func (w *watcher) delayed(ctx context.Context, c store.Claimable, now time.Time)
 }
 
 // cancelRequested reports whether a run has a cancel request: such a run
-// is claimed at once, past its retry delay, once, so its activation
+// is claimed first, and past its retry delay, once, so its activation
 // commits cancelled (ADR 0024, item 6). A failed read counts as none; the run is
 // claimed after its delay all the same.
 func (w *watcher) cancelRequested(ctx context.Context, run string) bool {

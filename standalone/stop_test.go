@@ -24,7 +24,7 @@ func TestStopRunningRun(t *testing.T) {
 	defer runWS(t, ws)()
 	writeFile(t, filepath.Join(dir, "a/Inbox/1.txt"), "block")
 	run := <-w.started
-	if st, err := ws.Stop(ctx, run); err != nil || st != (Stopped{Run: run, Recorded: true}) {
+	if st, err := ws.Stop(ctx, run); err != nil || st != (Stopped{Run: run}) {
 		t.Fatalf("Stop = %+v, %v", st, err)
 	}
 	stopped := func() bool {
@@ -32,8 +32,8 @@ func TestStopRunningRun(t *testing.T) {
 		return err == nil && st.Phase == agent.PhaseCancelled && st.Reason.Code == agent.ReasonOperator
 	}
 	eventually(t, "the run stopped", stopped)
-	if _, err := ws.Stop(ctx, run); err != nil || !stopped() {
-		t.Fatalf("stopped again: %v", err)
+	if st, err := ws.Stop(ctx, run); err != nil || !st.Ended || !stopped() {
+		t.Fatalf("stopped again = %+v, %v", st, err)
 	}
 	// A file's run and its instance share an ID.
 	eventually(t, "the activation over", func() bool { return !active(ws) })
@@ -59,7 +59,7 @@ func TestStopQueuedRun(t *testing.T) {
 	if _, _, err := ws.h.st.CreateRun(ctx, run); err != nil {
 		t.Fatal(err)
 	}
-	if st, err := ws.Stop(ctx, run.ID); err != nil || !st.Recorded {
+	if st, err := ws.Stop(ctx, run.ID); err != nil || st.Ended {
 		t.Fatalf("Stop = %+v, %v", st, err)
 	}
 	eventually(t, "the run stopped", func() bool {
@@ -68,6 +68,49 @@ func TestStopQueuedRun(t *testing.T) {
 	})
 	if len(w.started) != 0 {
 		t.Fatal("the run took a step")
+	}
+}
+
+// A stopped run that waited for a slot gets the next one, before runs that
+// sort before it.
+func TestStoppedRunIsClaimedFirst(t *testing.T) {
+	ctx := context.Background()
+	w := newWSAgent()
+	p := wsProgram(w)
+	dir := t.TempDir()
+	cfg := wsConfig(askAgents("100ms"))
+	cfg["concurrency"] = 1
+	writeWSConfig(t, dir, cfg)
+	ws := openWS(t, p, dir)
+	defer runWS(t, ws)()
+	writeFile(t, filepath.Join(dir, "a/Inbox/1.txt"), "block")
+	first := <-w.started
+	writeFile(t, filepath.Join(dir, "a/Inbox/2.txt"), "block too")
+	var other string
+	eventually(t, "the second run made", func() bool {
+		runs, _, err := ws.Runs(ctx, "a", store.RunQuery{Newest: true, Limit: 1})
+		if err != nil || len(runs) == 0 {
+			return false
+		}
+		other = runs[0].ID
+		return other != first
+	})
+	last := store.Run{ID: "a.z", Instance: "a.z", AgentType: "reader", TriggerID: "z", TriggerKind: agent.TriggerFolder}
+	if _, _, err := ws.h.st.CreateRun(ctx, last); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{last.ID, first} {
+		if _, err := ws.Stop(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if next := <-w.started; next != other {
+		t.Fatalf("%s started, want %s", next, other)
+	}
+	// The other run has the one slot for good, so the stopped run had it
+	// before.
+	if st, err := ws.Status(ctx, last.ID); err != nil || st.Phase != agent.PhaseCancelled {
+		t.Fatalf("the stopped run = %+v, %v", st, err)
 	}
 }
 
@@ -95,7 +138,7 @@ func TestStopRefusals(t *testing.T) {
 	writeWSConfig(t, dir, wsConfig(agents))
 	ws := openWS(t, p, dir)
 	ended, removed := runOfRequest(ids[0]), runOfRequest(ids[1])
-	if st, err := ws.Stop(ctx, ended); err != nil || st != (Stopped{Run: ended}) {
+	if st, err := ws.Stop(ctx, ended); err != nil || st != (Stopped{Run: ended, Ended: true}) {
 		t.Fatalf("an ended run = %+v, %v", st, err)
 	}
 	if st, err := ws.Status(ctx, ended); err != nil || st.Phase != agent.PhaseSucceeded || st.CancelRequested != nil {
@@ -118,7 +161,7 @@ func TestStopRefusals(t *testing.T) {
 		t.Fatalf("an unsure store = %v", err)
 	}
 	ws.h.st = whole
-	if st, err := ws.Stop(ctx, "a.x"); err != nil || !st.Recorded {
+	if st, err := ws.Stop(ctx, "a.x"); err != nil || st.Ended {
 		t.Fatalf("asked again = %+v, %v", st, err)
 	}
 }
