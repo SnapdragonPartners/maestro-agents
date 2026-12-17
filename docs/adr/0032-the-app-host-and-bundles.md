@@ -609,7 +609,8 @@ multi-user deployment does not use it.
       that heartbeat beat immediately, and wakes the watch to claim a
       run nothing is executing. With every slot in use such a run waits
       for one, shown as `stopping`, and gets the next that comes free:
-      the watch claims runs with a cancel request before any other. Another process's host still learns
+      the watch claims runs with a cancel request before any other,
+      whatever holds the other slots. Another process's host still learns
       at its next heartbeat, which the app host, the store's only
       opener, never needs.
     - **The page asks first**, on a page of its own: a stop cannot be

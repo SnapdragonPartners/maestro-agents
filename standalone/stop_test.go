@@ -114,6 +114,48 @@ func TestStoppedRunIsClaimedFirst(t *testing.T) {
 	}
 }
 
+// The same holds when the busy slot is not the watch's: a submission's, or
+// a response's, which share the slots.
+func TestStoppedRunIsClaimedFirstBesideASubmission(t *testing.T) {
+	ctx := context.Background()
+	w := newWSAgent()
+	p := wsProgram(w)
+	dir := t.TempDir()
+	writeWSConfig(t, dir, wsConfig(askAgents("1h"))) // two slots
+	ws := openWS(t, p, dir)
+	defer runWS(t, ws)()
+	eventually(t, "the watch at rest", func() bool { page, err := ws.OpenRequests(ctx, "", 0); return err == nil && page.Complete })
+	if err := ws.h.slots.acquire(ctx); err != nil { // held, as a submission would
+		t.Fatal(err)
+	}
+	for _, id := range []string{"a.y", "a.z"} {
+		run := store.Run{ID: id, Instance: id, AgentType: "reader", TriggerID: id, TriggerKind: agent.TriggerFolder}
+		if _, _, err := ws.h.st.CreateRun(ctx, run); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := ws.Stop(ctx, "a.z"); err != nil {
+		t.Fatal(err)
+	}
+	// The other run, which sorts first, ends at once too (it has no input),
+	// but after.
+	ended := map[string]store.Run{}
+	eventually(t, "both runs ended", func() bool {
+		for _, id := range []string{"a.y", "a.z"} {
+			run, err := ws.h.st.Run(ctx, id)
+			if err != nil || !run.Status.Terminal() {
+				return false
+			}
+			ended[id] = run
+		}
+		return true
+	})
+	if z, y := ended["a.z"], ended["a.y"]; z.Status != store.StatusCancelled || !z.UpdatedAt.Before(y.UpdatedAt) {
+		t.Fatalf("the stopped run ended %s at %v, the other at %v", z.Status, z.UpdatedAt, y.UpdatedAt)
+	}
+	ws.h.slots.release()
+}
+
 // cancelStore fails the next cancel request, after recording it if lands.
 type cancelStore struct {
 	store.Store

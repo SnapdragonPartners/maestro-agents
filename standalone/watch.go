@@ -363,10 +363,10 @@ func (w *watcher) dispatch(ctx context.Context) {
 	}
 }
 
-// claimable lists the claimable runs, none if it cannot. Those with a
-// cancel request come first when there are more runs than free slots: ending
-// one takes a moment, and what it would wait behind can take hours (ADR
-// 0032, item 23).
+// claimable lists the claimable runs, none if it cannot, those with a cancel
+// request first: ending one takes a moment, and what it would wait behind can
+// take hours (ADR 0032, item 23). Whatever the free slots look like: a
+// submission or a response can take one at any moment.
 func (w *watcher) claimable(ctx context.Context) []store.Claimable {
 	runs, err := w.st.Claimable(ctx)
 	if err != nil {
@@ -374,7 +374,7 @@ func (w *watcher) claimable(ctx context.Context) []store.Claimable {
 		w.fatal = w.fatal || errors.Is(err, store.ErrUnusable)
 		return nil
 	}
-	if len(runs) <= w.concurrency()-len(w.inflight) {
+	if len(runs) < 2 {
 		return runs
 	}
 	stopped, others := make([]store.Claimable, 0, len(runs)), make([]store.Claimable, 0, len(runs))
