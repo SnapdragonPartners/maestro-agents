@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -27,6 +28,21 @@ type outputIntent struct {
 	// Reused says the name already held the publication's bytes: nothing
 	// is linked, and the publication counts as placed.
 	Reused bool `json:"reused,omitempty"`
+	// Legacy says the intent was recorded before outputs were staged (a
+	// bare name): no staged file then means nothing, and only what the
+	// name holds tells whether it was placed.
+	Legacy bool `json:"legacy,omitempty"`
+}
+
+// UnmarshalJSON also reads the bare name #32 PR A recorded.
+func (in *outputIntent) UnmarshalJSON(b []byte) error {
+	var name string
+	if json.Unmarshal(b, &name) == nil {
+		*in = outputIntent{Name: name, Legacy: true}
+		return nil
+	}
+	type plain outputIntent
+	return json.Unmarshal(b, (*plain)(in)) //nolint:wrapcheck // the entry's reader says what does not decode
 }
 
 // The steps of one placement, each durable before the next; tests stop at
@@ -85,7 +101,8 @@ func (p *placing) one(ctx context.Context, i int, art *agent.ArtifactStatus) err
 	if err != nil {
 		return err
 	}
-	if in, ok := p.entry.Intent[i]; ok {
+	in, intended := p.entry.Intent[i]
+	if intended && !in.Legacy {
 		return p.resume(ctx, i, art, in, t, staged)
 	}
 	if staged != nil {
@@ -93,7 +110,13 @@ func (p *placing) one(ctx context.Context, i int, art *agent.ArtifactStatus) err
 			return err
 		}
 	}
-	return p.anywhere(ctx, i, art, t, content{art.Digest, art.Size})
+	want := content{art.Digest, art.Size}
+	if intended {
+		if done, err := p.try(ctx, i, art, in.Name, t, want); err != nil || done {
+			return err
+		}
+	}
+	return p.anywhere(ctx, i, art, t, want)
 }
 
 // resume finishes a placement whose destination was recorded.

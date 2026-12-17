@@ -1,6 +1,7 @@
 package standalone
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -10,7 +11,9 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"iter"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -80,9 +83,10 @@ type SetupProvider struct {
 type SetupAgent struct {
 	// Type is the agent type and Bundle the module that has it.
 	Type, Bundle string
-	// Name and DisplayName are what setup calls it: its name in the
-	// configuration and its folder.
-	Name, DisplayName string
+	// Name is the agent's name in the configuration setup makes, and Title
+	// what to show for it: its folder's name too, unless the volume or
+	// another agent has that name already.
+	Name, Title string
 }
 
 // The points of a setup at which tests fail it.
@@ -120,106 +124,94 @@ func (p *AppProgram) Setup() (SetupOptions, error) {
 				return SetupOptions{}, fmt.Errorf("standalone: agent types %q and %q would both be named %q", other, t, name)
 			}
 			names[name] = t
-			o.Agents = append(o.Agents, SetupAgent{Type: t, Bundle: b.Name, Name: name, DisplayName: setupFolder(a.Title, name, o.Agents)})
+			o.Agents = append(o.Agents, SetupAgent{Type: t, Bundle: b.Name, Name: name, Title: cmp.Or(a.Title, name)})
 		}
 	}
 	return o, nil
 }
 
-// foldingAccent is the one combining mark that case folding makes a
-// letter: what the marks beside it then belong to depends on the order a
-// volume normalizes and folds in.
-const foldingAccent = '\u0345'
+// maxFolderTries bounds the names tried for one agent's folder.
+const maxFolderTries = 100
 
-// folderSkeleton is the same for any two names a volume may take for one,
-// whatever it ignores of case, of how an accented letter is spelled, and
-// of characters that do not show: a name's ASCII characters, lowercase,
-// without the letters accents follow. Names that only look alike share it
-// too, which costs a longer folder name and no more. It does not hold for
-// a name with foldingAccent, which setup does not use.
-func folderSkeleton(name string) string {
-	out := make([]byte, 0, len(name))
-	marked := true // whether the last letter is gone already, or there is none
-	for _, r := range name {
-		ascii := asciiFold(r)
-		switch {
-		case unicode.In(r, unicode.Cf, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector):
-			// Not there, to a volume that ignores it.
-		case unicode.Is(unicode.M, r):
-			if !marked {
-				out, marked = out[:len(out)-1], true
+// setupFolders names each linked agent's folder: its title, or, when that
+// is taken or it has none, the first free of the title with its name, its
+// name, and its name numbered. Which names are one folder is the volume's
+// to say (it may ignore case, or how an accented letter is spelled, or
+// more), so each is tried in a scratch folder of the workspace, beside one
+// with the control folder's name. It names every linked agent, not only
+// the chosen, so an agent's folder does not depend on the choice.
+func setupFolders(w *os.Root, agents []SetupAgent, titles map[string]string) (_ map[string]string, err error) {
+	if err = ensureDir(w, workspaceHidden); err != nil {
+		return nil, fmt.Errorf("standalone: %w", err)
+	}
+	scratch := tempName(workspaceHidden)
+	if err = w.Mkdir(scratch, workspaceDirPerm); err != nil {
+		return nil, fmt.Errorf("standalone: name the agents' folders: %w", err)
+	}
+	defer func() {
+		if rerr := w.RemoveAll(scratch); rerr != nil && err == nil {
+			err = fmt.Errorf("standalone: name the agents' folders: %w", rerr)
+		}
+	}()
+	if err := w.Mkdir(path.Join(scratch, workspaceHidden), workspaceDirPerm); err != nil {
+		return nil, fmt.Errorf("standalone: name the agents' folders: %w", err)
+	}
+	out := map[string]string{}
+	for _, a := range agents {
+		var last error
+		for name := range folderNames(titles[a.Type], a.Name) {
+			if last = tryFolder(w, scratch, name, out); last == nil {
+				out[a.Type] = name
+				break
 			}
-		case ascii != "":
-			// U+1E9A folds to a letter and a mark of its own, which any
-			// accent after it belongs to.
-			out, marked = append(out, ascii...), r == '\u1e9a'
-		default:
-			marked = true
+		}
+		if last != nil {
+			return nil, fmt.Errorf("standalone: no folder name for agent %s: %w", a.Name, last)
 		}
 	}
-	return string(out)
+	return out, nil
 }
 
-// asciiFold is the ASCII a character becomes, if it does, when case is
-// folded or its spelling normalized: every such character is here.
-func asciiFold(r rune) string {
-	switch r {
-	case '\u212a': // the Kelvin sign
-		return "k"
-	case '\u017f': // the long s
-		return "s"
-	case '\u00df', '\u1e9e': // sharp s
-		return "ss"
-	case '\u0149': // n after an apostrophe
-		return "n"
-	case '\ufb00':
-		return "ff"
-	case '\ufb01':
-		return "fi"
-	case '\ufb02':
-		return "fl"
-	case '\ufb03':
-		return "ffi"
-	case '\ufb04':
-		return "ffl"
-	case '\ufb05', '\ufb06':
-		return "st"
-	case '\u1e9a': // a with a half ring after it
-		return "a"
-	case '\u037e': // the Greek question mark
-		return ";"
-	case '\u1fef': // the Greek varia
-		return "`"
+// tryFolder takes a folder name if the configuration and the volume both
+// tell it from those taken.
+func tryFolder(w *os.Root, scratch, name string, taken map[string]string) error {
+	if err := bundle.ValidFolderName(name); err != nil {
+		return err //nolint:wrapcheck // the caller names the agent
 	}
-	if r < utf8.RuneSelf {
-		return strings.ToLower(string(r))
+	for _, t := range taken {
+		if strings.EqualFold(t, name) {
+			return fmt.Errorf("%q is taken", name)
+		}
 	}
-	return ""
+	return w.Mkdir(path.Join(scratch, name), workspaceDirPerm) //nolint:wrapcheck // the caller names the agent
 }
 
-// setupFolder names an agent's folder: its title, or, when that is taken
-// (as the configuration or a volume compares folders) or it has none, the first free
-// and valid of the title with its name, its name, and its name numbered.
-func setupFolder(title, name string, taken []SetupAgent) string {
-	free := func(folder string) bool {
-		return bundle.ValidFolderName(folder) == nil && !strings.ContainsRune(folder, foldingAccent) &&
-			folderSkeleton(folder) != workspaceHidden && // the host's own folder
-			!slices.ContainsFunc(taken, func(a SetupAgent) bool {
-				return strings.EqualFold(a.DisplayName, folder) || folderSkeleton(a.DisplayName) == folderSkeleton(folder)
-			})
-	}
-	if title != "" {
-		for _, folder := range []string{title, title + " (" + name + ")"} {
-			if free(folder) {
-				return folder
+// folderNames yields the names an agent's folder may have, best first.
+func folderNames(title, name string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		if title != "" && (!yield(title) || !yield(title+" ("+name+")")) {
+			return
+		}
+		if !yield(name) {
+			return
+		}
+		for n := 2; n <= maxFolderTries; n++ {
+			if !yield(fmt.Sprintf("%s (%d)", name, n)) {
+				return
 			}
 		}
 	}
-	folder := name
-	for n := 2; !free(folder); n++ {
-		folder = fmt.Sprintf("%s (%d)", name, n)
+}
+
+// titles are the linked agents' titles, by type.
+func (p *AppProgram) titles() map[string]string {
+	out := map[string]string{}
+	for i := range p.Bundles {
+		for _, a := range p.Bundles[i].Agents {
+			out[a.Type.TypeName()] = a.Title
+		}
 	}
-	return folder
+	return out
 }
 
 // setupAgentName names an agent for its type: the type's own name if it
@@ -299,7 +291,15 @@ func newSetupAttempt(p *AppProgram, w *os.Root, abs string, in *SetupInput, agen
 	if a.secrets, err = p.secretsPath(abs, in.Key); err != nil {
 		return nil, err
 	}
-	if a.cfg, a.data, err = in.config(agents, a.secrets); err != nil {
+	o, err := p.Setup()
+	if err != nil {
+		return nil, err
+	}
+	folders, err := setupFolders(w, o.Agents, p.titles())
+	if err != nil {
+		return nil, err
+	}
+	if a.cfg, a.data, err = in.config(agents, folders, a.secrets); err != nil {
 		return nil, err
 	}
 	if err = a.cfg.Validate(p); err != nil {
@@ -421,7 +421,7 @@ func (in *SetupInput) chosen(all []SetupAgent) ([]SetupAgent, error) {
 
 // config is the configuration the input makes and its file's bytes: it is
 // parsed back from them, so what is opened is what is published.
-func (in *SetupInput) config(agents []SetupAgent, secrets string) (*WorkspaceConfig, []byte, error) {
+func (in *SetupInput) config(agents []SetupAgent, folders map[string]string, secrets string) (*WorkspaceConfig, []byte, error) {
 	c := WorkspaceConfig{Agents: map[string]AgentConfig{}}
 	c.Model = &ModelConfig{Provider: in.Provider, Name: in.Model, Timeout: Duration(setupModelTimeout)}
 	if secrets != "" {
@@ -432,7 +432,7 @@ func (in *SetupInput) config(agents []SetupAgent, secrets string) (*WorkspaceCon
 		// The folder is stated, since the bindings fix it and a bundle's
 		// title may change; the instance configuration is not, so it
 		// follows the bundle's default.
-		c.Agents[a.Name] = AgentConfig{AgentType: a.Type, DisplayName: a.DisplayName, Trigger: AgentTrigger{Kind: agent.TriggerFolder}}
+		c.Agents[a.Name] = AgentConfig{AgentType: a.Type, DisplayName: folders[a.Type], Trigger: AgentTrigger{Kind: agent.TriggerFolder}}
 	}
 	data, err := json.MarshalIndent(&c, "", "  ")
 	if err != nil {

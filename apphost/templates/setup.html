@@ -13,7 +13,7 @@
 <input id="key" name="key" type="password" maxlength="4096" aria-describedby="key-note">
 <small id="key-note">Kept in your own configuration folder, never in the workspace.</small></p>
 <fieldset><legend>Agents</legend>
-{{range .Data.Agents}}<label class="check"><input type="checkbox" name="agent" value="{{.Value}}"{{if .Chosen}} checked{{end}}> {{.Label}}</label>
+{{range .Data.Agents}}<label class="check"><input type="checkbox" name="agent" value="{{.Value}}"{{if .Chosen}} checked{{end}}> {{.Label}}{{with .Note}} <span class="note">({{.}})</span>{{end}}</label>
 {{end}}</fieldset>
 <button type="submit">Set up</button>
 </form>

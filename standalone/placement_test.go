@@ -418,3 +418,31 @@ func TestRecoveredStageIsSyncedFirst(t *testing.T) {
 	}
 	f.mustHold(t, map[string]string{"r.txt": "original"})
 }
+
+// A pending entry from before outputs were staged, its intent a bare
+// name, is finished: placed if the name holds the publication, copied if
+// it does not, a missing staged file proving nothing.
+func TestLegacyIntent(t *testing.T) {
+	digestName := "r (" + sum("original")[:12] + ").txt"
+	for name, tc := range map[string]struct {
+		now  string
+		want map[string]string
+	}{
+		"never linked":   {"", map[string]string{digestName: "original"}},
+		"linked":         {"original", map[string]string{digestName: "original"}},
+		"another's file": {"other", map[string]string{digestName: "other", "r.txt": "original"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newSinkFixture(t, "original")
+			entry := `{"intent":{"0":"` + digestName + `"},"run":"a.x","instance":"a.x"}`
+			writeFile(t, filepath.Join(f.dir, "ledger", "pending", ledgerName("a.x")), entry)
+			if tc.now != "" {
+				writeFile(t, filepath.Join(f.dir, "Outputs", digestName), tc.now)
+			}
+			if err := f.run(context.Background(), artifact("r.txt", "original")); err != nil {
+				t.Fatal(err)
+			}
+			f.mustHold(t, tc.want)
+		})
+	}
+}

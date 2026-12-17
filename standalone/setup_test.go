@@ -316,15 +316,15 @@ func TestSetupNames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if o.Agents[0].DisplayName != "Agent" || o.Agents[1].DisplayName != "agent (second)" {
-		t.Fatalf("agents = %+v", o.Agents)
-	}
 	if i := slices.IndexFunc(o.Providers, func(p SetupProvider) bool { return p.ID == "fake" && !p.NeedsKey }); i < 0 {
 		t.Fatalf("providers = %+v", o.Providers)
 	}
 	ws, err := f.setup(SetupInput{Provider: "fake", Model: "m", Agents: []string{"first", "second"}})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if a := ws.Agents(); a[0].DisplayName != "Agent" || a[1].DisplayName != "agent (second)" {
+		t.Fatalf("agents = %+v", a)
 	}
 	_ = ws.Close()
 	if len(f.keys(t)) != 0 {
@@ -379,12 +379,18 @@ func TestProviderMessageIsWithheld(t *testing.T) {
 	safe(err)
 }
 
-// Setup's folders are valid and apart, as the configuration judges them,
-// whatever titles the bundles gave.
+// Setup's folders are valid and apart, as the configuration and the volume
+// judge them, whatever titles the bundles gave, and the scratch folder
+// they are tried in goes.
 func TestSetupFolders(t *testing.T) {
 	long := strings.Repeat("t", bundle.MaxFolderNameBytes)
-	var taken []SetupAgent
-	for _, a := range []struct{ title, name, want string }{
+	dir := t.TempDir()
+	w, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = w.Close() }()
+	rows := []struct{ title, name, want string }{
 		{"Reader (three)", "one", "Reader (three)"},
 		{"Reader", "two", "Reader"},
 		{"Reader", "three", "three"},
@@ -394,29 +400,47 @@ func TestSetupFolders(t *testing.T) {
 		{"Six", "seven", "Six (seven)"},
 		{"eight", "x", "eight"},
 		{"", "eight", "eight (2)"},
-		{"\u212a", "k1", "\u212a"}, // the Kelvin sign folds to k, which lowercasing a title would not tell
-		{"k", "k2", "k (k2)"},
 		{"Caf\u00e9", "c1", "Caf\u00e9"},
-		{"Cafe\u0301", "c2", "Cafe\u0301 (c2)"}, // the same name, spelled with a combining accent
-		{"Box\u1e69", "b1", "Box\u1e69"},
-		{"Boxs\u0323\u0307", "b2", "Boxs\u0323\u0307 (b2)"}, // two accents on one letter
-		{"Boxs\u0307\u0323", "b3", "Boxs\u0307\u0323 (b3)"}, // in the other order
-		{"\u212az\u00e9", "q1", "\u212az\u00e9"},
-		{"Kze\u0301", "q2", "Kze\u0301 (q2)"},
-		{"Da\u017fh\u00e9", "d1", "Da\u017fh\u00e9"},
-		{"Dashe\u0301", "d2", "Dashe\u0301 (d2)"}, // case and spelling together
-		{"Stra\u00dfe", "s1", "Stra\u00dfe"},
-		{"STRASSE", "s2", "STRASSE (s2)"},
-		{"A\u0345\u0301", "g1", "g1"},                                 // an accent that folds to a letter: not used
-		{"\u200d.maestro-agents", "h1", "\u200d.maestro-agents (h1)"}, // the host's own folder, to some volumes
-		{"So\u200dft", "z1", "So\u200dft"},                            // a character that does not show
-		{"Soft", "z2", "Soft (z2)"},
-	} {
-		got := setupFolder(a.title, a.name, taken)
-		if got != a.want {
-			t.Errorf("setupFolder(%q, %q) = %q, want %q", a.title, a.name, got, a.want)
+	}
+	agents := make([]SetupAgent, 0, len(rows))
+	titles := map[string]string{}
+	for _, r := range rows {
+		agents = append(agents, SetupAgent{Type: "type-" + r.name, Name: r.name})
+		titles["type-"+r.name] = r.title
+	}
+	got, err := setupFolders(w, agents, titles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rows {
+		if got["type-"+r.name] != r.want {
+			t.Errorf("%s titled %q: folder %q, want %q", r.name, r.title, got["type-"+r.name], r.want)
 		}
-		taken = append(taken, SetupAgent{DisplayName: got})
+	}
+	if left, _ := os.ReadDir(filepath.Join(dir, workspaceHidden)); len(left) != 0 {
+		t.Fatalf("left %v", left)
+	}
+}
+
+// What the volume calls taken is taken: a folder already in the scratch
+// folder stands in for another spelling of it, the control folder's
+// included.
+func TestSetupFoldersAskTheVolume(t *testing.T) {
+	w, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = w.Close() }()
+	for _, d := range []string{"scratch", "scratch/An alias"} {
+		if err := w.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tryFolder(w, "scratch", "An alias", nil); !errors.Is(err, os.ErrExist) {
+		t.Fatalf("tryFolder = %v", err)
+	}
+	if err := tryFolder(w, "scratch", "Another", nil); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -437,8 +461,8 @@ func TestWriteSecretNeverTakesAFile(t *testing.T) {
 func TestSetupConfigurationSize(t *testing.T) {
 	f := newSetupFixture(t)
 	in := setupInput("x")
-	agents := []SetupAgent{{Type: strings.Repeat("t", maxConfigBytes), Name: "x", DisplayName: "x"}}
-	if _, _, err := in.config(agents, f.secrets); err == nil || !strings.Contains(err.Error(), "over") {
+	agents := []SetupAgent{{Type: strings.Repeat("t", maxConfigBytes), Name: "x", Title: "x"}}
+	if _, _, err := in.config(agents, nil, f.secrets); err == nil || !strings.Contains(err.Error(), "over") {
 		t.Fatalf("config = %v", err)
 	}
 }
