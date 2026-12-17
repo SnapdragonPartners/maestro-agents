@@ -48,10 +48,15 @@ left (section 2, replacing round 2's cleanup); runs the host does not
 serve, and reads that do not hold up writes (section 3); answer sizes
 (section 4); a final response after a 1xx (section 6).
 
+Round 4, all accepted: records scanned without holding them whole
+(sections 1 and 3), the served-type filter inside the store's one
+traversal (section 1), a paged list of open requests (section 4), and
+requests whose handler is gone (section 5). Implementation starts here.
+
 ## 1. The run list: `store.RunLister` (ADR item 19)
 
     type RunLister interface {
-        RunsByPrefix(ctx context.Context, prefix string, q RunQuery) ([]Run, bool, error)
+        RunsByPrefix(ctx context.Context, prefix string, types []string, q RunQuery) ([]Run, bool, error)
         RunIDs(ctx context.Context) ([]string, error)
     }
 
@@ -69,9 +74,20 @@ pages. `storehttp` and `pgstore` are unchanged.
 record. It is for section 3's walk: paging the whole history would read and
 sort every record once per page.
 
-`Workspace.Runs(ctx, agent, q)` wraps it and keeps only runs the host
-serves, by the existing `serves`, continuing until the page is full or the
-history ends, so a filtered page is never short with more still true.
+`types` keeps only runs of those agent types (none keeps all), applied like
+the status filter: after the cursor, in the same traversal.
+`Workspace.Runs(ctx, agent, q)` wraps it with the types the host serves for
+that agent, so a page costs one traversal however many runs are not served.
+
+A second optional interface reads a record without holding it whole:
+
+    type RecordScanner interface {
+        ScanEntries(ctx context.Context, run string, after uint64, fn func(Entry) error) error
+    }
+
+Built in `storecore` over bounded batches; `fn` runs with no lock held.
+`Entries` is built on it. `agent.RunRequests` uses it when the reader has
+it, keeping only the requests.
 
 ## 2. Answering without waiting (ADR item 20)
 
@@ -215,6 +231,7 @@ the new ones included.
 | Route | Methods | Policy |
 |---|---|---|
 | `/` | GET | page: agents, open requests, recent runs |
+| `/requests?after=` | GET | page |
 | `/runs?agent=&status=&after=` | GET | page |
 | `/runs/{run}` | GET | page |
 | `/runs/{run}/artifacts/{digest}` | GET | page |
@@ -223,10 +240,14 @@ the new ones included.
 | `/api/runs?agent=&status=&after=&limit=` | GET | api |
 | `/api/runs/{run}` | GET | api |
 | `/api/runs/{run}/artifacts/{digest}` | GET | api |
-| `/api/requests` | GET | api |
+| `/api/requests?after=&limit=` | GET | api |
 | `/api/requests/{request}` | GET | api |
 | `/api/requests/{request}/response` | POST | api |
 
+- Open requests are paged, oldest first by opening time and then ID, 50 a
+  page; the home page shows the first 10 and how many there are, with a
+  link to the rest. The cursor is a request ID, and one answered meanwhile
+  still continues the page: its place is read from its record.
 - Queries: known names once each, else 400.
 - A run or request of no configured agent is 404, as an unknown one is.
 - Run answers are `agent.RunStatus` as contract.md section 2 gives it,
@@ -316,6 +337,10 @@ Field names are positions, never names from the schema.
 value: the form never offers what it refuses on purpose, and never
 replaces it. A refused or busy answer shows the page again with everything
 typed. A repeated or unknown field is 400.
+
+A request whose handler this program no longer submits (a module upgraded
+since) stays in the lists, marked as one that cannot be answered here, and
+its page says so and offers no form. The JSON says `"answerable": false`.
 
 After an answer: redirect to the handler's run. An answered request's page
 says so and links that run.

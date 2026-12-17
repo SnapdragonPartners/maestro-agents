@@ -565,7 +565,8 @@ multi-user deployment does not use it.
     run's ID (`Submit`'s and `Respond`'s report, or
     `<agent>.sha256-<hex>` for a file) reads that run directly, at
     `GET /api/runs/{id}`, and never pages. The interface also lists every
-    run's ID at once, reading no record, for item 21's index.
+    run's ID at once, reading no record, for item 21's index, and a
+    second one reads a record entry by entry, never holding it whole.
 20. **An answer from a page is accepted once its run is recorded.**
     `Host.Respond` runs the handler to its end, which an HTTP request
     must not wait for. The app host's server makes the handler's run,
