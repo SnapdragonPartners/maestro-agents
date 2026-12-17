@@ -22,6 +22,9 @@ const maxSessions = 64
 type session struct {
 	// csrf is what every unsafe request under the session must carry.
 	csrf string
+	// operator is the name the person typed with their last answer, which
+	// the sessions' mutex guards.
+	operator string
 }
 
 // sessions are the process's sign-ins, in memory: they end with it.
@@ -31,6 +34,22 @@ type sessions struct {
 	// order is the sessions' IDs, oldest first.
 	order []string
 	mu    sync.Mutex
+}
+
+// operator is the name a session last answered under, or none.
+func (ss *sessions) operator(sess *session) string {
+	if sess == nil {
+		return ""
+	}
+	ss.mu.Lock()
+	defer ss.mu.Unlock()
+	return sess.operator
+}
+
+func (ss *sessions) setOperator(sess *session, name string) {
+	ss.mu.Lock()
+	defer ss.mu.Unlock()
+	sess.operator = name
 }
 
 func randomHex() string {

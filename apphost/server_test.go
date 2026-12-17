@@ -79,7 +79,12 @@ func ask(s *server, method, target, body string, opts ...reqOption) *httptest.Re
 // added later is covered by being there.
 func TestEveryRoutesChecks(t *testing.T) {
 	s := newTestServer(t)
-	for path, rt := range s.routes {
+	for pattern, rt := range s.routes {
+		path := strings.NewReplacer("{run}", "a.run", "{request}", "a.run.1.0", "{digest}", strings.Repeat("0", 64)).Replace(pattern)
+		read := "GET"
+		if rt.get == nil {
+			read = "POST"
+		}
 		c, csrf := signedIn(s)
 		want := func(what string, w *httptest.ResponseRecorder, status int) {
 			t.Helper()
@@ -91,12 +96,15 @@ func TestEveryRoutesChecks(t *testing.T) {
 			}
 		}
 		for _, host := range []string{"", "evil.example", "evil.example:4321", "127.0.0.1", "127.0.0.1:1", "localhost"} {
-			want("host "+host, ask(s, "GET", path, "", cookie(c), func(r *http.Request) { r.Host = host }), http.StatusMisdirectedRequest)
+			want("host "+host, ask(s, read, path, "", cookie(c), func(r *http.Request) { r.Host = host }), http.StatusMisdirectedRequest)
 		}
 		for _, m := range []string{"PUT", "DELETE", "PATCH", "OPTIONS", "TRACE", "PROPFIND", "get"} {
 			want(m, ask(s, m, path, "", cookie(c)), http.StatusMethodNotAllowed)
 		}
 		want("a method override", ask(s, "PUT", path, "", cookie(c), header("X-Http-Method-Override", "GET")), http.StatusMethodNotAllowed)
+		if rt.get == nil {
+			want("GET", ask(s, "GET", path, "", cookie(c)), http.StatusMethodNotAllowed)
+		}
 		if rt.post == nil {
 			want("POST", ask(s, "POST", path, "", cookie(c)), http.StatusMethodNotAllowed)
 		}
@@ -106,23 +114,23 @@ func TestEveryRoutesChecks(t *testing.T) {
 			}
 			continue
 		}
-		want("no session", ask(s, "GET", path, ""), http.StatusUnauthorized)
-		want("an unknown session", ask(s, "GET", path, "", cookie(&http.Cookie{Name: c.Name, Value: "x"})), http.StatusUnauthorized)
-		want("two cookies", ask(s, "GET", path, "", cookie(c), cookie(c)), http.StatusUnauthorized)
+		want("no session", ask(s, read, path, ""), http.StatusUnauthorized)
+		want("an unknown session", ask(s, read, path, "", cookie(&http.Cookie{Name: c.Name, Value: "x"})), http.StatusUnauthorized)
+		want("two cookies", ask(s, read, path, "", cookie(c), cookie(c)), http.StatusUnauthorized)
 		for _, second := range []string{c.Name + "=a b\"", c.Name, " " + c.Name + " =x", c.Name + "="} {
-			want("a second, malformed cookie "+second, ask(s, "GET", path, "", header("Cookie", c.Name+"="+c.Value+"; "+second)), http.StatusUnauthorized)
-			want("one on its own line "+second, ask(s, "GET", path, "", header("Cookie", c.Name+"="+c.Value, second)), http.StatusUnauthorized)
+			want("a second, malformed cookie "+second, ask(s, read, path, "", header("Cookie", c.Name+"="+c.Value+"; "+second)), http.StatusUnauthorized)
+			want("one on its own line "+second, ask(s, read, path, "", header("Cookie", c.Name+"="+c.Value, second)), http.StatusUnauthorized)
 		}
-		want("the token in the URL", ask(s, "GET", path+"?token="+testToken, ""), http.StatusUnauthorized)
+		want("the token in the URL", ask(s, read, path+"?token="+testToken, ""), http.StatusUnauthorized)
 		if rt.policy == policyAPI {
 			for _, bad := range [][]string{{""}, {"Bearer"}, {"Bearer "}, {"bearer " + testToken}, {"Bearer " + testToken + " "}, {"Bearer  " + testToken}, {"Basic " + testToken}, {"Bearer x"}, {"Bearer " + testToken, "Bearer " + testToken}} {
-				want(fmt.Sprintf("authorization %q beside a session", bad), ask(s, "GET", path, "", cookie(c), header("Authorization", bad...)), http.StatusUnauthorized)
+				want(fmt.Sprintf("authorization %q beside a session", bad), ask(s, read, path, "", cookie(c), header("Authorization", bad...)), http.StatusUnauthorized)
 			}
-			if w := ask(s, "GET", path, "", header("Authorization", "Bearer "+testToken)); w.Code == http.StatusUnauthorized {
+			if w := ask(s, read, path, "", header("Authorization", "Bearer "+testToken)); w.Code == http.StatusUnauthorized {
 				t.Errorf("%s: the bearer token was refused", path)
 			}
 		} else {
-			want("a bearer token", ask(s, "GET", path, "", header("Authorization", "Bearer "+testToken)), http.StatusUnauthorized)
+			want("a bearer token", ask(s, read, path, "", header("Authorization", "Bearer "+testToken)), http.StatusUnauthorized)
 		}
 		if rt.post == nil {
 			continue
@@ -137,6 +145,15 @@ func TestEveryRoutesChecks(t *testing.T) {
 			want(fmt.Sprintf("origin %q", o), ask(s, "POST", path, good, cookie(c), header("Origin", o...)), http.StatusForbidden)
 		}
 		_, other := signedIn(s)
+		if rt.policy == policyAPI {
+			for _, bad := range [][]string{nil, {""}, {"x"}, {other}, {csrf, csrf}} {
+				want(fmt.Sprintf("X-CSRF-Token %q", bad), ask(s, "POST", path, good, cookie(c), header("X-Csrf-Token", bad...)), http.StatusForbidden)
+			}
+			if w := ask(s, "POST", path, good, cookie(c), header("X-Csrf-Token", csrf)); w.Code == http.StatusForbidden || w.Code == http.StatusUnauthorized {
+				t.Errorf("%s: a good POST = %d", path, w.Code)
+			}
+			continue
+		}
 		for _, bad := range []string{"", "x", other} {
 			form.Set(fieldCSRF, bad)
 			want("csrf "+bad, ask(s, "POST", path, form.Encode(), cookie(c)), http.StatusForbidden)
@@ -157,6 +174,8 @@ func TestPathsAreExact(t *testing.T) {
 	for _, p := range []string{
 		"//", "/./", "/setup/", "//setup", "/./setup", "/x/../setup", "/%73etup", "/setup%2f", "/setup%00", "/SETUP", "/api/agents/",
 		"/api//agents", "/api/../setup", "/static/", "/static/../setup", "/static/%2e%2e/setup", "/static/setup.html", "/healthz/", "/nothing",
+		"/runs/", "/runs/.", "/runs/..", "/runs/{run}", "/runs/a%2eb", "/runs/a/", "/runs/a b", "/runs/a/artifacts", "/runs/a/artifacts/", "/runs/a/artifacts/../x",
+		"/requests/a/b", "/api/requests/{request}", "/api/requests/a/response/", "/runs/" + strings.Repeat("a", 256),
 	} {
 		r := httptest.NewRequest(http.MethodGet, "/", nil)
 		r.RequestURI, r.Host = p, testHost

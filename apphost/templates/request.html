@@ -1,0 +1,57 @@
+{{define "request"}}{{template "head" .}}{{template "nav"}}
+{{$csrf := .CSRF}}{{with .Data}}<p class="note">From {{.Agent}}, {{stamp .OpenedAt}}. <a href="/runs/{{.Run}}">See the run</a></p>
+{{with .Errors}}<p class="error" role="alert">{{.}}</p>
+{{end}}{{if .AnsweredBy}}<p>This has been answered. <a href="/runs/{{.AnsweredBy}}">See what came of it</a></p>
+{{else if .Newer}}<p class="error">The details of this request need a newer version of this app, so it cannot be answered here.</p>
+{{else if not .Answerable}}<p class="error">This version of the app can no longer act on an answer to this request.</p>
+{{end}}<p class="text">{{.Prompt}}</p>
+{{if .Form}}<form method="post" action="/requests/{{.ID}}" autocomplete="off">
+<input type="hidden" name="csrf" value="{{$csrf}}">
+{{template "body" .}}
+{{with .Form}}{{if .Raw}}<p><label for="vjson">Answer, as JSON</label>
+<textarea id="vjson" name="vjson" rows="10" required>
+{{.Text}}</textarea></p>
+<details><summary>What is accepted</summary><pre>{{.Schema}}</pre></details>
+{{else}}{{range .Controls}}{{template "control" .}}{{end}}{{end}}{{end}}
+<p><label for="operator">Your name</label>
+<input id="operator" name="operator" value="{{.Operator}}" required maxlength="100" aria-describedby="operator-note">
+<small id="operator-note">Recorded with the answer.</small></p>
+<button type="submit">Answer</button>
+</form>
+{{if not .Form.Only}}<p class="note">{{if .Form.Raw}}<a href="/requests/{{.ID}}">Answer with the form</a>{{else}}<a href="/requests/{{.ID}}?raw=1">Answer with JSON instead</a>{{end}}</p>
+{{end}}{{else}}{{template "body" .}}{{end}}{{end}}{{template "foot" .}}{{end}}
+
+{{define "body"}}{{range .Blocks}}{{if eq .Type "text"}}<p class="text">{{.Text}}</p>
+{{else if eq .Type "fields"}}<dl>{{range .Fields}}<dt>{{.Label}}</dt><dd class="text">{{.Value}}</dd>
+{{end}}</dl>
+{{else if eq .Type "list"}}<ul>{{range .Items}}<li class="text">{{.}}</li>
+{{end}}</ul>
+{{else if eq .Type "code"}}{{if .Code}}<pre>{{.Code}}</pre>
+{{end}}{{with .Artifact}}<p>{{template "artifact" .}}</p>
+{{end}}{{else if eq .Type "table"}}{{$answers := false}}{{range .Rows}}{{if .Controls}}{{$answers = true}}{{end}}{{end}}<div class="wide"><table>
+<thead><tr>{{range .Columns}}<th{{with .Align}} class="{{.}}"{{end}}>{{.Label}}</th>{{end}}<th>Sources</th>{{if $answers}}<th>Answer</th>{{end}}</tr></thead>
+<tbody>
+{{range .Rows}}<tr>{{range .Cells}}<td{{with .Align}} class="{{.}}"{{end}}>{{.Text}}</td>{{end}}<td>{{range .Cites}}<a href="#cite-{{.}}">[{{.}}]</a> {{end}}</td>{{if $answers}}<td>{{range .Controls}}{{template "control" .}}{{end}}</td>{{end}}</tr>
+{{end}}</tbody>
+</table></div>
+{{end}}{{end}}{{with .Cites}}<h2>Sources</h2>
+<ol>{{range .}}<li id="cite-{{.N}}">{{with .Label}}{{.}} {{end}}{{if .URL}}<a href="{{.URL}}" rel="noreferrer noopener" target="_blank">{{.Host}}</a>{{else if .Artifact}}{{template "artifact" .Artifact}}{{else}}{{.Document}}{{end}}{{with .Page}}, page {{.}}{{end}}</li>
+{{end}}</ol>
+{{end}}{{end}}
+
+{{define "artifact"}}<a href="/runs/{{.Run}}/artifacts/{{.Digest}}" download>{{or .Name "Download"}}</a>{{end}}
+
+{{define "control"}}{{$c := .}}{{if eq .Kind "choice"}}<fieldset><legend>{{.Label}}</legend>
+{{with .Help}}<small>{{.}}</small>{{end}}
+{{range $i, $o := .Options}}<label class="check"><input type="radio" name="{{$c.Field}}" value="{{$i}}"{{if $o.Chosen}} checked{{end}}{{if $c.Required}} required{{end}}> {{$o.Label}}</label>
+{{end}}{{if not .Required}}<label class="check"><input type="radio" name="{{.Field}}" value=""> No answer</label>
+{{end}}</fieldset>
+{{else}}<p><label for="{{.Field}}">{{.Label}}</label>
+{{if eq .Kind "number"}}<input id="{{.Field}}" name="{{.Field}}" value="{{.Text}}" inputmode="decimal"{{if .Required}} required{{end}}>
+{{else}}<textarea id="{{.Field}}" name="{{.Field}}" rows="2">
+{{.Text}}</textarea>
+{{end}}{{with .Help}}<small>{{.}}</small>
+{{end}}{{if not .Required}}<small>Left out if blank.</small>
+{{end}}</p>
+{{if .CanBeEmpty}}<label class="check"><input type="checkbox" name="{{.EmptyField}}" value="1"{{if .Empty}} checked{{end}}> Send it empty instead</label>
+{{end}}{{end}}{{end}}

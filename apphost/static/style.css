@@ -4,7 +4,7 @@ h1 { font-size: 1.6rem; }
 h2 { font-size: 1.15rem; margin-bottom: 0.25rem; }
 label, legend { font-weight: 600; }
 p > label, small { display: block; }
-input:not([type="checkbox"]):not([type="hidden"]), select { font: inherit; width: 100%; box-sizing: border-box; padding: 0.4rem; }
+input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]), select { font: inherit; width: 100%; box-sizing: border-box; padding: 0.4rem; }
 fieldset { margin: 1rem 0; }
 .check { display: block; font-weight: 400; }
 .note { opacity: 0.7; }
@@ -13,3 +13,14 @@ code { overflow-wrap: anywhere; }
 dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.25rem 1rem; margin: 0; }
 dd { margin: 0; }
 .error { border-left: 4px solid #c0392b; padding: 0.5rem 0.75rem; white-space: pre-line; overflow-wrap: anywhere; }
+textarea { font: inherit; width: 100%; box-sizing: border-box; padding: 0.4rem; }
+nav { margin: 0.5rem 0; }
+nav a { margin-right: 0.75rem; }
+nav a[aria-current] { font-weight: 600; text-decoration: none; }
+.text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.wide { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; }
+th, td { text-align: left; vertical-align: top; padding: 0.35rem 0.6rem; border-bottom: 1px solid #8886; }
+.right { text-align: right; }
+.center { text-align: center; }
+pre { overflow: auto; max-height: 30rem; padding: 0.6rem; border: 1px solid #8886; }
