@@ -128,9 +128,15 @@ func DecodeResponse(env *Env) (Response, error) {
 	return r, nil
 }
 
+// maxResponseMistakes is how many bytes of mistakes CheckResponse looks
+// for: a response comes from outside, and a schema can find one, as long
+// as its list of allowed values, in every row.
+const maxResponseMistakes = 16 << 10
+
 // CheckResponse checks a response value against its request's schema, the
 // authority on what may be answered. A host checks every response with it
-// before it submits the handler's run.
+// before it submits the handler's run. The error names a response's first
+// mistakes, not all of them when there are very many.
 func CheckResponse(req *Request, value json.RawMessage) error {
 	s, err := jsonschema.Compile(req.ResponseSchema)
 	if err != nil {
@@ -141,7 +147,7 @@ func CheckResponse(req *Request, value json.RawMessage) error {
 	if err := checkStrictJSON(value); err != nil {
 		return fmt.Errorf("%w: request %q: %w", ErrInvalidResponse, req.ID, err)
 	}
-	if err := s.Validate(value); err != nil {
+	if err := s.ValidateUpTo(value, maxResponseMistakes); err != nil {
 		return fmt.Errorf("%w: request %q: %w", ErrInvalidResponse, req.ID, err)
 	}
 	return nil

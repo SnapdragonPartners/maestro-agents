@@ -1,8 +1,10 @@
 package jsonschema
 
 import (
+	"encoding/json"
 	"errors"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -191,5 +193,55 @@ func TestValidateRefusesInvalidJSON(t *testing.T) {
 		if err == nil || errors.As(err, &ve) {
 			t.Errorf("Validate(%q) = %v, want a decoding error", v, err)
 		}
+	}
+}
+
+// A value wrong in every item, against a schema with a long list of
+// allowed values, must not cost the product of the two in memory.
+func TestValidateUpToStopsAtItsLimit(t *testing.T) {
+	allowed := strings.Repeat(`"abcdefgh",`, 4000) + `"z"`
+	items := "[" + strings.Repeat("1,", 20000) + "1]"
+	for name, tc := range map[string]struct{ schema, value string }{
+		"items":      {`{"items":{"enum":[` + allowed + `]}}`, items},
+		"properties": {`{"properties":{"a":{"items":{"enum":[` + allowed + `]}},"b":false}}`, `{"a":` + items + `,"b":1}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, err := Compile(json.RawMessage(tc.schema))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			err = s.ValidateUpTo(json.RawMessage(tc.value), 1024)
+			runtime.ReadMemStats(&after)
+			var verr *ValidationError
+			if !errors.As(err, &verr) {
+				t.Fatalf("ValidateUpTo = %v, want a *ValidationError", err)
+			}
+			if len(verr.Problems) != 1 || !verr.Truncated || !strings.HasSuffix(verr.Error(), "; and perhaps more") {
+				t.Errorf("%d problems, truncated %v; want the first alone, and said to be", len(verr.Problems), verr.Truncated)
+			}
+			// All of them would take some 900 MB.
+			if used := after.TotalAlloc - before.TotalAlloc; used > 64<<20 {
+				t.Errorf("allocated %d bytes", used)
+			}
+		})
+	}
+}
+
+func TestValidateUpToListsAllWithinItsLimit(t *testing.T) {
+	s, err := Compile(json.RawMessage(`{"items":{"type":"string"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var verr *ValidationError
+	if err := s.ValidateUpTo(json.RawMessage(`[1,"a",2]`), 1024); !errors.As(err, &verr) {
+		t.Fatalf("ValidateUpTo = %v, want a *ValidationError", err)
+	}
+	if len(verr.Problems) != 2 || verr.Truncated {
+		t.Errorf("problems %v, truncated %v; want both", verr.Problems, verr.Truncated)
+	}
+	if err := s.ValidateUpTo(json.RawMessage(`["a"]`), 1); err != nil {
+		t.Errorf("a valid value: %v", err)
 	}
 }
