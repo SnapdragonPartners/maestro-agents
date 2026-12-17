@@ -46,7 +46,7 @@ func (s *server) setupView(provider, model string, agents []string) *setupView {
 		v.Providers = append(v.Providers, c)
 	}
 	for _, a := range s.options.Agents {
-		v.Agents = append(v.Agents, choice{Value: a.Type, Label: a.Title, Note: a.Name, Chosen: slices.Contains(agents, a.Type)})
+		v.Agents = append(v.Agents, choice{Value: a.Name, Label: a.Title, Note: a.Name, Chosen: slices.Contains(agents, a.Name)})
 	}
 	return v
 }
@@ -70,7 +70,7 @@ func (s *server) setupPage(w http.ResponseWriter, r *request) {
 	}
 	all := make([]string, 0, len(s.options.Agents))
 	for _, a := range s.options.Agents {
-		all = append(all, a.Type)
+		all = append(all, a.Name)
 	}
 	first := ""
 	if len(s.options.Providers) > 0 {

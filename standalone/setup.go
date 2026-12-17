@@ -61,7 +61,7 @@ type SetupInput struct {
 	Model string
 	// Key is the API key; empty only for a provider that needs none.
 	Key string
-	// Agents are the agent types to configure, of SetupOptions.Agents.
+	// Agents are the agents to configure, each by its SetupAgent.Name.
 	Agents []string
 }
 
@@ -140,11 +140,18 @@ const maxFolderTries = 100
 // more), so each is tried in a scratch folder, beside one with the control
 // folder's name. The scratch folder is made in the workspace itself, as
 // the agents' will be, since the rule can be a folder's own, passed on to
-// those made in it (ext4). It names every linked agent, not only
+// those made in it (ext4). In a workspace whose own folder is not
+// writable, its agents' folders provided, it is made in the control
+// folder; the open checks the folders themselves either way. It names every linked agent, not only
 // the chosen, so an agent's folder does not depend on the choice.
 func setupFolders(w *os.Root, agents []SetupAgent, titles map[string]string) (_ map[string]string, err error) {
 	scratch := tempName(".")
-	if err = w.Mkdir(scratch, workspaceDirPerm); err != nil {
+	err = w.Mkdir(scratch, workspaceDirPerm)
+	if errors.Is(err, fs.ErrPermission) {
+		scratch = tempName(workspaceHidden)
+		err = w.Mkdir(scratch, workspaceDirPerm)
+	}
+	if err != nil {
 		return nil, fmt.Errorf("standalone: name the agents' folders: %w", err)
 	}
 	defer func() {
@@ -397,15 +404,15 @@ func (in *SetupInput) checkModel(providers []SetupProvider) error {
 // chosen are the agents the input names, in the program's order.
 func (in *SetupInput) chosen(all []SetupAgent) ([]SetupAgent, error) {
 	chosen := map[string]bool{}
-	for _, t := range in.Agents {
-		if chosen[t] {
+	for _, name := range in.Agents {
+		if chosen[name] {
 			return nil, errors.New("an agent is chosen twice")
 		}
-		chosen[t] = true
+		chosen[name] = true
 	}
 	var agents []SetupAgent
 	for _, a := range all {
-		if chosen[a.Type] {
+		if chosen[a.Name] {
 			agents = append(agents, a)
 		}
 	}

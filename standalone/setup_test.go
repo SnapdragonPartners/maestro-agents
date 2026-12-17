@@ -487,3 +487,46 @@ func TestAgentFolderIsNotTheHosts(t *testing.T) {
 		t.Fatalf("made %v", left)
 	}
 }
+
+// A workspace provided with its folders, its own folder not writable, is
+// set up.
+func TestSetupInAProvidedWorkspace(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes any folder")
+	}
+	f := newSetupFixture(t)
+	for _, d := range []string{workspaceHidden, "Reader Agent/Inbox", "Reader Agent/Outputs"} {
+		if err := os.MkdirAll(filepath.Join(f.dir, filepath.FromSlash(d)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(f.dir, 0o500); err != nil { //nolint:gosec // G302: a directory
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(f.dir, 0o700) }) //nolint:gosec // G302: a directory
+	ws, err := f.setup(setupInput("reader"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = ws.Close()
+	openWS(t, f.p, f.dir)
+}
+
+// An agent is chosen by its name in the configuration, whatever its type
+// is called.
+func TestSetupChoosesByName(t *testing.T) {
+	f := newSetupFixture(t)
+	f.p.Bundles[0].Agents[0].Type = newWSAgent().typ("two\nlines")
+	o, err := f.p.Setup()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, err := f.setup(setupInput(o.Agents[0].Name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := ws.Agents(); len(a) != 1 || a[0].AgentType != "two\nlines" {
+		t.Fatalf("agents = %+v", a)
+	}
+	_ = ws.Close()
+}
