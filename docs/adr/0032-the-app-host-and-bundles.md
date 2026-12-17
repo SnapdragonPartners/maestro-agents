@@ -52,13 +52,13 @@ Inventoried up front; each is restated under *Amendments*:
   deprecated `FileTrigger` fields (item 9).
 - **ADR 0028** (Proposed): the memory and file stores implement
   `store.ArtifactOpener` (item 12).
-- **ADR 0022 items 5 and 6** (Accepted; take effect with PR B1): the
+- **ADR 0022 items 5 and 6** (Accepted; take effect with PR B1; item 7 with PR B2): the
   credential's secrets file and the session cookie are named for
-  `maestro-agents`, not `addepar` (items 17 and 18).
+  `maestro-agents`, not `addepar` (items 17 and 18), and the
+  operator's name is asked for with an answer (item 22).
 
-No item of ADR 0017, 0021 or 0030 changes. ADR 0022 items 7 and 8 are
-built as they stand (PR B1; the operator's name of item 7 with the
-pages that record it, PR B2).
+No item of ADR 0017, 0021 or 0030 changes. ADR 0022 item 8 is built as
+it stands (PR B1).
 
 ## Decision
 
@@ -457,7 +457,7 @@ without changing what they decide. PR B is two pull requests, merged in
 order, with no release between them: **B1**, the process (items 13 to
 15, 17 and 18, and the interrupted copies of item 11), with a home page
 that lists the configured agents; and **B2**, the pages (items 2 and
-16, and the run list of item 19).
+16, the run list of item 19, and items 20 to 22).
 
 **Threat model of the HTTP server.** Unlike the workspace's files, the
 server faces others: web pages open in the user's browser, and any
@@ -533,7 +533,11 @@ multi-user deployment does not use it.
     renderer is mounted at `/agents/<bundle name>/` behind the same
     session and checks, built from a `bundle.RendererEnv` carrying a
     `store.Reader`, a `Respond` function and the request's operator
-    name, never a directory.
+    name, never a directory. What an agent wrote (titles, prompts,
+    blocks, file names, artifacts) is untrusted content: it is escaped,
+    and an artifact is only ever a download, never a page of this
+    origin. A renderer is linked code, trusted as the program is, but
+    is never handed the session's cookie or the token.
 17. **The model credential's secrets file** is ADR 0022 item 5's,
     under `<user config dir>/maestro-agents/` instead of `addepar/`,
     never in the workspace, and named per setup attempt
@@ -559,6 +563,24 @@ multi-user deployment does not use it.
     run's ID (`Submit`'s and `Respond`'s report, or
     `<agent>.sha256-<hex>` for a file) reads that run directly, at
     `GET /api/runs/{id}`, and never pages.
+20. **An answer from a page is accepted once its run is recorded.**
+    `Host.Respond` runs the handler to its end, which an HTTP request
+    must not wait for. The app host's server makes the handler's run,
+    with every check `Respond` makes, and returns; the watch activates
+    it. Nothing is accepted before that run is durable, and nothing is
+    lost after. A busy instance is refused at once and the request stays
+    open.
+21. **Open requests are indexed in memory.** A request stays open until
+    it is answered, however many runs follow it, so a page of recent
+    runs could hide one. The workspace builds the index from the
+    execution records when it starts running, and looks at each run
+    again when its activation ends; a read checks that each request is
+    still open. It is never stored, so it cannot disagree with the
+    record after a restart, and a page says when it is not complete yet.
+22. **The operator's name is asked for where an answer is given**, kept
+    for the session and changeable there, not before any page is shown
+    as ADR 0022 item 7 has it: reading needs no name, and the app's
+    sign-in link opens a new session each time.
 
 ### Amendments
 
@@ -577,6 +599,8 @@ multi-user deployment does not use it.
 - **ADR 0022, items 5 and 6** (with PR B1): the secrets file lives under
   `<user config dir>/maestro-agents/`, named per setup attempt, and the cookie is
   `maestro_agents_session_<port>` (items 17 and 18).
+- **ADR 0022, item 7** (with PR B2): when the operator's name is asked
+  for (item 22).
 
 ## Consequences
 
