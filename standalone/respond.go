@@ -45,14 +45,50 @@ func (h *Host) Respond(ctx context.Context, a Answer) (Report, error) {
 }
 
 func (h *host) respond(ctx context.Context, a Answer) (Report, error) {
-	req, err := agent.FindRequest(ctx, h.st, a.Request)
+	req, err := h.answerable(ctx, a.Request)
+	if err != nil {
+		return Report{}, err
+	}
+	// A request already answered reports its handler's run, whatever this
+	// answer holds (submit checks again under the lock before making one).
+	if rep, ok, aerr := h.answered(ctx, &req); aerr != nil || ok {
+		return rep, aerr
+	}
+	payload, err := h.response(&req, &a)
+	if err != nil {
+		return Report{}, err
+	}
+	return h.submit(ctx, Submission{AgentType: req.Handler, Instance: req.Instance, Payload: payload, TriggerID: req.ID})
+}
+
+// request reads a request this host may show. The app host neither shows
+// nor answers one left by a run it does not serve (another
+// configuration's, or a removed agent's).
+func (h *host) request(ctx context.Context, id string) (agent.Request, error) {
+	req, err := agent.FindRequest(ctx, h.st, id)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		return Report{}, fmt.Errorf("%w: %q", ErrNoRequest, a.Request)
+		return agent.Request{}, fmt.Errorf("%w: %q", ErrNoRequest, id)
 	case err != nil:
-		return Report{}, fmt.Errorf("standalone: read request %q: %w", a.Request, err)
+		return agent.Request{}, fmt.Errorf("standalone: read request %q: %w", id, err)
+	}
+	if _, err = h.servedRun(ctx, req.Run); errors.Is(err, ErrNoRun) {
+		return agent.Request{}, fmt.Errorf("%w: %q", ErrNoRequest, id)
+	}
+	return req, err
+}
+
+// answerable reads a request and checks that this host can act on its
+// answer.
+func (h *host) answerable(ctx context.Context, id string) (agent.Request, error) {
+	req, err := agent.FindRequest(ctx, h.st, id)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return agent.Request{}, fmt.Errorf("%w: %q", ErrNoRequest, id)
+	case err != nil:
+		return agent.Request{}, fmt.Errorf("standalone: read request %q: %w", id, err)
 	case !h.submitted[req.Handler]:
-		return Report{}, fmt.Errorf("%w: request %q's handler %q is not one the program submits", ErrInvalid, req.ID, req.Handler)
+		return agent.Request{}, fmt.Errorf("%w: request %q's handler %q is not one the program submits", ErrInvalid, req.ID, req.Handler)
 	}
 	// The app host never answers a request left open by a run it does not
 	// serve (another configuration's, or a removed agent's) (ADR 0032,
@@ -61,26 +97,27 @@ func (h *host) respond(ctx context.Context, a Answer) (Report, error) {
 		run, rerr := h.st.Run(ctx, req.Run)
 		switch {
 		case rerr != nil:
-			return Report{}, fmt.Errorf("standalone: read request %q's run: %w", a.Request, rerr)
+			return agent.Request{}, fmt.Errorf("standalone: read request %q's run: %w", id, rerr)
 		case !h.serves(run.Instance, run.AgentType):
-			return Report{}, fmt.Errorf("%w: request %q's run %s is not one this host serves", ErrInvalid, req.ID, run.ID)
+			return agent.Request{}, fmt.Errorf("%w: request %q's run %s is not one this host serves", ErrInvalid, req.ID, run.ID)
 		}
 	}
-	// A request already answered reports its handler's run, whatever this
-	// answer holds (submit checks again under the lock before making one).
-	if rep, ok, aerr := h.answered(ctx, &req); aerr != nil || ok {
-		return rep, aerr
-	}
-	if err = agent.CheckResponse(&req, a.Value); err != nil {
-		return Report{}, fmt.Errorf("%w: %w", ErrInvalid, err)
+	return req, nil
+}
+
+// response checks an answer against its request's schema and makes the
+// handler's payload of it.
+func (h *host) response(req *agent.Request, a *Answer) (json.RawMessage, error) {
+	if err := agent.CheckResponse(req, a.Value); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
 	payload, err := json.Marshal(agent.Response{
-		Request: req, Value: a.Value, By: h.principal(), At: h.now().UTC(), Operator: a.Operator,
+		Request: *req, Value: a.Value, By: h.principal(), At: h.now().UTC(), Operator: a.Operator,
 	})
 	if err != nil {
-		return Report{}, fmt.Errorf("%w: encode the response: %w", ErrInvalid, err)
+		return nil, fmt.Errorf("%w: encode the response: %w", ErrInvalid, err)
 	}
-	return h.submit(ctx, Submission{AgentType: req.Handler, Instance: req.Instance, Payload: payload, TriggerID: req.ID})
+	return payload, nil
 }
 
 // answered reports the run of a request's handler, if it exists, under the
@@ -89,7 +126,7 @@ func (h *host) answered(ctx context.Context, req *agent.Request) (Report, bool, 
 	if err := h.locks.lock(ctx, req.Instance); err != nil {
 		return Report{}, false, fmt.Errorf("standalone: waiting for instance %s: %w", req.Instance, err)
 	}
-	defer h.locks.unlock(req.Instance)
+	defer h.unlock(req.Instance)
 	// existingRun may drain the handler's run: the app host's admission,
 	// lock then slot (ADR 0032, item 4).
 	if err := h.slots.acquire(ctx); err != nil {

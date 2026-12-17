@@ -74,7 +74,7 @@ func (h *host) submit(ctx context.Context, s Submission) (Report, error) {
 	if err := h.locks.lock(ctx, s.Instance); err != nil {
 		return Report{}, fmt.Errorf("standalone: waiting for instance %s: %w", s.Instance, err)
 	}
-	defer h.locks.unlock(s.Instance)
+	defer h.unlock(s.Instance)
 	// The app host's admission: lock, then slot, before anything that may
 	// activate or make a run (ADR 0032, item 4). A wait ctx ends has made
 	// nothing.

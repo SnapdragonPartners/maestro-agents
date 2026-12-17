@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/SnapdragonPartners/maestro-agents/store"
@@ -35,9 +36,9 @@ var ErrNotConfigured = errors.New("standalone: the workspace has no configuratio
 // Workspace is the app host opened in process (ADR 0032, item 4): the
 // configured agents of linked bundles over one store, each with its
 // folder's Inbox watched and its publications copied into its Outputs.
-// Submit and Respond are safe for concurrent use and beside Run, which
+// Its other methods are safe for concurrent use and beside Run, which
 // shares their per-instance locks and admission; one Run runs at a time.
-// Close comes after Run, Submit and Respond have returned.
+// Close comes after Run and every other method have returned.
 type Workspace struct {
 	h       *host
 	cleanup func()
@@ -264,6 +265,7 @@ func openWorkspace(ctx context.Context, p *AppProgram, w *os.Root, abs string, c
 	if err != nil {
 		return nil, fmt.Errorf("standalone: %w", err)
 	}
+	h.requests, h.wake = newRequestIndex(), make(chan struct{}, 1)
 	ws = &Workspace{h: h, w: w}
 	if err = ws.layout(r, b, rootLink); err != nil {
 		closeInboxes(h)
@@ -457,6 +459,13 @@ func (ws *Workspace) Run(ctx context.Context) (int, error) {
 		return ExitUsage, ErrWatching
 	}
 	defer ws.watching.Store(false)
+	// The walk ends with Run however Run ends, so it never reads a store
+	// being closed: ctx may outlive a watch that stops on its own.
+	ictx, stop := context.WithCancel(ctx)
+	var index sync.WaitGroup
+	index.Go(func() { ws.h.indexRequests(ictx, DefaultPollInterval) })
+	defer index.Wait()
+	defer stop()
 	return ws.h.watch(ctx), nil
 }
 
