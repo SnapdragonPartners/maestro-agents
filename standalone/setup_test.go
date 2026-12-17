@@ -403,6 +403,12 @@ func TestSetupFolders(t *testing.T) {
 		{"Boxs\u0307\u0323", "b3", "Boxs\u0307\u0323 (b3)"}, // in the other order
 		{"\u212az\u00e9", "q1", "\u212az\u00e9"},
 		{"Kze\u0301", "q2", "Kze\u0301 (q2)"},
+		{"Da\u017fh\u00e9", "d1", "Da\u017fh\u00e9"},
+		{"Dashe\u0301", "d2", "Dashe\u0301 (d2)"}, // case and spelling together
+		{"Stra\u00dfe", "s1", "Stra\u00dfe"},
+		{"STRASSE", "s2", "STRASSE (s2)"},
+		{"So\u200dft", "z1", "So\u200dft"}, // a character that does not show
+		{"Soft", "z2", "Soft (z2)"},
 	} {
 		got := setupFolder(a.title, a.name, taken)
 		if got != a.want {

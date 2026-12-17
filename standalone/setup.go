@@ -126,34 +126,72 @@ func (p *AppProgram) Setup() (SetupOptions, error) {
 	return o, nil
 }
 
-// folderSkeleton is what two spellings of one name share on a volume that
-// normalizes Unicode (an accented letter as one character, or as a letter
-// and its accent): the name without its characters outside ASCII and
+// folderSkeleton is the same for any two names a volume may take for one,
+// whatever it ignores of case, of how an accented letter is spelled, and
+// of characters that do not show: a name's ASCII characters, lowercase,
 // without the letters accents follow. Names that only look alike share it
 // too, which costs a longer folder name and no more.
 func folderSkeleton(name string) string {
-	out := make([]rune, 0, len(name))
+	out := make([]byte, 0, len(name))
 	marked := true // whether the last letter is gone already, or there is none
 	for _, r := range name {
-		switch r {
-		case '\u212a', '\u037e', '\u1fef':
-			// The only characters whose normal form is one ASCII
-			// character: the Kelvin sign, the Greek question mark and the
-			// Greek varia.
-			r = map[rune]rune{'\u212a': 'K', '\u037e': ';', '\u1fef': '`'}[r]
-		}
+		ascii := asciiFold(r)
 		switch {
+		case unicode.In(r, unicode.Cf, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector):
+			// Not there, to a volume that ignores it.
+		case r == '\u0345':
+			// The one accent that folds to a letter, a Greek one: it
+			// takes nothing from the letter before it.
 		case unicode.Is(unicode.M, r):
 			if !marked {
 				out, marked = out[:len(out)-1], true
 			}
-		case r < utf8.RuneSelf:
-			out, marked = append(out, r), false
+		case ascii != "":
+			// U+1E9A folds to a letter and a mark of its own, which any
+			// accent after it belongs to.
+			out, marked = append(out, ascii...), r == '\u1e9a'
 		default:
 			marked = true
 		}
 	}
 	return string(out)
+}
+
+// asciiFold is the ASCII a character becomes, if it does, when case is
+// folded or its spelling normalized: every such character is here.
+func asciiFold(r rune) string {
+	switch r {
+	case '\u212a': // the Kelvin sign
+		return "k"
+	case '\u017f': // the long s
+		return "s"
+	case '\u00df', '\u1e9e': // sharp s
+		return "ss"
+	case '\u0149': // n after an apostrophe
+		return "n"
+	case '\ufb00':
+		return "ff"
+	case '\ufb01':
+		return "fi"
+	case '\ufb02':
+		return "fl"
+	case '\ufb03':
+		return "ffi"
+	case '\ufb04':
+		return "ffl"
+	case '\ufb05', '\ufb06':
+		return "st"
+	case '\u1e9a': // a with a half ring after it
+		return "a"
+	case '\u037e': // the Greek question mark
+		return ";"
+	case '\u1fef': // the Greek varia
+		return "`"
+	}
+	if r < utf8.RuneSelf {
+		return strings.ToLower(string(r))
+	}
+	return ""
 }
 
 // setupFolder names an agent's folder: its title, or, when that is taken
@@ -163,7 +201,7 @@ func setupFolder(title, name string, taken []SetupAgent) string {
 	free := func(folder string) bool {
 		return bundle.ValidFolderName(folder) == nil &&
 			!slices.ContainsFunc(taken, func(a SetupAgent) bool {
-				return strings.EqualFold(a.DisplayName, folder) || strings.EqualFold(folderSkeleton(a.DisplayName), folderSkeleton(folder))
+				return strings.EqualFold(a.DisplayName, folder) || folderSkeleton(a.DisplayName) == folderSkeleton(folder)
 			})
 	}
 	if title != "" {
