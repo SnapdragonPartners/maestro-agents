@@ -60,7 +60,7 @@ template.
 | [0019](0019-the-extraction-agent-reads-the-pdf.md) | The extraction agent reads the PDF | Accepted; moved to morris-agents (addepar ADR 0003) |
 | [0020](0020-the-scoring-harness.md) | The scoring harness | Amended by ADR-0021; harness here, intake comparator moved to morris-agents (addepar ADR 0004) |
 | [0021](0021-review-writes-approval-and-export.md) | Review writes, approval and export | Amended by ADR-0022, ADR-0023, ADR-0030; host items here, review and export moved to morris-agents (addepar ADR 0005) |
-| [0022](0022-the-review-ui.md) | The review UI: `addepar serve` | Accepted; amended by ADR-0032 (items 5 and 6, with #32 PR B); `Host.Watch` and items 5 to 8 here, review UI moved to morris-agents (addepar ADR 0006) |
+| [0022](0022-the-review-ui.md) | The review UI: `addepar serve` | Accepted; amended by ADR-0032 (items 5 and 6, with #32 PR B1); `Host.Watch` and items 5 to 8 here, review UI moved to morris-agents (addepar ADR 0006) |
 | [0023](0023-public-strictjson-and-regularfile.md) | Public `strictjson` and `regularfile` for agents in other modules | Amended by ADR-0031 |
 | [0024](0024-the-external-contract.md) | The external contract | Proposed; amended by ADR-0026, ADR-0027, ADR-0028, ADR-0029, ADR-0030, ADR-0031, ADR-0032 |
 | [0025](0025-mcp-served-tools.md) | MCP-served tools | Proposed |

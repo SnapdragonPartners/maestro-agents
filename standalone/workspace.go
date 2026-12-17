@@ -29,7 +29,7 @@ const (
 )
 
 // ErrNotConfigured is OpenWorkspace's error for a workspace with no
-// configuration file: PR B's setup case (ADR 0032, item 4).
+// configuration file: SetupWorkspace makes one (ADR 0032, item 15).
 var ErrNotConfigured = errors.New("standalone: the workspace has no configuration")
 
 // Workspace is the app host opened in process (ADR 0032, item 4): the
@@ -69,7 +69,7 @@ func OpenWorkspace(ctx context.Context, p AppProgram, dir string, stderr io.Writ
 		_ = w.Close()
 		return nil, err
 	}
-	return openWorkspace(ctx, &p, w, abs, cfg, stderr)
+	return openWorkspace(ctx, &p, w, abs, cfg, stderr, nil)
 }
 
 // OpenWorkspaceConfig opens the workspace in dir from a configuration
@@ -83,7 +83,7 @@ func OpenWorkspaceConfig(ctx context.Context, p AppProgram, dir string, cfg *Wor
 	if err != nil {
 		return nil, err
 	}
-	return openWorkspace(ctx, &p, w, abs, cfg, stderr)
+	return openWorkspace(ctx, &p, w, abs, cfg, stderr, nil)
 }
 
 // openWorkspaceRoot opens the workspace folder as the root every file
@@ -93,12 +93,9 @@ func openWorkspaceRoot(p *AppProgram, dir string) (*os.Root, string, error) {
 		// The file store cannot lock there (ADR 0017, item 9).
 		return nil, "", errors.New("standalone: the app host does not run on windows")
 	}
-	if dir == "" {
-		return nil, "", errors.New("standalone: the workspace folder is required")
-	}
-	abs, err := resolveWorkspacePath(dir)
+	abs, err := ResolveWorkspace(dir)
 	if err != nil {
-		return nil, "", fmt.Errorf("standalone: workspace %s: %w", dir, err)
+		return nil, "", err
 	}
 	fi, err := os.Lstat(abs)
 	if err != nil {
@@ -112,6 +109,20 @@ func openWorkspaceRoot(p *AppProgram, dir string) (*os.Root, string, error) {
 		return nil, "", fmt.Errorf("standalone: workspace: %w", err)
 	}
 	return w, abs, nil
+}
+
+// ResolveWorkspace is a workspace folder's absolute path, resolved as the
+// host resolves it: a link before a ".." is followed first. A process that
+// names the folder more than once resolves it once and uses the result.
+func ResolveWorkspace(dir string) (string, error) {
+	if dir == "" {
+		return "", errors.New("standalone: the workspace folder is required")
+	}
+	abs, err := resolveWorkspacePath(dir)
+	if err != nil {
+		return "", fmt.Errorf("standalone: workspace %s: %w", dir, err)
+	}
+	return abs, nil
 }
 
 // resolveWorkspacePath makes dir absolute in filesystem order: every
@@ -197,8 +208,10 @@ func readWorkspaceConfig(w *os.Root) (*WorkspaceConfig, error) {
 }
 
 // openWorkspace builds the app host. It owns w: closed on failure, and by
-// the workspace's Close.
-func openWorkspace(ctx context.Context, p *AppProgram, w *os.Root, abs string, cfg *WorkspaceConfig, stderr io.Writer) (ws *Workspace, err error) {
+// the workspace's Close. beforeBinding, if not nil, runs once the store's
+// lock is held and before anything is written to it: its error ends the
+// open.
+func openWorkspace(ctx context.Context, p *AppProgram, w *os.Root, abs string, cfg *WorkspaceConfig, stderr io.Writer, beforeBinding func() error) (ws *Workspace, err error) {
 	var cleanup func()
 	defer func() {
 		if err != nil {
@@ -234,10 +247,15 @@ func openWorkspace(ctx context.Context, p *AppProgram, w *os.Root, abs string, c
 			return filestore.Open(filepath.Join(abs, filepath.FromSlash(workspaceStore))) //nolint:wrapcheck // the caller says it was the store
 		})
 	if err != nil {
-		return nil, fmt.Errorf("standalone: %w", err)
+		return nil, fmt.Errorf("standalone: %w", withoutProviderText(err))
 	}
 	if _, ok := h.st.(store.ArtifactOpener); !ok {
 		return nil, errors.New("standalone: the store does not stream artifacts, which copying outputs needs")
+	}
+	if beforeBinding != nil {
+		if err = beforeBinding(); err != nil {
+			return nil, err
+		}
 	}
 	// Bindings are checked, then the layout made and checked, and only
 	// then are new bindings committed: an open that fails reserves
@@ -266,8 +284,18 @@ func openWorkspace(ctx context.Context, p *AppProgram, w *os.Root, abs string, c
 	return ws, nil
 }
 
-// layout creates and checks each agent's folders, opens its inbox, probes
-// its Outputs for hard links, and builds the Outputs copy and its ledger
+// withoutProviderText replaces a provider's own message, which may quote
+// the key (providerError).
+func withoutProviderText(err error) error {
+	var refused *providerError
+	if !errors.As(err, &refused) {
+		return err
+	}
+	return fmt.Errorf("model: provider %q would not start with this model and key: check both (its own message is withheld, since it may quote the key)", refused.provider)
+}
+
+// layout creates and checks each agent's folders, opens its inbox, builds
+// the Outputs copy and its ledger, and probes each Outputs for hard links
 // (ADR 0032, items 7, 9 and 11).
 func (ws *Workspace) layout(r *resolved, b *bindings, link func(*os.Root, string, string) error) error {
 	h, w := ws.h, ws.w
@@ -281,7 +309,7 @@ func (ws *Workspace) layout(r *resolved, b *bindings, link func(*os.Root, string
 	for i := range r.agents {
 		ra := &r.agents[i]
 		inbox, outbox := path.Join(ra.displayName, inboxFolder), path.Join(ra.displayName, outputsFolder)
-		fi, err := prepareFolders(w, ra.displayName, link)
+		fi, err := prepareFolders(w, ra.displayName)
 		if err != nil {
 			return fmt.Errorf("standalone: agents.%s: %w", ra.name, err)
 		}
@@ -305,14 +333,23 @@ func (ws *Workspace) layout(r *resolved, b *bindings, link func(*os.Root, string
 		})
 	}
 	sink.ledger = path.Join(workspaceLedger, b.StoreID)
-	for _, d := range []string{workspaceLedger, sink.ledger, sink.pendingDir(), sink.copiedDir()} {
+	for _, d := range []string{workspaceLedger, sink.ledger, sink.pendingDir(), sink.copiedDir(), sink.stagingDir()} {
 		if err := ensureDir(w, d); err != nil {
 			return fmt.Errorf("standalone: %w", err)
 		}
 	}
-	for _, d := range []string{sink.pendingDir(), sink.copiedDir()} {
+	for _, d := range []string{workspaceHidden, sink.pendingDir(), sink.copiedDir()} {
 		if err := reclaimTemps(w, d); err != nil {
 			return fmt.Errorf("standalone: %w", err)
+		}
+	}
+	if err := sink.reclaimStages(); err != nil {
+		return fmt.Errorf("standalone: %w", err)
+	}
+	for i := range r.agents {
+		name := r.agents[i].name
+		if err := probeLinks(w, sink.stagingDir(), sink.outputs[name], link); err != nil {
+			return fmt.Errorf("standalone: agents.%s: %w", name, err)
 		}
 	}
 	h.sink = sink
@@ -321,9 +358,17 @@ func (ws *Workspace) layout(r *resolved, b *bindings, link func(*os.Root, string
 
 // prepareFolders makes and checks an agent's folder, Inbox and Outputs:
 // directories, never links; Inbox and Outputs different; Outputs cleared
-// of an interrupted copy's temporary files and able to take hard links.
-// It returns the agent's folder's information.
-func prepareFolders(w *os.Root, display string, link func(*os.Root, string, string) error) (fs.FileInfo, error) {
+// of an interrupted link probe's file. It returns the agent's folder's information.
+func prepareFolders(w *os.Root, display string) (fs.FileInfo, error) {
+	// Before anything is made in it: a volume may take a name that is not
+	// the control folder's for its own.
+	hidden, herr := w.Lstat(workspaceHidden)
+	if herr != nil {
+		return nil, fmt.Errorf("check %s: %w", workspaceHidden, herr)
+	}
+	if fi, err := w.Lstat(display); err == nil && os.SameFile(fi, hidden) {
+		return nil, fmt.Errorf("its folder %q is, on this volume, the host's own %s", display, workspaceHidden)
+	}
 	inbox, outbox := path.Join(display, inboxFolder), path.Join(display, outputsFolder)
 	for _, d := range []string{display, inbox, outbox} {
 		if err := ensureDir(w, d); err != nil {
@@ -336,9 +381,6 @@ func prepareFolders(w *os.Root, display string, link func(*os.Root, string, stri
 		return nil, errors.New("its Inbox and Outputs must be different folders")
 	}
 	if err := reclaimTemps(w, outbox); err != nil {
-		return nil, err
-	}
-	if err := probeLinks(w, outbox, link); err != nil {
 		return nil, err
 	}
 	fi, err := w.Lstat(display)
@@ -436,6 +478,16 @@ func (ws *Workspace) Agents() []AgentInfo { return append([]AgentInfo(nil), ws.i
 
 // Store is the workspace's store, for reading what the runs wrote.
 func (ws *Workspace) Store() store.Reader { return ws.h.st }
+
+// Check reads one small record, for a health check: an error means the
+// store is not answering. It can wait behind a write in progress, whatever
+// ctx says, so a caller bounds it by not waiting for it.
+func (ws *Workspace) Check(ctx context.Context) error {
+	if _, _, err := ws.h.st.Object(ctx, bindingsNamespace, bindingsKey); err != nil {
+		return fmt.Errorf("standalone: read the store: %w", err)
+	}
+	return nil
+}
 
 // Close releases the store, its lock and the telemetry sink. It is
 // idempotent.

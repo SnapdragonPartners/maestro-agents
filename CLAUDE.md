@@ -44,8 +44,9 @@ display blocks (`Transition.Requests`, `Result.Requests`, the `blocks`
 package, `Host.Respond`, ADR 0030), and input sources (`agent.Input`,
 `ActivationInput.Inputs`, `Env.OpenInput`, `StageInput`, ADR 0031),
 and bundles and the multi-agent app host in process (`bundle`,
-`standalone.OpenWorkspace`, ADR 0032, #32 PR A). Next is the app host's
-HTTP server and process entry point (`apphost`, #32 PR B). After it,
+`standalone.OpenWorkspace`, ADR 0032, #32 PR A), and its process
+(`apphost.Main`, `standalone.SetupWorkspace`, #32 PR B1). Next is the app host's
+generic pages and renderers (#32 PR B2). After it,
 the external contract's remaining gaps are
 schedule triggers (#33), the in-run wait with headless hosts (#34) and
 holding a tool call for approval (TOOL-4, the policy's `pending`
@@ -263,11 +264,11 @@ Load-bearing decisions so far:
   data) name it, an unclaimed one failing the open
   (`*filestore.UnclaimedArtifactsError`; `WithArtifactOwners` states
   owners), which the standalone host passes; and requests and
-  responses (built, ADR 0030, below); plus planned gaps, each its own
-  issue: an agent module's `Bundle` and the app process contract
-  (`MAESTRO_AGENTS_SESSION_TOKEN`, `-addr` with port 0, one JSON ready
-  line on stdout, `/healthz`, SIGTERM), both #32; schedule triggers
-  (MODE-4, #33); and the in-run wait with headless hosts (STM-8, #34)
+  responses (built, ADR 0030, below); and an agent module's `Bundle` and
+  the app process contract (built, ADR 0032, below); plus planned gaps,
+  each its own issue: the app host's request and run pages and the
+  bundles' renderers (#32 PR B2); schedule triggers (MODE-4, #33); and the
+  in-run wait with headless hosts (STM-8, #34)
 - MCP-served tools (TOOL-6, ADR 0025, Proposed): an agent type grants a
   served tool with `agent.ServedTool[D](source, name, effect, contract)`
   beside its own (its effect and contract the type's, never the
@@ -462,8 +463,8 @@ Load-bearing decisions so far:
   is not its run's instance, and its payloads keep the deprecated `FileTrigger` fields
   until agents move; `regularfile.ErrNotRegular` tells a non-regular
   file apart
-- The app host and bundles (ADR 0032, Proposed; PR A built, the HTTP
-  server and process entry point `apphost` are PR B): an agent module
+- The app host and bundles (ADR 0032, Proposed; PRs A and B1 built,
+  the request and run pages and renderers are PR B2): an agent module
   exports a `bundle.Bundle` (`Name` `[a-z0-9-]` up to 32 bytes,
   `Version`, `Agents` each a type with optional `Title` and default
   `Config`, `Handlers`; `bundle` imports only `agent`); the app host is
@@ -490,11 +491,32 @@ Load-bearing decisions so far:
   (`filestore.Empty`: ownership records only) and a new agent with a
   populated inbox; one admission of `concurrency` slots, lock then
   slot, for every activation path; each terminal run's publications
-  copied into `Outputs` through a temporary dotfile hard-linked into
-  place, never replacing (`<stem> (<12 hex>)<ext>`, then a counter),
+  copied into `Outputs` through one staged file each, at a fixed name in
+  the ledger's `staging/`, hard-linked into place and removed only once
+  the link is durable (so its absence means placed, #60), the copy
+  stopping between reads at a shutdown, never replacing (`<stem> (<12 hex>)<ext>`, then a counter),
   with a pending/copied ledger under `.maestro-agents/outputs/<store
   id>/` swept at start-up and every poll; the memory and file stores
   implement `store.ArtifactOpener`
+- The app host's process (ADR 0032 items 13 to 18, Proposed, PR B1) is
+  `apphost.Main(AppProgram)`: `-workspace`, `-addr` (127.0.0.1, ::1 or
+  localhost), the token from `MAESTRO_AGENTS_SESSION_TOKEN` (removed from
+  the environment) or drawn, one ready line on stdout after the bind and
+  the open, exit 0 told to stop, 1 stopped on its own, 2 not started; a
+  stop gives requests 3 s, then closes their connections, and joins every
+  handler and the watch; `/healthz` answers from a snapshot, never a
+  store read; every route is a row of one table (`server.routes`: exact
+  path as sent, methods, policy `public`, `page` or `api`), so add a
+  route only there, and its tests run every check against every row; a
+  bearer header decides alone, never falling back to the cookie; forms
+  are read from the body only. `standalone.SetupWorkspace` is first-run
+  setup as one transaction: validate, key to
+  `<user config dir>/maestro-agents/workspace-<hash>-<random>.json`, open
+  under the store's lock, then publish `config.json` by a hard link,
+  never replacing; a failure before the link removes the key's file, and
+  no error or log holds the key. Accepted limit: cookies cross ports, so
+  another local user's server could receive one; the app host is for a
+  person's own computer
 
 ### Related repositories
 
@@ -568,7 +590,8 @@ doc.go               # Root package `agents`: package documentation
 agent/               # Agent types, registry, manifests, run controller, model states, budgets, wrap-up, namespaces, skills, templates, the model client, record entries, telemetry, logging, credentials, served tools, run status, published artifacts, requests and responses, input sources (ADR 0007-0014, 0016, 0024, 0025, 0029-0031)
 blocks/              # The display-block vocabulary a request's body is drawn from, version 1 (ADR 0030); public, no module dependencies
 bundle/              # What an agent module exports for the app host: Bundle, Agent, Check, Register, ValidFolderName (ADR 0032); imports only agent
-standalone/          # The standalone host: config, triggers, scheduler, credentials, telemetry sinks, signals (ADR 0017); in process (ADR 0020); submitted runs (ADR 0021); in-process watch (ADR 0022); responses (ADR 0030); file input sources (ADR 0031); the app host: workspace config, bindings, Outputs copy (ADR 0032)
+standalone/          # The standalone host: config, triggers, scheduler, credentials, telemetry sinks, signals (ADR 0017); in process (ADR 0020); submitted runs (ADR 0021); in-process watch (ADR 0022); responses (ADR 0030); file input sources (ADR 0031); the app host: workspace config, bindings, Outputs copy, first-run setup (ADR 0032)
+apphost/             # The app host's process: Main, the ready line, sessions and request checks, healthz, the setup and home pages (ADR 0032)
 scoring/             # The scoring harness (TEST-4): run inputs, compare with an answer key, report (ADR 0020)
 agent/agenttest/     # Stand-ins for the runtime's host seams in tests: a scripted tool source (ADR 0025)
 mcptools/            # Nested module (own go.mod, tags mcptools/vX.Y.Z): the MCP adapter, an agent.ToolSource over maestro-llms/mcp (ADR 0025, item 8)

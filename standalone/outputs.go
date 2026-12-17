@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"iter"
 	"log/slog"
@@ -45,8 +44,10 @@ type outputSink struct {
 	beforeCreate func()
 	// failWrite, set by tests, fails a pending entry's write.
 	failWrite func(e *ledgerEntry) error
-	// ledger is the ledger's folder under w; pending and copied are in
-	// it.
+	// at, set by tests, stops a placement after a step.
+	at func(step string) error
+	// ledger is the ledger's folder under w; pending, copied and staging
+	// are in it.
 	ledger string
 }
 
@@ -57,13 +58,11 @@ type ledgerEntry struct {
 	// retry keeps each placed publication where it is (ADR 0032, item
 	// 11).
 	Placed map[int]string `json:"placed,omitempty"`
-	// Intent maps a publication's index to the name it is about to be
-	// linked at, recorded before the link: a retry finds a link a crash
-	// left unrecorded (the name holds the publication's bytes) and
-	// counts nothing it never linked.
-	Intent   map[int]string `json:"intent,omitempty"`
-	Run      string         `json:"run"`
-	Instance string         `json:"instance"`
+	// Intent maps a publication's index to where it is about to be
+	// placed, recorded before it is (placing).
+	Intent   map[int]outputIntent `json:"intent,omitempty"`
+	Run      string               `json:"run"`
+	Instance string               `json:"instance"`
 }
 
 // maxLedgerBytes bounds a ledger entry, written and read: a run's at most
@@ -99,11 +98,17 @@ func (o *outputSink) readEntry(dir, run string) (ledgerEntry, error) {
 	if err != nil || json.Unmarshal(data, &e) != nil || e.Run != run {
 		return ledgerEntry{}, fmt.Errorf("the outputs ledger's entry for run %s does not decode", run)
 	}
-	for _, m := range []map[int]string{e.Placed, e.Intent} {
-		for i, name := range m {
-			if i < 0 || name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\") {
-				return ledgerEntry{}, fmt.Errorf("the outputs ledger's entry for run %s names %q", run, name)
-			}
+	bad := func(i int, name string) bool {
+		return i < 0 || name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\")
+	}
+	for i, name := range e.Placed {
+		if bad(i, name) {
+			return ledgerEntry{}, fmt.Errorf("the outputs ledger's entry for run %s names %q", run, name)
+		}
+	}
+	for i, in := range e.Intent {
+		if bad(i, in.Name) {
+			return ledgerEntry{}, fmt.Errorf("the outputs ledger's entry for run %s names %q", run, in.Name)
 		}
 	}
 	return e, nil
@@ -197,12 +202,22 @@ func (o *outputSink) pendingEntry(run *store.Run) (ledgerEntry, error) {
 		return ledgerEntry{}, err
 	case entry.Instance != run.Instance:
 		return ledgerEntry{}, fmt.Errorf("the outputs ledger's entry for run %s names another instance", run.ID)
+	default:
+		// The write that made this version may have failed at its
+		// directory's sync: it is durable before anything is done, or a
+		// staged file removed, on its word.
+		if err := syncDir(o.w, o.pendingDir()); err != nil {
+			return ledgerEntry{}, err
+		}
+		if err := o.reached(stepRecovered); err != nil {
+			return ledgerEntry{}, err
+		}
 	}
 	if entry.Placed == nil {
 		entry.Placed = map[int]string{}
 	}
 	if entry.Intent == nil {
-		entry.Intent = map[int]string{}
+		entry.Intent = map[int]outputIntent{}
 	}
 	return entry, nil
 }
@@ -215,59 +230,19 @@ func (o *outputSink) placeAll(ctx context.Context, opener store.ArtifactOpener, 
 	if err != nil {
 		return err
 	}
-	taken := &takenSet{names: map[string]bool{}}
+	p := &placing{o: o, opener: opener, entry: &entry, taken: &takenSet{names: map[string]bool{}}, dir: dir}
 	for i := range arts {
-		art := &arts[i]
 		if name, ok := entry.Placed[i]; ok {
 			// Placed by an earlier attempt: it stays where it is, and
 			// stays gone if the operator has removed it since.
-			taken.names[name] = true
-			if fi, lerr := o.w.Lstat(path.Join(dir, name)); lerr == nil {
-				taken.files = append(taken.files, fi)
-			}
+			p.keep(name)
 			continue
 		}
-		if name, ok := entry.Intent[i]; ok {
-			// About to be linked when an attempt stopped: placed if the
-			// name holds the publication's bytes, else placed afresh.
-			delete(entry.Intent, i)
-			target := path.Join(dir, name)
-			same, _, herr := o.holds(target, art)
-			if herr != nil {
-				return herr
-			}
-			if same {
-				if err := o.take(taken, name, target); err != nil {
-					return err
-				}
-				if err := o.recordPlaced(&entry, dir, i, name); err != nil {
-					return err
-				}
-				continue
-			}
-		}
-		intend := func(name string) error {
-			entry.Intent[i] = name
-			return o.writePending(&entry)
-		}
-		if err := o.place(ctx, opener, dir, run.Instance, art, taken, intend); err != nil {
-			return fmt.Errorf("copy %q of run %s: %w", art.Name, run.ID, err)
-		}
-		delete(entry.Intent, i)
-		if err := o.recordPlaced(&entry, dir, i, taken.last); err != nil {
-			return err
+		if err := p.one(ctx, i, &arts[i]); err != nil {
+			return fmt.Errorf("copy %q of run %s: %w", arts[i].Name, run.ID, err)
 		}
 	}
 	return nil
-}
-
-// recordPlaced records a placement once its directory entry is durable.
-func (o *outputSink) recordPlaced(e *ledgerEntry, dir string, i int, name string) error {
-	if err := syncDir(o.w, dir); err != nil {
-		return err
-	}
-	e.Placed[i] = name
-	return o.writePending(e)
 }
 
 // copyRun copies a terminal run's publications into its agent's Outputs,
@@ -323,8 +298,6 @@ func (o *outputSink) copyRun(ctx context.Context, h *host, run *store.Run) error
 // normalization-insensitive volume two names can be one file.
 type takenSet struct {
 	names map[string]bool
-	// last is the name the latest placement took.
-	last  string
 	files []fs.FileInfo
 }
 
@@ -335,157 +308,6 @@ func (t *takenSet) has(fi fs.FileInfo) bool {
 		}
 	}
 	return false
-}
-
-// take records a destination, by its name and the file now there.
-func (o *outputSink) take(t *takenSet, name, target string) error {
-	fi, err := o.w.Lstat(target)
-	if err != nil {
-		return fmt.Errorf("check %s: %w", target, err)
-	}
-	t.names[name] = true
-	t.last = name
-	t.files = append(t.files, fi)
-	return nil
-}
-
-// place puts one publication into dir at the first of its candidate names
-// that is free (linked from a temporary copy, never replacing anything)
-// or holds its bytes already (synced, then counted as copied), skipping
-// a destination an earlier publication of the run took.
-//
-// intend, if not nil, records the name before it is linked.
-func (o *outputSink) place(ctx context.Context, opener store.ArtifactOpener, dir, instance string, art *agent.ArtifactStatus, taken *takenSet, intend func(name string) error) error {
-	tmp := ""
-	defer func() {
-		if tmp != "" {
-			_ = o.w.Remove(tmp)
-		}
-	}()
-	for name := range outputCandidates(art.Name, art.Digest) {
-		if taken.names[name] {
-			continue
-		}
-		target := path.Join(dir, name)
-		for {
-			if fi, err := o.w.Lstat(target); err == nil && taken.has(fi) {
-				break // another spelling of a destination this run took
-			}
-			same, exists, err := o.holds(target, art)
-			if err != nil {
-				return err
-			}
-			if same {
-				return o.reuse(taken, name, target, intend)
-			}
-			if exists {
-				break // another file's name: the next candidate
-			}
-			if tmp == "" {
-				if tmp, err = o.stage(ctx, opener, dir, instance, art); err != nil {
-					return err
-				}
-			}
-			linked, err := o.linkAt(tmp, target, name, intend)
-			if err != nil {
-				return err
-			}
-			if linked {
-				return o.take(taken, name, target)
-			}
-			// Taken since the check: look again.
-		}
-	}
-	return fmt.Errorf("no free name for %q", art.Name)
-}
-
-// reuse takes a destination that already holds the publication's bytes,
-// recording it as a link would be, so a retry after a failed record keeps
-// it.
-func (o *outputSink) reuse(taken *takenSet, name, target string, intend func(string) error) error {
-	if intend != nil {
-		if err := intend(name); err != nil {
-			return err
-		}
-	}
-	return o.take(taken, name, target)
-}
-
-// linkAt links the staged copy at target, never replacing a file, after
-// recording the intent when intend is not nil. It reports false for a
-// name taken since it was checked.
-func (o *outputSink) linkAt(tmp, target, name string, intend func(string) error) (bool, error) {
-	if intend != nil {
-		if err := intend(name); err != nil {
-			return false, err
-		}
-	}
-	err := o.link(o.w, tmp, target)
-	switch {
-	case err == nil:
-		return true, nil
-	case errors.Is(err, fs.ErrExist):
-		return false, nil
-	}
-	return false, fmt.Errorf("link %s: %w", target, err)
-}
-
-// holds reports whether target exists and whether it is a regular file
-// holding the publication's bytes; one that does is synced first, so the
-// copied record never names bytes a crash could lose.
-func (o *outputSink) holds(target string, art *agent.ArtifactStatus) (same, exists bool, err error) {
-	fi, err := o.w.Lstat(target)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return false, false, nil
-	case err != nil:
-		return false, false, fmt.Errorf("check %s: %w", target, err)
-	case !fi.Mode().IsRegular() || fi.Size() != art.Size:
-		return false, true, nil
-	}
-	f, err := openInRoot(o.w, target)
-	if err != nil {
-		return false, true, nil //nolint:nilerr // replaced since the check: another file's name
-	}
-	defer func() { _ = f.Close() }()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return false, true, fmt.Errorf("read %s: %w", target, err)
-	}
-	if hex.EncodeToString(h.Sum(nil)) != art.Digest {
-		return false, true, nil
-	}
-	if err := f.Sync(); err != nil {
-		return false, true, fmt.Errorf("sync %s: %w", target, err)
-	}
-	return true, true, nil
-}
-
-// stage streams a publication from the store into a temporary dotfile in
-// dir, owner-only and synced, its content checked as it streams.
-func (o *outputSink) stage(ctx context.Context, opener store.ArtifactOpener, dir, instance string, art *agent.ArtifactStatus) (string, error) {
-	_, rc, err := opener.OpenArtifact(ctx, instance, art.Digest)
-	if err != nil {
-		return "", fmt.Errorf("open the artifact: %w", err)
-	}
-	defer func() { _ = rc.Close() }()
-	tmp := tempName(dir)
-	f, err := o.w.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return "", fmt.Errorf("create %s: %w", tmp, err)
-	}
-	_, err = io.Copy(f, rc)
-	if err == nil {
-		err = f.Sync()
-	}
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		_ = o.w.Remove(tmp)
-		return "", fmt.Errorf("copy the artifact: %w", err)
-	}
-	return tmp, nil
 }
 
 // outputCandidates yields a publication's file names in order: its
@@ -600,21 +422,33 @@ func (o *outputSink) sweepOne(ctx context.Context, h *host, name string) {
 		}
 	}
 	if err := o.copyRun(ctx, h, &run); err != nil {
-		o.logger.Warn("standalone: cannot copy a run's outputs; retried at the next poll", "run", e.Run, "error_class", outputErrorClass(err))
+		o.notCopied(ctx, e.Run, err)
 	}
 }
 
 // afterActivation copies a run that just ended, under the instance's lock
-// the caller holds. A failure is a warning: the run stays pending.
+// the caller holds. A failure is a warning: the run stays pending. The
+// copy stops between reads when ctx ends, so it never holds up a
+// shutdown.
 func (o *outputSink) afterActivation(ctx context.Context, h *host, run *store.Run, status store.Status) {
 	if !status.Terminal() {
 		return
 	}
 	r := *run
 	r.Status = status
-	if err := o.copyRun(context.WithoutCancel(ctx), h, &r); err != nil {
-		o.logger.Warn("standalone: cannot copy a run's outputs; retried at the next poll", "run", run.ID, "error_class", outputErrorClass(err))
+	if err := o.copyRun(ctx, h, &r); err != nil {
+		o.notCopied(ctx, run.ID, err)
 	}
+}
+
+// notCopied logs a copy left pending: at info when its context ended (a
+// shutdown, or a caller that gave up), a warning otherwise.
+func (o *outputSink) notCopied(ctx context.Context, run string, err error) {
+	if ctx.Err() != nil {
+		o.logger.Info("standalone: a run's outputs copy was interrupted; it stays pending", "run", run)
+		return
+	}
+	o.logger.Warn("standalone: cannot copy a run's outputs; retried at the next poll", "run", run, "error_class", outputErrorClass(err))
 }
 
 func outputErrorClass(err error) string {

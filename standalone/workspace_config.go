@@ -30,6 +30,11 @@ type AppProgram struct {
 	Redactor agent.Redactor
 	// getenv reads the environment; nil is os.Getenv. Tests set it.
 	getenv func(string) string
+	// configDir is the user's configuration folder; nil is
+	// os.UserConfigDir. Tests set it.
+	configDir func() (string, error)
+	// setupAt, set by tests, fails a setup at a point.
+	setupAt func(point string) error
 	// Name and Version name the executable, for logs.
 	Name    string
 	Version string

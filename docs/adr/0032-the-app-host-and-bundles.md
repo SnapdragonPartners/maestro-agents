@@ -20,7 +20,8 @@ The human operator settled the shape on 2026-12-02:
   package, the multi-agent host over one store, and the workspace's
   configuration and layout. **PR B**: the HTTP server package
   (sessions, request checks, setup, generic request and status pages,
-  the renderer mount) and the app process contract's entry point.
+  the renderer mount) and the app process contract's entry point; later
+  split into B1 and B2 (*The HTTP server and the process*).
 - ADR 0017's single-type configuration stays as it is: it is the one
   agent case, and every agent's CLI keeps it.
 - One workspace, one configuration file inside it, shared settings plus
@@ -51,12 +52,13 @@ Inventoried up front; each is restated under *Amendments*:
   deprecated `FileTrigger` fields (item 9).
 - **ADR 0028** (Proposed): the memory and file stores implement
   `store.ArtifactOpener` (item 12).
-- **ADR 0022 items 5 and 6** (Accepted; take effect with PR B): the
+- **ADR 0022 items 5 and 6** (Accepted; take effect with PR B1): the
   credential's secrets file and the session cookie are named for
   `maestro-agents`, not `addepar` (items 17 and 18).
 
 No item of ADR 0017, 0021 or 0030 changes. ADR 0022 items 7 and 8 are
-built as they stand (PR B).
+built as they stand (PR B1; the operator's name of item 7 with the
+pages that record it, PR B2).
 
 ## Decision
 
@@ -96,7 +98,7 @@ built as they stand (PR B).
    configuration validates against its type's schema is the host's
    check (item 6), which has the registry.
 
-2. **The renderer is PR B's field.** PR B adds
+2. **The renderer is PR B2's field.** PR B2 adds
    `Bundle.Renderer func(bundle.RendererEnv) http.Handler` (nil for
    none) with the environment item 16 describes. Adding a field is not
    a break, so PR A does not fix its shape early.
@@ -162,7 +164,7 @@ built as they stand (PR B).
    ```
 
    `OpenWorkspace` with no configuration file returns
-   `ErrNotConfigured` (PR B's setup case); `OpenWorkspaceConfig` opens
+   `ErrNotConfigured` (PR B1's setup case); `OpenWorkspaceConfig` opens
    from a configuration already parsed, the file being the caller's
    business (setup, item 15). Its other refusals are ADR
    0017 item 22's usage errors.
@@ -254,7 +256,7 @@ of items 7, 9 and 11's folder code.
    refuses links), and two agents whose folders are the same directory
    (`os.SameFile`: names a volume treats as equal after Unicode
    normalization, say). `-workspace` is required: the app host has no default
-   workspace (PR B). The app host refuses to open on Windows, whose
+   workspace (PR B1). The app host refuses to open on Windows, whose
    file store cannot lock (ADR 0017 item 9), as `addepar serve` did.
 
 8. **An agent's runs are named for the agent.** A folder input's
@@ -355,7 +357,8 @@ of items 7, 9 and 11's folder code.
     file run or a handler run), the host copies every artifact the run
     published (ADR 0029: `RunStatus.artifacts`, the whole record for a
     terminal run) into `Outputs/`, streaming from the store (item 12),
-    through a temporary dotfile in `Outputs/` hard-linked into place
+    through a temporary file (a dotfile in `Outputs/` as PR A built it,
+    the ledger's staging folder from B1) hard-linked into place
     without replacing anything. No publication is skipped:
     - **The file name** is the publication's name mapped to a visible,
       bounded one: a leading `.` becomes `_`, and a name over 180 bytes
@@ -379,6 +382,31 @@ of items 7, 9 and 11's folder code.
       durable, so a copy retried after a failure part way keeps every
       publication already placed where it is (or gone, if the operator
       removed it) and places only the rest.
+    - **An interrupted placement is recovered by its staged file** (B1,
+      issue #60). The temporary copy is staged under
+      `.maestro-agents/outputs/<store identity>/staging/`, not in
+      `Outputs/`, and each step is durable before the next: the staged
+      file and its name; the pending entry's intent, naming the
+      destination; the link, with `Outputs/`
+      synced; the staged file's removal; the placement's record. Each
+      publication has one staged file, at a fixed name, which retries
+      reuse, so failures never pile copies up; while the run is pending
+      it is removed only once its link is confirmed. So on a retry its
+      absence means the link was made, and the publication counts as
+      placed whatever the operator has since done with the file or the
+      folder. If it is still there, the publication is placed when the
+      destination is that same file or holds its bytes, and otherwise
+      the staged file's bytes are placed again as they stand, from a
+      file of their own (the staged file, or a copy when another link
+      to it survives), so the output never shares writes with one
+      the operator moved: if a power loss
+      took a link the operator had already edited through, the staged
+      file is the only copy of that edit. So editing, replacing, moving or deleting an
+      output while the host is stopped makes no second copy, except
+      after a crash between the link and the staged file's removal,
+      where a replacement, move or deletion gives one extra copy.
+      Start-up removes only the staged files of runs with no pending
+      entry.
     - **A ledger says what is still to copy.** Before the host creates
       a run (any run it makes: a file run, a submission, a response) it
       records the run, with its instance, as pending, under the
@@ -412,7 +440,9 @@ of items 7, 9 and 11's folder code.
       store either way.
     - **The volume must take hard links.** Opening the workspace links a
       probe file in each `Outputs/` and refuses, with a message naming
-      the folder, a volume that cannot (exFAT, say).
+      the folder, a volume that cannot (exFAT, say). From B1 the probe
+      is linked from the staging folder, so an `Outputs/` on another
+      volume than the workspace's is refused too.
 
 12. **The memory and file stores stream artifacts.** Both implement
     `store.ArtifactOpener` (ADR 0028), the file store reading the
@@ -423,7 +453,21 @@ of items 7, 9 and 11's folder code.
 ### The HTTP server and the process (PR B)
 
 These are decided here and built in PR B, whose plan may sharpen them
-without changing what they decide.
+without changing what they decide. PR B is two pull requests, merged in
+order, with no release between them: **B1**, the process (items 13 to
+15, 17 and 18, and the interrupted copies of item 11), with a home page
+that lists the configured agents; and **B2**, the pages (items 2 and
+16, and the run list of item 19).
+
+**Threat model of the HTTP server.** Unlike the workspace's files, the
+server faces others: web pages open in the user's browser, and any
+process that can reach loopback. Against them its checks are guarantees:
+nothing but `/healthz`, the static assets and the sign-in is answered
+without the token or a session. One limit is accepted (by a human operator, 2026-12-16): a browser sends a
+host's cookies to every port on that host, so another local user's
+server that the person's browser is led to visit could receive the
+session cookie. The app host is for a person's own computer; a
+multi-user deployment does not use it.
 
 13. **`apphost` is a library package** holding the HTTP server over a
     `*standalone.Workspace` and the process entry point,
@@ -444,7 +488,16 @@ without changing what they decide.
 15. **First-run setup** is ADR 0022 item 4 generalized: with no
     configuration, the server serves only setup (behind the session):
     the model provider, model name and API key, and which linked agents
-    to configure. It builds the candidate configuration, validates it
+    to configure. An agent's name is made from its type alone, so a
+    later attempt matches any bindings an interrupted one wrote, and its
+    entry states its folder's name, which the bindings fix, so a
+    bundle's new title never stops the workspace opening. That name is
+    the one the store already binds, if an interrupted attempt bound one;
+    otherwise the title unless it is taken, which the volume decides
+    (names are tried in a scratch folder), since the page offers no way
+    to change it. A folder of that name whose `Outputs` the user cannot
+    write is an error, not a name that is taken: it is theirs to fix. It
+    builds the candidate configuration, validates it
     in full (the bundles' default configurations against their schemas
     included), checks the secrets directory (an owner-only directory,
     not a link, created owner-only if absent) before the key is written
@@ -460,7 +513,10 @@ without changing what they decide.
     synced, linked to `config.json` without replacing one, and the
     directory synced. A candidate
     that fails validation or the open is shown with its errors and
-    nothing is published. Because the attempt holds the store's lock
+    nothing is published. Once it holds the store's lock, and before it
+    writes any binding, the attempt checks again that no configuration
+    was published, so an attempt that lost to one already closed
+    reserves nothing. Because the attempt holds the store's lock
     from the open through the publication, no other process can run
     the published configuration under it, and nothing is ever rolled
     back: an attempt that loses the link closes its workspace and
@@ -485,12 +541,30 @@ without changing what they decide.
     hex>.json`), created exclusively, so no two attempts or workspaces
     share one (item 15).
 18. **The session cookie** is `maestro_agents_session_<port>`.
+19. **An agent's runs are listed through an optional store interface.**
+    Every input file is its own instance (item 8) and `store.Reader`
+    lists only a known instance's runs, so the pages of item 16 need
+    one more read: a page of the runs whose instances are one agent's,
+    newest first, resumed after a run ID, filtered by status, its size
+    capped by the store. It is optional, as `store.ArtifactOpener` is:
+    the memory and file stores implement it, `store.Reader` does not
+    change, and neither Postgres nor the wire form gains a method. The
+    file store reads the agent's run records to order them, which
+    serves one person's folder; an index can come later behind the same
+    interface. Order and cursor are `store.RunQuery`'s: creation time,
+    then run ID; the cursor is resolved within the agent before the
+    status filter, so a run that has changed status still continues the
+    page; an unknown cursor is `ErrNotFound` and another agent's
+    `ErrInvalid`. The list is only for finding runs: a consumer that has a
+    run's ID (`Submit`'s and `Respond`'s report, or
+    `<agent>.sha256-<hex>` for a file) reads that run directly, at
+    `GET /api/runs/{id}`, and never pages.
 
 ### Amendments
 
 - **ADR 0024, item 14:** the bundle is `bundle.Bundle` with `Agents`
   (type, title and default configuration) and `Handlers`; its renderer
-  arrives with PR B (items 1 and 2).
+  arrives with PR B2 (items 1 and 2).
 - **ADR 0024, item 16:** the app host is a second host in `standalone`
   beside ADR 0017's, which it does not amend (item 4); its
   configuration and layout are items 5 to 9, its server items 13 to 16.
@@ -500,7 +574,7 @@ without changing what they decide.
   its payloads carry no `FileTrigger` fields (item 9).
 - **ADR 0028:** the memory and file stores implement
   `store.ArtifactOpener` (item 12).
-- **ADR 0022, items 5 and 6** (with PR B): the secrets file lives under
+- **ADR 0022, items 5 and 6** (with PR B1): the secrets file lives under
   `<user config dir>/maestro-agents/`, named per setup attempt, and the cookie is
   `maestro_agents_session_<port>` (items 17 and 18).
 
