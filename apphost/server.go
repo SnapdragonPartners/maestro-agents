@@ -101,7 +101,7 @@ func newServer(h *process, token, addr string) (*server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the address %q: %w", addr, err)
 	}
-	pages, err := template.New("pages").Funcs(template.FuncMap{"stamp": stamp, "size": sizeOf}).ParseFS(templateFS, "templates/*.html")
+	pages, err := template.New("pages").Funcs(template.FuncMap{"stamp": stamp, "size": sizeOf, "noAnswer": func() string { return noAnswer }}).ParseFS(templateFS, "templates/*.html")
 	if err != nil {
 		return nil, fmt.Errorf("templates: %w", err)
 	}

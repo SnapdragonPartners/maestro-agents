@@ -61,10 +61,13 @@ type control struct {
 	// path is where the value goes: keys from the answer's root.
 	path []string
 	// n orders the controls as the schema does.
-	n        int
-	Required bool
-	// CanBeEmpty offers to send "" for an optional text left blank, which
-	// is otherwise left out; Empty is that offer taken.
+	n int
+	// Required says the schema asks for it wherever the object it is in is
+	// given, and Sometimes that the object itself may be left out: it is
+	// then needed only if something else in the object was entered.
+	Required, Sometimes bool
+	// CanBeEmpty offers to send "" for a text left blank, where a blank is
+	// left out; Empty is that offer taken.
 	CanBeEmpty, Empty bool
 }
 
@@ -77,8 +80,11 @@ type option struct {
 // EmptyField is the field of the control's send-as-empty box.
 func (c *control) EmptyField() string { return c.Field + fieldEmpty }
 
-// object is an object of the answer, made though nothing is in it when the
-// schema requires it.
+// Must says the answer cannot do without it.
+func (c *control) Must() bool { return c.Required && !c.Sometimes }
+
+// object is an object of the answer: given if something in it was entered,
+// or if the schema requires it of an object that is given.
 type object struct {
 	path     []string
 	required bool
@@ -266,10 +272,17 @@ func (b *formBuilder) table(id string, n *node, required bool) bool {
 	return true
 }
 
+// optional reports whether an object on a value's path may be left out.
+func (b *formBuilder) optional(path []string) bool {
+	return slices.ContainsFunc(b.f.objects, func(o object) bool {
+		return !o.required && len(o.path) < len(path) && slices.Equal(o.path, path[:len(o.path)])
+	})
+}
+
 // scalar draws one value: a choice for an enum, a const or a boolean, or a
 // text or a number to type.
 func (b *formBuilder) scalar(n *node, path []string, name string, required bool) (*control, bool) {
-	c := &control{path: path, Label: name, Help: n.str("description"), Required: required}
+	c := &control{path: path, Label: name, Help: n.str("description"), Required: required, Sometimes: b.optional(path)}
 	if t := n.str("title"); t != "" {
 		c.Label = t
 	}
@@ -288,7 +301,7 @@ func (b *formBuilder) scalar(n *node, path []string, name string, required bool)
 		c.Kind = controlText
 		var least json.Number
 		_ = json.Unmarshal(n.kw["minLength"], &least)
-		c.CanBeEmpty = !required && (least == "" || least == "0")
+		c.CanBeEmpty = !c.Must() && (least == "" || least == "0")
 	case n.str("type") == "number", n.str("type") == "integer":
 		c.Kind = controlNumber
 	default:
@@ -302,7 +315,7 @@ func (b *formBuilder) scalar(n *node, path []string, name string, required bool)
 		c.Kind = controlChoice
 		c.Options = append(c.Options, option{Label: label, value: v})
 	}
-	tellApart(c.Options)
+	c.tellApart()
 	if c.Kind == "" {
 		return nil, false // an empty enum
 	}
@@ -331,16 +344,23 @@ func scalarLabel(v json.RawMessage) (string, bool) {
 	return s, true
 }
 
-// tellApart shows choices that would look alike, such as "1" and 1, as
-// JSON: the person must see which they send.
-func tellApart(options []option) {
-	seen := map[string]int{}
-	for i := range options {
-		seen[options[i].Label]++
+// noAnswer is the choice of a choice that may be left out.
+const noAnswer = "No answer"
+
+// tellApart quotes every string of a choice if any two of its options
+// would look alike, such as "1" and 1, or one like noAnswer: the person
+// must see which they send. Quoted, two different values never look alike.
+func (c *control) tellApart() {
+	seen := map[string]bool{noAnswer: !c.Must()}
+	alike := false
+	for i := range c.Options {
+		alike = alike || seen[c.Options[i].Label]
+		seen[c.Options[i].Label] = true
 	}
-	for i := range options {
-		if seen[options[i].Label] > 1 {
-			options[i].Label = string(bytes.TrimSpace(options[i].value))
+	for i := range c.Options {
+		var s string
+		if v := bytes.TrimSpace(c.Options[i].value); alike && v[0] == '"' && json.Unmarshal(v, &s) == nil {
+			c.Options[i].Label = strconv.QuoteToGraphic(s)
 		}
 	}
 }
@@ -387,22 +407,53 @@ func (f *answerForm) read(form url.Values) (json.RawMessage, error) {
 		return v, nil
 	}
 	// Every control is read before an error, so none loses what it held.
+	given := f.given(all, form)
 	errs := make([]error, 0, len(all))
 	values := make([]json.RawMessage, len(all))
 	for i, c := range all {
-		v, err := c.read(form)
+		v, err := c.read(form, c.Required && (len(c.path) == 0 || given[pathKey(c.path[:len(c.path)-1])]))
 		values[i] = v
 		errs = append(errs, err)
 	}
 	if err := errors.Join(errs...); err != nil {
 		return nil, err //nolint:wrapcheck // each is the form's own
 	}
-	return f.build(all, values)
+	return f.build(all, values, given)
 }
 
-// build assembles the answer: each value at its path, and the objects that
-// hold one or are required.
-func (f *answerForm) build(all []*control, values []json.RawMessage) (json.RawMessage, error) {
+// pathKey is a path as a map's key.
+func pathKey(path []string) string { return strings.Join(path, "\x00") }
+
+// given are the objects the answer has, by path. The objects are listed
+// each after the one it is in.
+func (f *answerForm) given(all []*control, form url.Values) map[string]bool {
+	entered := map[string]bool{}
+	for _, c := range all {
+		if c.entered(form) {
+			for n := range c.path {
+				entered[pathKey(c.path[:n])] = true
+			}
+		}
+	}
+	out := map[string]bool{}
+	for _, o := range f.objects {
+		in := len(o.path) == 0 || out[pathKey(o.path[:len(o.path)-1])]
+		out[pathKey(o.path)] = in && (o.required || entered[pathKey(o.path)])
+	}
+	return out
+}
+
+// entered reports whether the person gave the control anything.
+func (c *control) entered(form url.Values) bool {
+	typed := form.Get(c.Field)
+	if c.Kind == controlNumber {
+		typed = strings.TrimSpace(typed)
+	}
+	return typed != "" || form.Has(c.EmptyField())
+}
+
+// build assembles the answer: each value at its path, in the objects given.
+func (f *answerForm) build(all []*control, values []json.RawMessage, given map[string]bool) (json.RawMessage, error) {
 	root := map[string]any{}
 	at := func(path []string) map[string]any {
 		m := root
@@ -430,7 +481,7 @@ func (f *answerForm) build(all []*control, values []json.RawMessage) (json.RawMe
 		return nil, &errForm{"Give an answer."} // a lone value, left out
 	}
 	for _, o := range f.objects {
-		if o.required && (len(o.path) < 2 || root[o.path[0]] != nil) {
+		if given[pathKey(o.path)] {
 			at(o.path)
 		}
 	}
@@ -441,21 +492,21 @@ func (f *answerForm) build(all []*control, values []json.RawMessage) (json.RawMe
 	return v, nil
 }
 
-// read takes the control's value, nil for none.
-func (c *control) read(form url.Values) (json.RawMessage, error) {
+// read takes the control's value, nil for none, which required refuses.
+func (c *control) read(form url.Values, required bool) (json.RawMessage, error) {
 	switch typed := form.Get(c.Field); c.Kind {
 	case controlChoice:
-		return c.choose(typed)
+		return c.choose(typed, required)
 	case controlNumber:
-		return c.number(typed)
+		return c.number(typed, required)
 	default:
-		return c.text(form, typed)
+		return c.text(form, typed, required)
 	}
 }
 
-func (c *control) choose(typed string) (json.RawMessage, error) {
+func (c *control) choose(typed string, required bool) (json.RawMessage, error) {
 	if typed == "" {
-		if c.Required {
+		if required {
 			return nil, &errForm{fmt.Sprintf("Choose an answer for %q.", c.Label)}
 		}
 		return nil, nil //nolint:nilnil // no value is no error
@@ -468,11 +519,11 @@ func (c *control) choose(typed string) (json.RawMessage, error) {
 	return c.Options[i].value, nil
 }
 
-func (c *control) number(typed string) (json.RawMessage, error) {
+func (c *control) number(typed string, required bool) (json.RawMessage, error) {
 	c.Text = typed
 	n := strings.TrimSpace(typed)
 	switch {
-	case n == "" && c.Required:
+	case n == "" && required:
 		return nil, &errForm{fmt.Sprintf("Give a number for %q.", c.Label)}
 	case n == "":
 		return nil, nil //nolint:nilnil // no value is no error
@@ -482,13 +533,13 @@ func (c *control) number(typed string) (json.RawMessage, error) {
 	return json.RawMessage(n), nil
 }
 
-func (c *control) text(form url.Values, typed string) (json.RawMessage, error) {
+func (c *control) text(form url.Values, typed string, required bool) (json.RawMessage, error) {
 	c.Text = lines(typed)
 	c.Empty = form.Has(c.EmptyField())
 	switch {
 	case c.Text != "" && c.Empty:
 		return nil, &errForm{fmt.Sprintf("%q has text and is marked to be sent empty: choose one.", c.Label)}
-	case c.Text == "" && !c.Required && !c.Empty:
+	case c.Text == "" && !required && !c.Empty:
 		return nil, nil //nolint:nilnil // left out
 	}
 	v, err := json.Marshal(c.Text)

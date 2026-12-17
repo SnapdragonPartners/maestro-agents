@@ -43,38 +43,59 @@ type OpenRequestPage struct {
 	Complete bool `json:"complete"`
 }
 
-// requestKey is what closes a request: a run of its instance with its ID
-// as the trigger ID. Another instance may use the same trigger ID.
-type requestKey struct{ instance, id string }
-
 // requestIndex is the app host's open requests, in memory and never stored
 // (ADR 0032, item 21): built from the records by the walk Run starts, and
 // kept by looking at each run again when its activation ends and dropping
 // a request when the run that answers it is made.
 type requestIndex struct {
-	open map[requestKey]OpenRequest
+	// open holds them by the run that opened them, then by ID.
+	open map[string]map[string]OpenRequest
 	// active counts the activations in progress, by run: their records may
 	// hold requests not looked at yet.
 	active map[string]int
 	// unread are runs whose requests could not be read, to be read again.
 	unread map[string]bool
+	// looks holds one look at a run at a time: what an older reading found
+	// must not replace what a newer one did.
+	looks  instanceLocks
 	mu     sync.Mutex
 	walked bool
 }
 
 func newRequestIndex() *requestIndex {
-	return &requestIndex{open: map[requestKey]OpenRequest{}, active: map[string]int{}, unread: map[string]bool{}}
+	return &requestIndex{open: map[string]map[string]OpenRequest{}, active: map[string]int{}, unread: map[string]bool{}}
 }
 
-// answered drops a request whose run now exists. It does nothing on a nil
-// index, ADR 0017's host's.
+// answered drops a request whose run now exists: one of that instance, as
+// another may use the same trigger ID. It does nothing on a nil index, ADR
+// 0017's host's.
 func (x *requestIndex) answered(instance, id string) {
 	if x == nil {
 		return
 	}
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	delete(x.open, requestKey{instance, id})
+	run := runOfRequest(id)
+	if x.open[run][id].Instance != instance {
+		return
+	}
+	delete(x.open[run], id)
+	if len(x.open[run]) == 0 {
+		delete(x.open, run)
+	}
+}
+
+// runOfRequest is the run that opened a request, from its ID,
+// "<run>.<step>.<n>"; empty for an ID of another shape.
+func runOfRequest(id string) string {
+	for range 2 {
+		i := strings.LastIndexByte(id, '.')
+		if i < 0 {
+			return ""
+		}
+		id = id[:i]
+	}
+	return id
 }
 
 // activating marks a run active until the returned function is called,
@@ -103,37 +124,51 @@ func (h *host) activating(ctx context.Context, run string) (done func()) {
 // that cannot be read is kept to be read again.
 func (h *host) look(ctx context.Context, run string) {
 	x := h.requests
-	open, err := h.openRequestsOf(ctx, run)
+	err := x.looks.lock(ctx, run)
+	if err == nil {
+		defer x.looks.unlock(run)
+		err = h.reconcile(ctx, run)
+	}
 	x.mu.Lock()
-	if err != nil {
-		x.unread[run] = true
-		x.mu.Unlock()
-		if ctx.Err() == nil {
-			h.logger.Warn("standalone: cannot read a run's requests; tried again later", "run", run, "error_class", errorClass(err))
-		}
+	defer x.mu.Unlock()
+	if err == nil {
+		delete(x.unread, run)
 		return
 	}
-	delete(x.unread, run)
-	// What the record says now replaces what an earlier look left: one that
-	// stopped half-way may have put back a request already answered.
-	maps.DeleteFunc(x.open, func(_ requestKey, r OpenRequest) bool { return r.Run == run }) //nolint:gocritic // hugeParam: the signature is maps'
+	x.unread[run] = true
+	if ctx.Err() == nil {
+		h.logger.Warn("standalone: cannot read a run's requests; tried again later", "run", run, "error_class", errorClass(err))
+	}
+}
+
+// reconcile replaces a run's entries with what its record and the store say.
+func (h *host) reconcile(ctx context.Context, run string) error {
+	x := h.requests
+	open, err := h.openRequestsOf(ctx, run)
+	if err != nil {
+		return err
+	}
+	now := map[string]OpenRequest{}
 	for i := range open {
-		x.open[requestKey{open[i].Instance, open[i].ID}] = open[i]
+		now[open[i].ID] = open[i]
+	}
+	x.mu.Lock()
+	delete(x.open, run)
+	if len(now) > 0 {
+		x.open[run] = now
 	}
 	x.mu.Unlock()
 	// One answered between its check and here had nothing to drop then.
 	for i := range open {
 		_, ok, err := h.st.RunByTrigger(ctx, open[i].Instance, open[i].ID)
-		switch {
-		case err != nil:
-			x.mu.Lock()
-			x.unread[run] = true
-			x.mu.Unlock()
-			return
-		case ok:
+		if err != nil {
+			return fmt.Errorf("read request %q: %w", open[i].ID, err)
+		}
+		if ok {
 			x.answered(open[i].Instance, open[i].ID)
 		}
 	}
+	return nil
 }
 
 // openRequestsOf reads a run's open requests from its record: none for a
@@ -269,7 +304,7 @@ func (h *host) openRequests(ctx context.Context) ([]OpenRequest, bool, error) {
 	x.mu.Lock()
 	active := sortedKeys(x.active)
 	x.mu.Unlock()
-	found := map[requestKey]OpenRequest{}
+	found := map[string]OpenRequest{}
 	complete := true
 	for _, run := range active {
 		open, err := h.openRequestsOf(ctx, run)
@@ -281,12 +316,12 @@ func (h *host) openRequests(ctx context.Context) ([]OpenRequest, bool, error) {
 			continue
 		}
 		for i := range open {
-			found[requestKey{open[i].Instance, open[i].ID}] = open[i]
+			found[open[i].ID] = open[i]
 		}
 	}
 	x.mu.Lock()
-	for k, r := range x.open { //nolint:gocritic // rangeValCopy: copied into the result
-		found[k] = r
+	for _, reqs := range x.open {
+		maps.Copy(found, reqs)
 	}
 	complete = complete && x.walked && len(x.unread) == 0
 	x.mu.Unlock()

@@ -28,7 +28,8 @@ type Accepted struct {
 // Accept records an answer to a request without waiting for it to be acted
 // on (ADR 0032, item 20): it makes the handler's run, which Run then
 // activates. The answer is accepted exactly when that run exists, so
-// nothing that fails later loses it. Its checks and errors are Respond's;
+// nothing that fails later loses it. Its checks and errors are Respond's, but
+// that a request of a run the workspace does not serve is ErrNoRequest;
 // an instance in use or with an unfinished run is ErrBusy at once, and the
 // request stays open. A request already answered returns the run that
 // answered it, also while that run is executing.
@@ -39,9 +40,12 @@ func (ws *Workspace) Accept(ctx context.Context, a Answer) (Accepted, error) {
 }
 
 func (h *host) accept(ctx context.Context, a Answer) (Accepted, error) {
-	req, err := h.answerable(ctx, a.Request)
+	req, err := h.request(ctx, a.Request)
 	if err != nil {
 		return Accepted{}, err
+	}
+	if !h.submitted[req.Handler] {
+		return Accepted{}, fmt.Errorf("%w: request %q's handler %q is not one the program submits", ErrInvalid, req.ID, req.Handler)
 	}
 	// Before the lock, which the handler holds while it runs.
 	if acc, ok, aerr := h.acceptedRun(ctx, &req); aerr != nil || ok {

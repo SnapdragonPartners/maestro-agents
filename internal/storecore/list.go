@@ -15,8 +15,8 @@ var (
 )
 
 // RunsByPrefix implements store.RunLister. It reads the run records of
-// every instance with the prefix, one instance at a time, letting go of the
-// lock between them, and holds no more of them than a page.
+// every instance with the prefix, each under a lock of its own, so a long
+// history holds up no write, and holds no more of them than a page.
 func (e *Engine) RunsByPrefix(ctx context.Context, prefix string, types []string, q store.RunQuery) ([]store.Run, bool, error) {
 	if prefix == "" {
 		return nil, false, fmt.Errorf("%w: empty instance prefix", store.ErrInvalid)
@@ -50,17 +50,35 @@ func (e *Engine) RunsByPrefix(ctx context.Context, prefix string, types []string
 		if !strings.HasPrefix(inst, enc) {
 			continue
 		}
-		if err = e.rlock(ctx); err != nil {
-			return nil, false, err
-		}
-		err = e.eachRun(inst, best.add)
-		e.mu.RUnlock()
-		if err != nil {
+		if err = e.scanRuns(ctx, inst, best.add); err != nil {
 			return nil, false, err
 		}
 	}
 	page, more := best.page()
 	return page, more, nil
+}
+
+// scanRuns calls fn with every run of the instance there was when it
+// began, letting go of the lock, and checking ctx, between them.
+func (e *Engine) scanRuns(ctx context.Context, inst string, fn func(*store.Run)) error {
+	names, err := e.list(ctx, runIndexDir(inst))
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
+		if err = e.rlock(ctx); err != nil {
+			return err
+		}
+		run, ok, rerr := e.indexedRun(inst, name)
+		e.mu.RUnlock()
+		if rerr != nil {
+			return rerr
+		}
+		if ok {
+			fn(&run)
+		}
+	}
+	return nil
 }
 
 // bestRuns picks a page from runs seen in any order. A run carries its

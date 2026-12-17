@@ -34,6 +34,11 @@ func TestAnswerFormSchemas(t *testing.T) {
 		"rows left out":        {schema: `{"properties":{"t":{"properties":{"a":{"type":"boolean"},"b":{"type":"boolean"}}}}}`, body: perRow, want: `{}`},
 		"rows required, blank": {schema: `{"required":["t"],"properties":{"t":{"properties":{"a":{"type":"boolean"},"b":{"type":"boolean"}}}}}`, body: perRow, want: `{"t":{}}`},
 
+		"optional table, required text, untouched": {schema: `{"properties":{"t":{"required":["a"],"properties":{"a":{"type":"string"},"b":{"type":"string"}}}}}`, body: perRow, form: url.Values{"v1": {""}, "v2": {""}}, want: `{}`},
+		"optional table, its text blank":           {schema: `{"properties":{"t":{"required":["a"],"properties":{"a":{"type":"string"},"b":{"type":"string"}}}}}`, body: perRow, form: url.Values{"v1": {""}, "v2": {"x"}}, want: `{"t":{"a":"","b":"x"}}`},
+		"optional table, empty on purpose":         {schema: `{"properties":{"t":{"required":["a"],"properties":{"a":{"type":"string"},"b":{"type":"string"}}}}}`, body: perRow, form: url.Values{"v1": {""}, "v1e": {"1"}}, want: `{"t":{"a":""}}`},
+		"optional row, required choice, untouched": {schema: `{"required":["t"],"properties":{"t":{"properties":{"a":{"type":"object","required":["ok"],"properties":{"ok":{"type":"boolean"},"n":{"type":"number"}}},"b":{"type":"boolean"}}}}}`, body: perRow, want: `{"t":{}}`},
+
 		"untyped, no table":      {schema: `{"properties":{"s":{"type":"string"}}}`},
 		"a boolean schema":       {schema: `true`},
 		"an array":               {schema: `{"type":"array","items":{"type":"string"}}`},
@@ -72,12 +77,25 @@ func TestAnswerFormSchemas(t *testing.T) {
 
 // Choices that send different values never look alike.
 func TestChoicesLookDifferent(t *testing.T) {
-	f := newAnswerForm(json.RawMessage(`{"enum":["1",1,"a","a ","null",null,"b"]}`), nil, false)
-	var got []string
-	for _, o := range f.Controls[0].Options {
-		got = append(got, o.Label)
+	for schema, want := range map[string]string{
+		`{"enum":["1",1,"a","a ","null",null,"b"]}`:                       `"1" | 1 | "a" | "a " | "null" | null | "b"`,
+		`{"enum":["1",1,"\"1\""]}`:                                        `"1" | 1 | "\"1\""`,
+		`{"enum":["a","b c",2]}`:                                          `a | b c | 2`,
+		`{"type":"object","properties":{"x":{"enum":["No answer","x"]}}}`: `"No answer" | "x"`,
+	} {
+		f := newAnswerForm(json.RawMessage(schema), nil, false)
+		var got []string
+		for _, o := range f.Controls[0].Options {
+			got = append(got, o.Label)
+		}
+		if strings.Join(got, " | ") != want {
+			t.Errorf("%s: labels = %v, want %s", schema, got, want)
+		}
 	}
-	if want := `"1" 1 a "a " "null" null b`; strings.Join(got, " ") != want {
-		t.Fatalf("labels = %v, want %s", got, want)
+	// Needed only if the rest of its row is filled in, and then needed.
+	body := []blocks.Block{{Type: blocks.TypeTable, ID: "t", AnswerPerRow: true, Rows: []blocks.Row{{ID: "a"}}}}
+	f := newAnswerForm(json.RawMessage(`{"properties":{"t":{"properties":{"a":{"type":"object","required":["ok"],"properties":{"ok":{"type":"boolean"},"n":{"type":"number"}}}}}}}`), body, false)
+	if _, err := f.read(url.Values{"v3": {"2"}}); err == nil || !strings.Contains(err.Error(), `"ok"`) {
+		t.Errorf("a row half filled in = %v", err)
 	}
 }

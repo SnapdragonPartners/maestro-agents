@@ -246,36 +246,32 @@ func runsLimit(q store.RunQuery) (int, error) {
 // instanceRuns reads every run of the instance through its run index. The
 // caller holds mu for reading.
 func (e *Engine) instanceRuns(inst string) ([]store.Run, error) {
-	var out []store.Run
-	err := e.eachRun(inst, func(r *store.Run) { out = append(out, *r) })
-	return out, err
-}
-
-// eachRun calls fn with every run of the instance, one at a time. The
-// caller holds mu for reading.
-func (e *Engine) eachRun(inst string, fn func(*store.Run)) error {
 	names, err := e.b.List(runIndexDir(inst))
 	if err != nil {
-		return fmt.Errorf("store: list runs: %w", err)
+		return nil, fmt.Errorf("store: list runs: %w", err)
 	}
+	out := make([]store.Run, 0, len(names))
 	for _, name := range names {
-		var idx runIndexFile
-		found, err := readJSON(e.b, runIndexDir(inst)+"/"+name, &idx)
+		run, ok, err := e.indexedRun(inst, name)
 		if err != nil {
-			return err
-		}
-		if !found {
-			continue
-		}
-		run, ok, err := e.readRun(idx.Run)
-		if err != nil {
-			return err
+			return nil, err
 		}
 		if ok {
-			fn(&run)
+			out = append(out, run)
 		}
 	}
-	return nil
+	return out, nil
+}
+
+// indexedRun reads the run an entry of the instance's run index names. The
+// caller holds mu for reading.
+func (e *Engine) indexedRun(inst, name string) (store.Run, bool, error) {
+	var idx runIndexFile
+	found, err := readJSON(e.b, runIndexDir(inst)+"/"+name, &idx)
+	if err != nil || !found {
+		return store.Run{}, false, err
+	}
+	return e.readRun(idx.Run)
 }
 
 // Triggers implements store.Reader.

@@ -43,15 +43,15 @@
 
 {{define "control"}}{{$c := .}}{{if eq .Kind "choice"}}<fieldset><legend>{{.Label}}</legend>
 {{with .Help}}<small>{{.}}</small>{{end}}
-{{range $i, $o := .Options}}<label class="check"><input type="radio" name="{{$c.Field}}" value="{{$i}}"{{if $o.Chosen}} checked{{end}}{{if $c.Required}} required{{end}}> {{$o.Label}}</label>
-{{end}}{{if not .Required}}<label class="check"><input type="radio" name="{{.Field}}" value=""> No answer</label>
+{{range $i, $o := .Options}}<label class="check"><input type="radio" name="{{$c.Field}}" value="{{$i}}"{{if $o.Chosen}} checked{{end}}{{if $c.Must}} required{{end}}> {{$o.Label}}</label>
+{{end}}{{if not .Must}}<label class="check"><input type="radio" name="{{.Field}}" value=""> {{noAnswer}}</label>
 {{end}}</fieldset>
 {{else}}<p><label for="{{.Field}}">{{.Label}}</label>
-{{if eq .Kind "number"}}<input id="{{.Field}}" name="{{.Field}}" value="{{.Text}}" inputmode="decimal"{{if .Required}} required{{end}}>
+{{if eq .Kind "number"}}<input id="{{.Field}}" name="{{.Field}}" value="{{.Text}}" inputmode="decimal"{{if .Must}} required{{end}}>
 {{else}}<textarea id="{{.Field}}" name="{{.Field}}" rows="2">
 {{.Text}}</textarea>
 {{end}}{{with .Help}}<small>{{.}}</small>
-{{end}}{{if not .Required}}<small>Left out if blank.</small>
+{{end}}{{if not .Must}}<small>{{if .Required}}Needed if you fill in the rest of this part.{{else}}Left out if blank.{{end}}</small>
 {{end}}</p>
 {{if .CanBeEmpty}}<label class="check"><input type="checkbox" name="{{.EmptyField}}" value="1"{{if .Empty}} checked{{end}}> Send it empty instead</label>
 {{end}}{{end}}{{end}}

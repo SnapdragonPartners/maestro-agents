@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -393,6 +394,9 @@ func TestOpenRequests(t *testing.T) {
 	if _, err = ws.Accept(ctx, Answer{Request: ids[0], Value: yes}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("answered without a handler: %v", err)
 	}
+	if _, err = ws.Accept(ctx, Answer{Request: ids[1], Value: yes}); !errors.Is(err, ErrNoRequest) {
+		t.Fatalf("an answer to a removed agent's request = %v", err)
+	}
 	if _, err = ws.Request(ctx, ids[1]); !errors.Is(err, ErrNoRequest) {
 		t.Fatalf("a removed agent's request = %v", err)
 	}
@@ -442,14 +446,54 @@ func TestLookReplacesWhatItLeft(t *testing.T) {
 		t.Fatal(err)
 	}
 	ws.h.look(ctx, req.Run)
-	stale := ws.h.requests.open[requestKey{req.Instance, req.ID}]
+	stale := maps.Clone(ws.h.requests.open[req.Run])
 	if _, err = ws.Accept(ctx, Answer{Request: ids[0], Value: yes}); err != nil {
 		t.Fatal(err)
 	}
-	ws.h.requests.open[requestKey{req.Instance, req.ID}] = stale
+	ws.h.requests.open[req.Run] = stale
 	ws.h.look(ctx, req.Run)
 	if n := openCount(t, ws); n != 0 {
 		t.Fatalf("%d open after a second look", n)
+	}
+}
+
+// pausedStore holds its first reading of a record, made before anything was
+// asked, until told to go on.
+type pausedStore struct {
+	store.Store
+	reading, resume chan struct{}
+	once            sync.Once
+}
+
+func (s *pausedStore) ScanEntries(ctx context.Context, run string, after uint64, fn func(store.Entry) error) error {
+	first := false
+	s.once.Do(func() { first = true })
+	if first {
+		close(s.reading)
+		<-s.resume
+		return nil // as the record was: nothing opened yet
+	}
+	return s.Store.(store.RecordScanner).ScanEntries(ctx, run, after, fn) //nolint:wrapcheck,forcetypeassert // the fake's
+}
+
+// An older reading of a run never replaces a newer one's requests.
+func TestLooksOfOneRunTakeTurns(t *testing.T) {
+	ctx := context.Background()
+	p := wsProgram(newWSAgent())
+	dir, ids := askedWS(t, p, "a/Inbox/1.txt")
+	ws := openWS(t, p, dir)
+	ps := &pausedStore{Store: ws.h.st, reading: make(chan struct{}), resume: make(chan struct{})}
+	ws.h.st = ps
+	run := runOfRequest(ids[0])
+	var wg sync.WaitGroup
+	wg.Go(func() { ws.h.look(ctx, run) })
+	<-ps.reading
+	wg.Go(func() { ws.h.look(ctx, run) })
+	time.Sleep(20 * time.Millisecond)
+	close(ps.resume)
+	wg.Wait()
+	if n := openCount(t, ws); n != 1 {
+		t.Fatalf("%d open after the newer look", n)
 	}
 }
 
