@@ -28,11 +28,12 @@
 {{else if eq .Type "list"}}<ul>{{range .Items}}<li class="text">{{.}}</li>
 {{end}}</ul>
 {{else if eq .Type "code"}}{{if .Code}}<pre>{{.Code}}</pre>
+{{end}}{{if .Unread}}<p class="error">This file could not be read, so it is not shown.</p>
 {{end}}{{with .Artifact}}<p>{{template "artifact" .}}</p>
 {{end}}{{else if eq .Type "table"}}{{$answers := false}}{{range .Rows}}{{if .Controls}}{{$answers = true}}{{end}}{{end}}<div class="wide"><table>
 <thead><tr>{{range .Columns}}<th{{with .Align}} class="{{.}}"{{end}}>{{.Label}}</th>{{end}}<th>Sources</th>{{if $answers}}<th>Answer</th>{{end}}</tr></thead>
 <tbody>
-{{range .Rows}}<tr>{{range .Cells}}<td{{with .Align}} class="{{.}}"{{end}}>{{.Text}}</td>{{end}}<td>{{range .Cites}}<a href="#cite-{{.}}">[{{.}}]</a> {{end}}</td>{{if $answers}}<td>{{range .Controls}}{{template "control" .}}{{end}}</td>{{end}}</tr>
+{{$columns := .Columns}}{{range $row := .Rows}}<tr>{{range $columns}}<td{{with .Align}} class="{{.}}"{{end}}>{{$row.Cell .ID}}</td>{{end}}<td>{{range .Cites}}<a href="#cite-{{.}}">[{{.}}]</a> {{end}}</td>{{if $answers}}<td>{{range .Controls}}{{template "control" .}}{{end}}</td>{{end}}</tr>
 {{end}}</tbody>
 </table></div>
 {{end}}{{end}}{{with .Cites}}<h2>Sources</h2>

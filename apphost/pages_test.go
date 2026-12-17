@@ -561,3 +561,33 @@ func TestLongRequestIsAnswerable(t *testing.T) {
 		t.Fatalf("the answer = %d: %.500s", w.Code, w.Body)
 	}
 }
+
+// A file that cannot be read is said to be, and the request is answered all
+// the same; its download is refused.
+func TestUnreadableArtifact(t *testing.T) {
+	l := newLive(t)
+	req := l.drop(t, "a.txt", "go")
+	st, err := l.s.h.ws.Load().Status(context.Background(), req.Run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := st.Artifacts[0].Digest
+	file := filepath.Join(l.dir, ".maestro-agents", "store", "artifacts", digest)
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data[0] ^= 1
+	if err = os.WriteFile(file, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{"", "?raw=1"} {
+		w := l.get("/requests/" + req.ID + q)
+		if page := w.Body.String(); w.Code != http.StatusOK || !strings.Contains(page, "could not be read") || !strings.Contains(page, "<form") || !strings.Contains(page, "Some text") {
+			t.Fatalf("%q = %d: %s", q, w.Code, page)
+		}
+	}
+	if w := l.get("/runs/" + req.Run + "/artifacts/" + digest); w.Code != http.StatusInternalServerError {
+		t.Fatalf("the download = %d", w.Code)
+	}
+}

@@ -154,17 +154,23 @@ type blockView struct {
 	Artifact *artifactLink
 	// Code is a code block's text; without it, Artifact is linked.
 	Code string
-	Rows []rowView
+	Rows []*rowView
 	blocks.Block
+	// Unread says the artifact could not be read to be shown.
+	Unread bool
 }
 
+// rowView is a table's row. Its cells are looked up as the page is drawn:
+// a short request can have millions, all empty, and the page's bound must
+// stop them before they are made.
 type rowView struct {
-	Cells    []cellView
+	row      *blocks.Row
 	Cites    []int
 	Controls []*control
 }
 
-type cellView struct{ Align, Text string }
+// Cell is the row's text in a column, empty if it gives none.
+func (r *rowView) Cell(column string) string { return r.row.Cells[column] }
 
 // citeView is a citation, drawn once and referred to by its number: a
 // table may cite one in every row.
@@ -299,7 +305,10 @@ func (s *server) drawBody(r *request, ws *standalone.Workspace, v *requestView) 
 			if b.Artifact != "" {
 				bv.Artifact = link(b.Artifact)
 				if bv.Code, err = s.inlineText(r, ws, &st, b.Artifact, inline); err != nil {
-					return err
+					// The request can be answered without it, and the person
+					// told: the rest of the page stands.
+					s.h.logger.Warn("apphost: an artifact cannot be shown", "run", v.Run, "digest", b.Artifact, "error", err)
+					bv.Unread = true
 				}
 				inline -= len(bv.Code)
 			}
@@ -327,14 +336,11 @@ func (v *requestView) drawCites(link func(digest string) *artifactLink) map[stri
 	return numbers
 }
 
-func tableRows(b *blocks.Block, numbers map[string]int, f *answerForm) []rowView {
-	out := make([]rowView, 0, len(b.Rows))
+func tableRows(b *blocks.Block, numbers map[string]int, f *answerForm) []*rowView {
+	out := make([]*rowView, 0, len(b.Rows))
 	for i := range b.Rows {
 		row := &b.Rows[i]
-		rv := rowView{}
-		for _, c := range b.Columns {
-			rv.Cells = append(rv.Cells, cellView{c.Align, row.Cells[c.ID]})
-		}
+		rv := &rowView{row: row}
 		for _, c := range row.Citations {
 			rv.Cites = append(rv.Cites, numbers[c])
 		}
