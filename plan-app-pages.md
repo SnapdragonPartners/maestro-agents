@@ -37,10 +37,17 @@ answer is given, not "before anything else" as ADR 0022 item 7 has it
 | 13 | a renderer answering from a GET | section 6 |
 | 14 | renderer response headers | section 6 |
 
+Round 2, all accepted: a poisoned store, leftover triggers, the handler
+checked before a repeat, waking on every unlock, admission at the signal
+(section 2); the walk's own context, keys, one listing (section 3); empty
+artifacts (section 4); output bounded (section 5); headers of a response
+never written (section 6).
+
 ## 1. The run list: `store.RunLister` (ADR item 19)
 
     type RunLister interface {
         RunsByPrefix(ctx context.Context, prefix string, q RunQuery) ([]Run, bool, error)
+        RunIDs(ctx context.Context) ([]string, error)
     }
 
 `prefix` is an instance prefix (`<agent>.`), not empty; the store knows
@@ -52,6 +59,10 @@ that run when a store implements it: order, ties, status filter, cursor
 past a run whose status changed, two agents where one name begins with the
 other (`a` and `a-b`, and `ab`), the cap, and a newer run made between two
 pages. `storehttp` and `pgstore` are unchanged.
+
+`RunIDs` is every run's ID, unordered, in one listing that reads no run
+record. It is for section 3's walk: paging the whole history would read and
+sort every record once per page.
 
 `Workspace.Runs(ctx, agent, q)` wraps it and keeps only runs the host
 serves, by the existing `serves`, continuing until the page is full or the
@@ -68,35 +79,55 @@ request cannot wait on it. New:
 It shares `Respond`'s checks (one function), activates nothing, drains
 nothing and takes no admission slot (item 4). In order:
 
-1. Look up the run of (instance, request ID). If it exists, return it,
-   `Created` false, whoever holds the instance: a repeat is answered while
-   the handler runs.
-2. Check the answer, then try the instance's lock **without waiting**.
+1. Read the request (`ErrNoRequest`), and check that this host serves its
+   run and submits its handler.
+2. Look up the run of (instance, request ID). If it exists it must be of
+   the request's handler, else `ErrInvalid`, as `existingRun` has it: a
+   `Submit` may have used that trigger ID. Then return it, `Created` false,
+   whoever holds the instance: a repeat is answered while the handler runs.
+3. Check the answer, then try the instance's lock **without waiting**.
    Held: `ErrBusy`. So a second answer that arrives while the first is
    being recorded is told to retry, and a retry gets the first one's run.
-3. Under the lock, look up again, then refuse with `ErrBusy` if the
-   instance has an unfinished run. The request stays open.
-4. Make the run.
+4. Under the lock, look up again as in step 2, then refuse with `ErrBusy`
+   if the instance has an unfinished run. The request stays open.
+5. Make the run.
 
 **Making the run.** Acceptance is the run's existence, nothing after it.
 The run is made on a context a departing browser does not cancel. On any
-error from the enqueue or the create, the run is looked up again: found, it
-is accepted; certainly absent, the trigger is removed and the error
-returned; the lookup failing too, the error says the answer may have been
-recorded and to reload (503), and the request's page then shows the truth.
-Removing the trigger after the run exists is cleanup: a failure is a logged
-warning. `makeRun` is split so file runs and `submit` keep their behavior.
+error from the enqueue or the create, the run is looked up again:
+
+- found: accepted;
+- certainly absent: the trigger is removed and the error returned;
+- the lookup fails too: `ErrUnknownOutcome` (503): the answer may have been
+  recorded, so look at the request again. If the store must be reopened
+  (`store.ErrUnusable`, the file store after a failed journal), no reload
+  of this process can tell: the watch is woken, its next read is fatal as
+  today, the process exits 1, and the store recovered by the next start
+  says whether the run exists. The page says to open the app again.
+
+**Leftover triggers.** Removing the trigger after the run exists is
+cleanup: a failure is logged and never changes the answer. What a failure
+or a crash leaves is removed, idempotently, when the run is next activated
+(`activate` removes its run's trigger first), when the answer is repeated
+(step 2), and by section 3's walk for a submitted run already ended. So no
+payload stays queued for good, and nothing is submitted twice.
+
+`makeRun` is split so file runs and `submit` keep their behavior.
 
 **Waking the watch.** The watch gets a wake channel holding one pending
-wake. It is signalled after `Accept` releases its lock, and after `Submit`,
-`Respond` and `RunInput` have released **both** their slot and their
-instance's lock, since a dispatch between the two would pass over the
-instance. A dispatch that finds no slot is therefore always followed by a
-wake or one of the watch's own results.
+wake. Every release of an instance's lock by anything but the watch itself
+signals it, after the unlock, in the one `unlock` function. Slots are only
+ever held under an instance's lock and given back before it (item 4), so
+that one signal follows both, also for a caller cancelled while it waited
+for a slot. The watch's own unlocks (a scan, the Outputs sweep) do not
+signal, or it would wake itself forever; its own activations already return
+a result, which dispatches.
 
 **One way in.** The page, the API and every renderer answer through one
 process function. Under the process's mutex it admits an answer only while
-the state is `running`, counts it, and `stop` waits for the count before it
+the state is `running` **and the process's context has not ended** (a
+signal ends that context, and so the watch, before `stop` sets the state),
+counts it, and `stop` waits for the count before it
 closes the workspace. Not admitted when stopping begins: 503, nothing made.
 Admitted: it finishes, and its run is durable for the next start. The same
 function settles the operator's name: the one given, else the session's;
@@ -106,7 +137,12 @@ token there is no session and the name is optional.
 
 Tests: failures injected before the enqueue, before the create, after the
 create commits (its error indeterminate) and at the trigger's removal; a
-repeat while the handler holds the lock; two simultaneous answers make one
+real file store poisoned after its journal is renamed, then reopened; a
+crash between the create and the trigger's removal, and then no trigger
+left; a trigger ID another type's `Submit` used; a repeat while the handler
+holds the lock; a `Submit` cancelled while it waits for a slot, with a
+one-hour poll interval; a POST that reaches admission after the signal and
+before `stop`; two simultaneous answers make one
 run, the loser getting its ID at once or on retry; every slot held by
 `Submit` with a one-hour poll interval; a POST paused before admission and
 one after it, at a stop; a crash between the run and its activation.
@@ -117,10 +153,11 @@ A pending approval must not be buried under newer runs, and reading every
 record for each page is too slow. `standalone` keeps an index in memory,
 built from the record and never stored:
 
-- At `Run`, one goroutine walks every agent's runs, newest first, and
-  indexes each run's open requests. It runs on `Run`'s context and is
-  joined on every return of `Run`, a fatal one included, so nothing reads
-  a store being closed.
+- At `Run`, one goroutine takes `RunIDs` once and reads each run and its
+  requests, one at a time, so a write waits for one small read at most.
+  It runs on a context `Run` owns, which `Run` cancels and then joins on
+  every return, a fatal one included: the caller's context may still be
+  live then.
 - `activate` indexes its run when it ends, whatever the outcome, before it
   takes the run off the set of active runs.
 - Both call one idempotent function, which checks that a request is open
@@ -128,12 +165,13 @@ built from the record and never stored:
   answered meanwhile.
 
 **Closing.** Every run is made by one function, which drops the index entry
-of the trigger's ID once the run exists. So entries go when they are
+of that run's **instance and trigger ID** once the run exists, the pair
+`RequestOpen` asks about: another instance may use the same trigger ID. So entries go when they are
 answered, by any path (a page, the API, `Respond`, `Submit`), with nobody
 reading the list, and the index holds open requests only.
 
 **Reading.** `Workspace.OpenRequests(ctx) (reqs []agent.Request, complete
-bool, err error)`, oldest first. A run can open a request and go on for
+bool, err error)`, oldest first (the walk's order does not matter). A run can open a request and go on for
 minutes, so a read first takes the set of active runs (at most
 `concurrency`) and reads their records too, then the index; since an
 activation is indexed before it leaves the set, none is missed between the
@@ -148,7 +186,9 @@ open requests; the body is read when one is opened.
 Tests: a request older than a page of runs; one opened while the walk runs;
 one committed by a run still active; answers through `Respond` and the API
 with no list read, leaving the index empty; a stop and a fatal exit during
-the walk; a failed read then a good one; a restart.
+the walk, the fatal one with the caller's context live; a failed read then
+a good one; a restart; the same trigger ID submitted on another instance.
+A counting backend checks the walk reads each run record once.
 
 ## 4. Routes
 
@@ -195,8 +235,11 @@ media type the agent claimed, so agent content is never a page of this
 origin. `Content-Length` is set, so a client could take the download as
 finished at its last byte: the copy holds back the last chunk it has read
 until the reader reports a verified EOF, and a content error aborts the
-connection with the download short. Tested with corruption that keeps the
-size, and with an empty artifact. The write deadline moves forward with each write, so
+connection with the download short. The headers wait for the first chunk
+held back, so an artifact read whole by then (an empty one always is) is
+verified before a 200 is sent, and a bad one is a 500. Tested with
+corruption that keeps the size, and with bytes where an empty artifact
+should be. The write deadline moves forward with each write, so
 a long download lives and a stalled client does not.
 
 ## 5. Requests as pages
@@ -205,8 +248,14 @@ a long download lives and a stalled client does not.
 (alignment, citations as links), list, code, citation. All through
 `html/template`. Artifacts of code blocks are shown inline while they are
 valid UTF-8 and the **page's** total stays within 256 KiB, counting a digest
-each time it is shown; the rest are links. With the request's own 1 MiB
-limit, that bounds the page the server builds in memory. A citation's URL is a link only as http
+each time it is shown; the rest are links.
+
+A page must not repeat long content either: each citation is drawn once, at
+the end, and a row refers to it by number, with an anchor made from its
+position. As the bound that does not depend on finding every such case,
+`render` writes into a buffer of at most 16 MiB; a page past it becomes a
+short one that says so and names the request's `/api/` route. Tests: a
+long citation cited by every row; a page past the bound. A citation's URL is a link only as http
 or https, with `rel="noreferrer noopener"`; its host is shown, since an
 agent chose it. An artifact citation links the download and states the
 page. A `document` is shown as text: this host resolves none. An unknown
@@ -274,7 +323,7 @@ which must have passed the checks of an unsafe method: from a GET or HEAD,
 from another request's context, or after the handler has returned, it is
 `ErrNotAllowed` and nothing is made. `bundle` exports the errors a renderer
 needs to tell apart: `ErrNotAllowed`, `ErrNoOperator`, `ErrNoRequest`,
-`ErrBusy`, `ErrInvalidAnswer`, `ErrStopping`.
+`ErrBusy`, `ErrInvalidAnswer`, `ErrStopping`, `ErrUnknownOutcome`.
 
 - Built once, after the workspace opens. A nil handler, or a panic, is
   logged and that bundle has the generic pages alone.
@@ -289,8 +338,9 @@ needs to tell apart: `ErrNotAllowed`, `ErrNoOperator`, `ErrNoRequest`,
 - The request it gets has no `Cookie` and no `Authorization`, so a module
   never holds the session's credential.
 - It writes through a host-owned `http.ResponseWriter`. Immediately before
-  the headers go out, by `WriteHeader` (1xx included), the first `Write` or
-  a `Flush`, that writer sets the host's security headers over whatever the
+  the headers go out, by `WriteHeader` (1xx included), the first `Write`, a
+  `Flush`, or the renderer's return with nothing written (the host then
+  writes the 200 itself), that writer sets the host's security headers over whatever the
   renderer put there and drops a `Set-Cookie` of the session's name. It
   offers `Flush` and write deadlines, not `Unwrap` or `Hijack`, so nothing
   passes it by.
