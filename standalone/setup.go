@@ -179,13 +179,28 @@ func setupFolders(w *os.Root, agents []SetupAgent, titles map[string]string) (_ 
 }
 
 // tryFolder takes a folder name if the configuration and the volume both
-// tell it from those taken.
+// tell it from those taken, and what the workspace has at that name, if
+// anything, is a folder of its own.
 func tryFolder(w *os.Root, scratch, name string, taken map[string]string) error {
 	if err := bundle.ValidFolderName(name); err != nil {
 		return err //nolint:wrapcheck // the caller names the agent
 	}
+	there, err := w.Lstat(name)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err //nolint:wrapcheck // the caller names the agent
+	}
+	if there != nil && !there.IsDir() {
+		return fmt.Errorf("the workspace has a %q that is not a folder", name)
+	}
+	used := func(t string) bool {
+		fi, err := w.Lstat(t)
+		return err == nil && there != nil && os.SameFile(fi, there)
+	}
+	if used(workspaceHidden) {
+		return fmt.Errorf("%q is the host's own folder", name)
+	}
 	for _, t := range taken {
-		if strings.EqualFold(t, name) {
+		if strings.EqualFold(t, name) || used(t) {
 			return fmt.Errorf("%q is taken", name)
 		}
 	}

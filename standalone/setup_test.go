@@ -530,3 +530,21 @@ func TestSetupChoosesByName(t *testing.T) {
 	}
 	_ = ws.Close()
 }
+
+// A title the workspace already uses for something other than a folder is
+// passed over, and what is there is left alone.
+func TestSetupPassesOverAFile(t *testing.T) {
+	f := newSetupFixture(t)
+	writeFile(t, filepath.Join(f.dir, "Reader Agent"), "notes")
+	ws, err := f.setup(setupInput("reader"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ws.Agents()[0].DisplayName; got != "Reader Agent (reader)" {
+		t.Fatalf("folder = %q", got)
+	}
+	_ = ws.Close()
+	if !fileIs(filepath.Join(f.dir, "Reader Agent"), "notes")() {
+		t.Fatal("the file was changed")
+	}
+}
