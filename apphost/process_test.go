@@ -543,3 +543,29 @@ func TestSetupMeetsAStop(t *testing.T) {
 		t.Fatalf("a setup that lost = %d: %s", w.Code, w.Body)
 	}
 }
+
+// A workspace named through a link and ".." is set up where it is opened.
+func TestWorkspaceNamedThroughALink(t *testing.T) {
+	userFolders(t)
+	t.Setenv(TokenEnv, testToken)
+	a, b := t.TempDir(), t.TempDir()
+	for _, d := range []string{filepath.Join(a, "ws"), filepath.Join(b, "ws"), filepath.Join(b, "deep")} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(b, "deep"), filepath.Join(a, "link")); err != nil {
+		t.Fatal(err)
+	}
+	h := start(t, "-workspace", a+"/link/../ws") // b/ws, not a/ws
+	if status, page := h.setUp(t, h.browser(t, testToken)); status != http.StatusOK {
+		t.Fatalf("setup = %d: %s", status, page)
+	}
+	h.stop(t)
+	if _, err := os.Stat(filepath.Join(b, "ws", ".maestro-agents", "config.json")); err != nil {
+		t.Fatal(err)
+	}
+	if left, _ := os.ReadDir(filepath.Join(a, "ws")); len(left) != 0 {
+		t.Fatalf("the other folder was set up: %v", left)
+	}
+}

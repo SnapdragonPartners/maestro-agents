@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -71,9 +70,10 @@ type process struct {
 // newProcess opens a configured workspace and builds the server; a
 // workspace with no configuration starts in setup.
 func newProcess(ctx context.Context, p *standalone.AppProgram, dir, token string, ln net.Listener, stderr io.Writer) (*process, error) {
-	abs, err := filepath.Abs(dir)
+	// Resolved once, for the open, a setup and the folders a page shows.
+	abs, err := standalone.ResolveWorkspace(dir)
 	if err != nil {
-		return nil, fmt.Errorf("workspace: %w", err)
+		return nil, err //nolint:wrapcheck // names the folder
 	}
 	h := &process{
 		program: p, ln: ln, stderr: stderr, dir: abs, ran: make(chan error, 1), writeTimeout: writeTimeout,
@@ -88,7 +88,7 @@ func newProcess(ctx context.Context, p *standalone.AppProgram, dir, token string
 	}
 	runCtx, stopRun := context.WithCancel(ctx)
 	h.runCtx, h.stopRun = runCtx, stopRun
-	ws, err := standalone.OpenWorkspace(runCtx, *p, dir, stderr)
+	ws, err := standalone.OpenWorkspace(runCtx, *p, abs, stderr)
 	switch {
 	case errors.Is(err, standalone.ErrNotConfigured):
 		return h, nil

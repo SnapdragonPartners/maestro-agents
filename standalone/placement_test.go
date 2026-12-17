@@ -364,3 +364,25 @@ func TestShutdownInterruptsACopy(t *testing.T) {
 		t.Fatalf("outputs after the next open: %v", got)
 	}
 }
+
+// An entry an earlier attempt left is made durable before a staged file
+// is removed on its word: its write may have failed at that sync.
+func TestRecoveredEntryIsSyncedFirst(t *testing.T) {
+	f := newSinkFixture(t, "original")
+	writeFile(t, filepath.Join(f.dir, "Outputs", "r.txt"), "original")
+	f.stopAt(stepIntended) // reused: the name holds the bytes
+	if err := f.run(context.Background(), artifact("r.txt", "original")); !errors.Is(err, errStop) {
+		t.Fatal(err)
+	}
+	var steps []string
+	f.sink.at = func(s string) error {
+		steps = append(steps, s)
+		return nil
+	}
+	if err := f.run(context.Background(), artifact("r.txt", "original")); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{stepRecovered, stepUnstaged}; !slices.Equal(steps, want) {
+		t.Fatalf("steps = %v, want %v", steps, want)
+	}
+}

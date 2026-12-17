@@ -398,7 +398,7 @@ func newModelClient(p *Program, mc *ModelConfig, creds *credentials) (*agent.Mod
 	route := ModelRoute{Provider: llms.ProviderID(mc.Provider), Name: mc.Name, BaseURL: mc.BaseURL}
 	base, err := p.provider(route.Provider)(route, key)
 	if err != nil {
-		return nil, fmt.Errorf("provider %q: %w", mc.Provider, err)
+		return nil, &providerError{provider: mc.Provider, err: err}
 	}
 	cfg := agent.ModelClientConfig{Timeout: time.Duration(mc.Timeout)}
 	if r := mc.RateLimit; r != nil {
@@ -412,6 +412,19 @@ func newModelClient(p *Program, mc *ModelConfig, creds *credentials) (*agent.Mod
 	}
 	return agent.NewModelClient(base, cfg) //nolint:wrapcheck // the caller says it was the model
 }
+
+// providerError is a provider's refusal to build its client. Its text is
+// the provider's own, which was given the credential and may quote it, in
+// whatever form: the app host, whose errors a page shows, never passes it
+// on.
+type providerError struct {
+	err      error
+	provider string
+}
+
+func (e *providerError) Error() string { return fmt.Sprintf("provider %q: %v", e.provider, e.err) }
+
+func (e *providerError) Unwrap() error { return e.err }
 
 // Report is a one-shot run's outcome: what `run -input` prints and
 // Host.RunInput returns (ADR 0017, item 13; ADR 0020, item 2).

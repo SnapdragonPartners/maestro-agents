@@ -93,12 +93,9 @@ func openWorkspaceRoot(p *AppProgram, dir string) (*os.Root, string, error) {
 		// The file store cannot lock there (ADR 0017, item 9).
 		return nil, "", errors.New("standalone: the app host does not run on windows")
 	}
-	if dir == "" {
-		return nil, "", errors.New("standalone: the workspace folder is required")
-	}
-	abs, err := resolveWorkspacePath(dir)
+	abs, err := ResolveWorkspace(dir)
 	if err != nil {
-		return nil, "", fmt.Errorf("standalone: workspace %s: %w", dir, err)
+		return nil, "", err
 	}
 	fi, err := os.Lstat(abs)
 	if err != nil {
@@ -112,6 +109,20 @@ func openWorkspaceRoot(p *AppProgram, dir string) (*os.Root, string, error) {
 		return nil, "", fmt.Errorf("standalone: workspace: %w", err)
 	}
 	return w, abs, nil
+}
+
+// ResolveWorkspace is a workspace folder's absolute path, resolved as the
+// host resolves it: a link before a ".." is followed first. A process that
+// names the folder more than once resolves it once and uses the result.
+func ResolveWorkspace(dir string) (string, error) {
+	if dir == "" {
+		return "", errors.New("standalone: the workspace folder is required")
+	}
+	abs, err := resolveWorkspacePath(dir)
+	if err != nil {
+		return "", fmt.Errorf("standalone: workspace %s: %w", dir, err)
+	}
+	return abs, nil
 }
 
 // resolveWorkspacePath makes dir absolute in filesystem order: every
@@ -236,7 +247,7 @@ func openWorkspace(ctx context.Context, p *AppProgram, w *os.Root, abs string, c
 			return filestore.Open(filepath.Join(abs, filepath.FromSlash(workspaceStore))) //nolint:wrapcheck // the caller says it was the store
 		})
 	if err != nil {
-		return nil, fmt.Errorf("standalone: %w", err)
+		return nil, fmt.Errorf("standalone: %w", withoutProviderText(err))
 	}
 	if _, ok := h.st.(store.ArtifactOpener); !ok {
 		return nil, errors.New("standalone: the store does not stream artifacts, which copying outputs needs")
@@ -271,6 +282,16 @@ func openWorkspace(ctx context.Context, p *AppProgram, w *os.Root, abs string, c
 	h.sink.sweep(ctx, h) // pending outputs, before anything runs (ADR 0032, item 11)
 	h.logger.Info("standalone: workspace opened", "program", p.Name, "version", p.Version, "agents", len(r.agents), "store_id", b.StoreID)
 	return ws, nil
+}
+
+// withoutProviderText replaces a provider's own message, which may quote
+// the key (providerError).
+func withoutProviderText(err error) error {
+	var refused *providerError
+	if !errors.As(err, &refused) {
+		return err
+	}
+	return fmt.Errorf("model: provider %q would not start with this model and key: check both (its own message is withheld, since it may quote the key)", refused.provider)
 }
 
 // layout creates and checks each agent's folders, opens its inbox, builds

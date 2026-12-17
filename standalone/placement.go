@@ -32,11 +32,13 @@ type outputIntent struct {
 // The steps of one placement, each durable before the next; tests stop at
 // them.
 const (
-	stepStaged   = "staged"
-	stepIntended = "intended"
-	stepLinked   = "linked"
-	stepSynced   = "synced"
-	stepUnstaged = "unstaged"
+	// stepRecovered is an earlier attempt's entry, read and made durable.
+	stepRecovered = "recovered"
+	stepStaged    = "staged"
+	stepIntended  = "intended"
+	stepLinked    = "linked"
+	stepSynced    = "synced"
+	stepUnstaged  = "unstaged"
 )
 
 // placing places one run's publications. Each has one staged file, T, at

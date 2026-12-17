@@ -1,7 +1,6 @@
 package standalone
 
 import (
-	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -22,6 +21,7 @@ import (
 	"github.com/SnapdragonPartners/maestro-llms/llms"
 
 	"github.com/SnapdragonPartners/maestro-agents/agent"
+	"github.com/SnapdragonPartners/maestro-agents/bundle"
 )
 
 // ErrConfigured is SetupWorkspace's error for a workspace that has a
@@ -110,7 +110,7 @@ func (p *AppProgram) Setup() (SetupOptions, error) {
 			o.Providers = append(o.Providers, SetupProvider{ID: id})
 		}
 	}
-	names, folders := map[string]string{}, map[string]bool{}
+	names := map[string]string{}
 	for i := range p.Bundles {
 		b := &p.Bundles[i]
 		for _, a := range b.Agents {
@@ -120,15 +120,32 @@ func (p *AppProgram) Setup() (SetupOptions, error) {
 				return SetupOptions{}, fmt.Errorf("standalone: agent types %q and %q would both be named %q", other, t, name)
 			}
 			names[name] = t
-			folder := cmp.Or(a.Title, name)
-			if folders[strings.ToLower(folder)] {
-				folder += " (" + name + ")"
-			}
-			folders[strings.ToLower(folder)] = true
-			o.Agents = append(o.Agents, SetupAgent{Type: t, Bundle: b.Name, Name: name, DisplayName: folder})
+			o.Agents = append(o.Agents, SetupAgent{Type: t, Bundle: b.Name, Name: name, DisplayName: setupFolder(a.Title, name, o.Agents)})
 		}
 	}
 	return o, nil
+}
+
+// setupFolder names an agent's folder: its title, or, when that is taken
+// (as the configuration compares folders) or it has none, the first free
+// and valid of the title with its name, its name, and its name numbered.
+func setupFolder(title, name string, taken []SetupAgent) string {
+	free := func(folder string) bool {
+		return bundle.ValidFolderName(folder) == nil &&
+			!slices.ContainsFunc(taken, func(a SetupAgent) bool { return strings.EqualFold(a.DisplayName, folder) })
+	}
+	if title != "" {
+		for _, folder := range []string{title, title + " (" + name + ")"} {
+			if free(folder) {
+				return folder
+			}
+		}
+	}
+	folder := name
+	for n := 2; !free(folder); n++ {
+		folder = fmt.Sprintf("%s (%d)", name, n)
+	}
+	return folder
 }
 
 // setupAgentName names an agent for its type: the type's own name if it
@@ -162,29 +179,21 @@ func setupAgentName(agentType string) string {
 // published file may not be durable, keeps the secrets file. No error
 // holds the key.
 func SetupWorkspace(ctx context.Context, p AppProgram, dir string, in SetupInput, stderr io.Writer) (*Workspace, error) { //nolint:gocritic // hugeParam: called once per workspace
-	ws, err := setupWorkspace(ctx, &p, dir, &in, stderr)
-	if err != nil && in.Key != "" && strings.Contains(err.Error(), in.Key) {
-		return nil, errors.New(strings.ReplaceAll(err.Error(), in.Key, "[the key]"))
-	}
-	return ws, err
-}
-
-func setupWorkspace(ctx context.Context, p *AppProgram, dir string, in *SetupInput, stderr io.Writer) (*Workspace, error) {
-	agents, err := in.check(p)
+	agents, err := in.check(&p)
 	if err != nil {
 		return nil, err
 	}
-	w, abs, err := openWorkspaceRoot(p, dir)
+	w, abs, err := openWorkspaceRoot(&p, dir)
 	if err != nil {
 		return nil, err
 	}
-	a, err := newSetupAttempt(p, w, abs, in, agents)
+	a, err := newSetupAttempt(&p, w, abs, &in, agents)
 	if err != nil {
 		_ = w.Close()
 		return nil, err
 	}
 	ws, published, err := a.run(ctx, stderr)
-	if err != nil && !published && a.secrets != "" {
+	if err != nil && !published && a.wrote {
 		err = errors.Join(err, removeSecret(a.secrets))
 	}
 	return ws, err //nolint:wrapcheck // each says what failed
@@ -200,6 +209,9 @@ type setupAttempt struct {
 	secrets string
 	key     string
 	data    []byte
+	// wrote says the attempt created its secrets file, so it is its own to
+	// remove.
+	wrote bool
 }
 
 // newSetupAttempt makes an attempt, having judged everything that can be
@@ -236,7 +248,7 @@ func newSetupAttempt(p *AppProgram, w *os.Root, abs string, in *SetupInput, agen
 // whether the configuration was put in place.
 func (a *setupAttempt) run(ctx context.Context, stderr io.Writer) (_ *Workspace, published bool, err error) {
 	if a.secrets != "" {
-		err = writeSecret(a.secrets, a.key)
+		a.wrote, err = writeSecret(a.secrets, a.key)
 	}
 	if err == nil {
 		err = a.p.setupReached(setupSecret)
@@ -343,6 +355,10 @@ func (in *SetupInput) config(agents []SetupAgent, secrets string) (*WorkspaceCon
 		return nil, nil, fmt.Errorf("standalone: encode the configuration: %w", err)
 	}
 	data = append(data, '\n')
+	if len(data) > maxConfigBytes {
+		// What the next start reads, so never more than it will.
+		return nil, nil, fmt.Errorf("standalone: the configuration would be %d bytes, over %d", len(data), maxConfigBytes)
+	}
 	cfg, err := ParseWorkspaceConfig(data)
 	if err != nil {
 		return nil, nil, fmt.Errorf("standalone: %w", err)
@@ -481,20 +497,21 @@ func syncFolder(dir string) error {
 }
 
 // writeSecret writes the key to a new secrets file, owner-only, durable
-// with its name.
-func writeSecret(file, key string) error {
+// with its name. It reports whether it created the file, which it may have
+// beside an error.
+func writeSecret(file, key string) (created bool, err error) {
 	data, err := json.Marshal(map[string]string{setupCredential: key})
 	if err != nil {
-		return errors.New("standalone: the API key does not encode")
+		return false, errors.New("standalone: the API key does not encode")
 	}
 	f, err := os.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // G304: the attempt's own file
 	if err != nil {
-		return fmt.Errorf("standalone: store the API key: %w", err)
+		return false, fmt.Errorf("standalone: store the API key: %w", err)
 	}
 	if err := writeSynced(f, append(data, '\n')); err != nil {
-		return fmt.Errorf("standalone: store the API key: %w", err)
+		return true, fmt.Errorf("standalone: store the API key: %w", err)
 	}
-	return syncFolder(filepath.Dir(file))
+	return true, syncFolder(filepath.Dir(file))
 }
 
 // removeSecret removes a failed attempt's secrets file.

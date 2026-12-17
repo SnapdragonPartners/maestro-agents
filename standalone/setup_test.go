@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -124,7 +125,7 @@ func TestSetupFailures(t *testing.T) {
 		f := newSetupFixture(t)
 		f.p.setupAt = func(p string) error {
 			if p == point {
-				return errors.New("injected, quoting " + testKey)
+				return errors.New("injected")
 			}
 			return nil
 		}
@@ -331,5 +332,87 @@ func TestSetupNames(t *testing.T) {
 	ws = openWS(t, f.p, f.dir)
 	if got := ws.Agents()[0].DisplayName; got != "Agent" {
 		t.Fatalf("display name = %q", got)
+	}
+}
+
+// A provider's own message, which may quote the key in any form, reaches
+// neither the error nor the log, at setup or at a later open.
+func TestProviderMessageIsWithheld(t *testing.T) {
+	f := newSetupFixture(t)
+	key := `sk-"quoted"\\key`
+	refuse := false
+	f.p.Providers = map[llms.ProviderID]Provider{"fake": func(_ ModelRoute, s agent.Secret) (llms.ChatClient, error) {
+		if refuse {
+			return nil, fmt.Errorf("bad key %q", s.Reveal())
+		}
+		return fakeProvider(new(string))(ModelRoute{}, s)
+	}}
+	in := SetupInput{Provider: "fake", Model: "m", Key: key, Agents: []string{"reader"}}
+	safe := func(err error) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), `"fake" would not start`) || strings.Contains(err.Error()+f.logs.String(), "quoted") {
+			t.Fatalf("error %v, logs %s", err, &f.logs)
+		}
+	}
+	refuse = true
+	_, err := f.setup(in)
+	safe(err)
+	refuse = false
+	ws, err := f.setup(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = ws.Close()
+	refuse = true
+	_, err = OpenWorkspace(context.Background(), f.p, f.dir, &f.logs)
+	safe(err)
+}
+
+// Setup's folders are valid and apart, as the configuration judges them,
+// whatever titles the bundles gave.
+func TestSetupFolders(t *testing.T) {
+	long := strings.Repeat("t", bundle.MaxFolderNameBytes)
+	var taken []SetupAgent
+	for _, a := range []struct{ title, name, want string }{
+		{"Reader (three)", "one", "Reader (three)"},
+		{"Reader", "two", "Reader"},
+		{"Reader", "three", "three"},
+		{long, "four", long},
+		{strings.ToUpper(long), "five", "five"},
+		{"", "six", "six"},
+		{"Six", "seven", "Six (seven)"},
+		{"eight", "x", "eight"},
+		{"", "eight", "eight (2)"},
+		{"\u212a", "k1", "\u212a"}, // the Kelvin sign folds to k, which lowercasing a title would not tell
+		{"k", "k2", "k (k2)"},
+	} {
+		got := setupFolder(a.title, a.name, taken)
+		if got != a.want {
+			t.Errorf("setupFolder(%q, %q) = %q, want %q", a.title, a.name, got, a.want)
+		}
+		taken = append(taken, SetupAgent{DisplayName: got})
+	}
+}
+
+// A secrets file the attempt did not create is not its own to remove.
+func TestWriteSecretNeverTakesAFile(t *testing.T) {
+	unixOnly(t, "the app host")
+	file := filepath.Join(t.TempDir(), "workspace.json")
+	writeFile(t, file, "another's")
+	if created, err := writeSecret(file, testKey); created || err == nil {
+		t.Fatalf("writeSecret = %v, %v", created, err)
+	}
+	if !fileIs(file, "another's")() {
+		t.Fatal("the file was changed")
+	}
+}
+
+// A configuration the next start would refuse to read is not published.
+func TestSetupConfigurationSize(t *testing.T) {
+	f := newSetupFixture(t)
+	in := setupInput("x")
+	agents := []SetupAgent{{Type: strings.Repeat("t", maxConfigBytes), Name: "x", DisplayName: "x"}}
+	if _, _, err := in.config(agents, f.secrets); err == nil || !strings.Contains(err.Error(), "over") {
+		t.Fatalf("config = %v", err)
 	}
 }

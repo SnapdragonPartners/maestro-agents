@@ -202,6 +202,16 @@ func (o *outputSink) pendingEntry(run *store.Run) (ledgerEntry, error) {
 		return ledgerEntry{}, err
 	case entry.Instance != run.Instance:
 		return ledgerEntry{}, fmt.Errorf("the outputs ledger's entry for run %s names another instance", run.ID)
+	default:
+		// The write that made this version may have failed at its
+		// directory's sync: it is durable before anything is done, or a
+		// staged file removed, on its word.
+		if err := syncDir(o.w, o.pendingDir()); err != nil {
+			return ledgerEntry{}, err
+		}
+		if err := o.reached(stepRecovered); err != nil {
+			return ledgerEntry{}, err
+		}
 	}
 	if entry.Placed == nil {
 		entry.Placed = map[int]string{}
