@@ -444,6 +444,11 @@ type view struct {
 
 func (s *server) render(w http.ResponseWriter, status int, name string, v *view) {
 	b, err := s.draw(name, v)
+	s.send(w, status, name, b, err)
+}
+
+// send answers with a page draw made, or with why it could not.
+func (s *server) send(w http.ResponseWriter, status int, name string, b *pageBuffer, err error) {
 	if errors.Is(err, errLongPage) {
 		http.Error(w, "this page is too long to show; the same content is served under /api/", http.StatusInternalServerError)
 		return

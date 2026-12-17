@@ -253,15 +253,17 @@ func (s *server) showRequest(w http.ResponseWriter, r *request, ws *standalone.W
 		}
 	}
 	page := &view{Title: v.Title, CSRF: r.sess.csrf, Data: v}
-	if _, err := s.draw("request", page); errors.Is(err, errLongPage) {
+	b, err := s.draw("request", page)
+	if errors.Is(err, errLongPage) {
 		// A body of empty cells is short as stored and long as a page. The
 		// request can still be answered, in JSON, its body read as stored.
 		v.Long, v.Blocks, v.Cites = true, nil, nil
 		if v.Form != nil {
 			v.Form = &answerForm{Schema: v.Form.Schema, Text: v.Form.Text, Raw: true, Only: true}
 		}
+		b, err = s.draw("request", page)
 	}
-	s.render(w, status, "request", page)
+	s.send(w, status, "request", b, err)
 }
 
 // drawBody makes the views of a request's blocks. Everything in them is an

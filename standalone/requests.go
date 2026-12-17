@@ -47,6 +47,13 @@ type OpenRequestPage struct {
 // as the trigger ID.
 type requestKey struct{ instance, id string }
 
+// looking is what a look in progress must allow for: the requests answered
+// meanwhile, and whether one's answer became uncertain.
+type looking struct {
+	answered map[requestKey]bool
+	unsure   bool
+}
+
 // requestIndex is the app host's open requests, in memory and never stored
 // (ADR 0032, item 21): built from the records by the walk Run starts, and
 // kept by looking at each run again when its activation ends and dropping
@@ -59,9 +66,9 @@ type requestIndex struct {
 	active map[string]int
 	// unread are runs whose requests could not be read, to be read again.
 	unread map[string]bool
-	// gone are, for each run being looked at, its requests answered since
-	// the look began, which what it read may still call open.
-	gone map[string]map[requestKey]bool
+	// looking has what happened to a run since the look at it in progress
+	// began, which what that look read may not show.
+	looking map[string]*looking
 	// looks holds one look at a run at a time: what an older reading found
 	// must not replace what a newer one did.
 	looks  instanceLocks
@@ -70,7 +77,7 @@ type requestIndex struct {
 }
 
 func newRequestIndex() *requestIndex {
-	return &requestIndex{open: map[string]map[string]OpenRequest{}, active: map[string]int{}, unread: map[string]bool{}, gone: map[string]map[requestKey]bool{}}
+	return &requestIndex{open: map[string]map[string]OpenRequest{}, active: map[string]int{}, unread: map[string]bool{}, looking: map[string]*looking{}}
 }
 
 // answered drops a request whose run now exists: one of that instance, as
@@ -83,8 +90,8 @@ func (x *requestIndex) answered(instance, id string) {
 	x.mu.Lock()
 	defer x.mu.Unlock()
 	run := runOfRequest(id)
-	if gone, looking := x.gone[run]; looking {
-		gone[requestKey{instance, id}] = true
+	if l := x.looking[run]; l != nil {
+		l.answered[requestKey{instance, id}] = true
 	}
 	if x.open[run][id].Instance != instance {
 		return
@@ -107,7 +114,11 @@ func (x *requestIndex) unsure(id string) {
 	// of a request's, and name a run there never was.
 	run := runOfRequest(id)
 	_, known := x.open[run][id]
-	if _, looking := x.gone[run]; known || looking {
+	l := x.looking[run]
+	if l != nil {
+		l.unsure = true
+	}
+	if known || l != nil {
 		x.unread[run] = true
 	}
 }
@@ -172,27 +183,30 @@ func (h *host) look(ctx context.Context, run string) {
 // run's turn.
 func (h *host) reconcile(ctx context.Context, run string) error {
 	x := h.requests
-	gone := map[requestKey]bool{}
+	l := &looking{answered: map[requestKey]bool{}}
 	x.mu.Lock()
-	x.gone[run] = gone
-	delete(x.unread, run) // marked again if this fails, or by unsure meanwhile
+	x.looking[run] = l
 	x.mu.Unlock()
 	open, err := h.openRequestsOf(ctx, run)
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	delete(x.gone, run)
+	delete(x.looking, run)
 	if err != nil {
 		return err
 	}
 	now := map[string]OpenRequest{}
 	for i := range open {
-		if !gone[requestKey{open[i].Instance, open[i].ID}] {
+		if !l.answered[requestKey{open[i].Instance, open[i].ID}] {
 			now[open[i].ID] = open[i]
 		}
 	}
 	delete(x.open, run)
 	if len(now) > 0 {
 		x.open[run] = now
+	}
+	// Only now: until these are in, the list is not complete.
+	if !l.unsure {
+		delete(x.unread, run)
 	}
 	return nil
 }

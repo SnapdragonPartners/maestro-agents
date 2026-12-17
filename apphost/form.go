@@ -12,8 +12,6 @@ import (
 	"strings"
 	"unicode"
 
-	"golang.org/x/text/unicode/norm"
-
 	"github.com/SnapdragonPartners/maestro-agents/blocks"
 )
 
@@ -43,7 +41,9 @@ const (
 type answerForm struct {
 	// Rows are the controls of tables answered row by row, by table and
 	// row ID; Controls are the rest.
-	Rows         map[string]map[string][]*control
+	Rows map[string]map[string][]*control
+	// Text is the JSON typed, or what was entered in the controls as JSON,
+	// for when they cannot be shown again.
 	Schema, Text string
 	Controls     []*control
 	objects      []object
@@ -74,9 +74,10 @@ type control struct {
 }
 
 type option struct {
-	Label  string
-	value  json.RawMessage
-	Chosen bool
+	// Code is a string's exact characters, for one that is not all ASCII.
+	Label, Code string
+	value       json.RawMessage
+	Chosen      bool
 }
 
 // EmptyField is the field of the control's send-as-empty box.
@@ -326,8 +327,9 @@ func (b *formBuilder) scalar(n *node, path []string, name string, required bool)
 	return c, true
 }
 
-// scalarLabel shows a value to choose: a string as it is if all of it can
-// be seen, and anything else as JSON, whose quotes say it is a string.
+// scalarLabel shows a value to choose: a string as it is if its spaces can
+// be counted and its characters seen, and anything else as JSON, whose
+// quotes say it is a string.
 func scalarLabel(v json.RawMessage) (string, bool) {
 	v = bytes.TrimSpace(v)
 	if len(v) == 0 || v[0] == '{' || v[0] == '[' {
@@ -341,7 +343,7 @@ func scalarLabel(v json.RawMessage) (string, bool) {
 		return "", false
 	}
 	if s == "" || strings.Join(strings.Fields(s), " ") != s || strings.ContainsFunc(s, func(r rune) bool { return !unicode.IsPrint(r) }) {
-		return strconv.QuoteToGraphic(s), true
+		return strconv.QuoteToASCII(s), true
 	}
 	return s, true
 }
@@ -349,23 +351,31 @@ func scalarLabel(v json.RawMessage) (string, bool) {
 // noAnswer is the choice of a choice that may be left out.
 const noAnswer = "No answer"
 
-// tellApart quotes every string of a choice if any two of its options
-// would look alike, such as "1" and 1, or one like noAnswer: the person
-// must see which they send. Quoted in ASCII, with every other character
-// by its code, two different values never look alike.
+// tellApart makes options that send different values look different, so the
+// person sees which they send. Two ASCII labels alike, such as "1" and 1,
+// or one like noAnswer, have every string of the choice quoted. Beyond
+// ASCII, letters can be drawn alike, or not drawn at all, in more ways than
+// a rule here could list: a string that is not all ASCII always shows its
+// exact characters beside it.
 func (c *control) tellApart() {
 	seen := map[string]bool{noAnswer: !c.Must()}
 	alike := false
 	for i := range c.Options {
-		// One letter can be spelled in several ways that are drawn alike.
-		look := norm.NFKC.String(c.Options[i].Label)
-		alike = alike || seen[look]
-		seen[look] = true
+		alike = alike || seen[c.Options[i].Label]
+		seen[c.Options[i].Label] = true
 	}
 	for i := range c.Options {
+		o := &c.Options[i]
 		var s string
-		if v := bytes.TrimSpace(c.Options[i].value); alike && v[0] == '"' && json.Unmarshal(v, &s) == nil {
-			c.Options[i].Label = strconv.QuoteToASCII(s)
+		if v := bytes.TrimSpace(o.value); v[0] != '"' || json.Unmarshal(v, &s) != nil {
+			continue
+		}
+		exact := strconv.QuoteToASCII(s)
+		if alike {
+			o.Label = exact
+		}
+		if o.Label != exact && strings.ContainsFunc(s, func(r rune) bool { return r > unicode.MaxASCII }) {
+			o.Code = exact
 		}
 	}
 }
@@ -415,10 +425,17 @@ func (f *answerForm) read(form url.Values) (json.RawMessage, error) {
 	given := f.given(all, form)
 	errs := make([]error, 0, len(all))
 	values := make([]json.RawMessage, len(all))
+	draft := make([]json.RawMessage, len(all))
 	for i, c := range all {
 		v, err := c.read(form, c.Required && (len(c.path) == 0 || given[pathKey(c.path[:len(c.path)-1])]))
-		values[i] = v
+		values[i], draft[i] = v, v
+		if err != nil && c.Text != "" {
+			draft[i], _ = json.Marshal(c.Text)
+		}
 		errs = append(errs, err)
+	}
+	if text, derr := f.build(all, draft, given); derr == nil {
+		f.Text = string(text)
 	}
 	if err := errors.Join(errs...); err != nil {
 		return nil, err //nolint:wrapcheck // each is the form's own

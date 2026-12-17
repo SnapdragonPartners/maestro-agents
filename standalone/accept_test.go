@@ -488,6 +488,13 @@ func TestLooksOfOneRunTakeTurns(t *testing.T) {
 	var wg sync.WaitGroup
 	wg.Go(func() { ws.h.look(ctx, run) })
 	<-ps.reading
+	// Nor is the list complete while a run that could not be read is read.
+	ws.h.requests.mu.Lock()
+	ws.h.requests.walked, ws.h.requests.unread[run] = true, true
+	ws.h.requests.mu.Unlock()
+	if page, err := ws.OpenRequests(ctx, "", 0); err != nil || page.Complete {
+		t.Errorf("with a retry in progress = %+v, %v", page, err)
+	}
 	wg.Go(func() { ws.h.look(ctx, run) })
 	time.Sleep(20 * time.Millisecond)
 	close(ps.resume)

@@ -80,17 +80,20 @@ func TestAnswerFormSchemas(t *testing.T) {
 // Choices that send different values never look alike.
 func TestChoicesLookDifferent(t *testing.T) {
 	for schema, want := range map[string]string{
-		`{"enum":["1",1,"a","a ","null",null,"b"]}`:                       `"1" | 1 | "a" | "a " | "null" | null | "b"`,
-		`{"enum":["1",1,"\"1\""]}`:                                        `"1" | 1 | "\"1\""`,
-		`{"enum":["Caf\u00e9","Cafe\u0301","x"]}`:                         `"Caf\u00e9" | "Cafe\u0301" | "x"`,
-		`{"enum":["Caf\u00e9","Th\u00e9"]}`:                               "Caf\u00e9 | Th\u00e9",
-		`{"enum":["a","b c",2]}`:                                          `a | b c | 2`,
-		`{"type":"object","properties":{"x":{"enum":["No answer","x"]}}}`: `"No answer" | "x"`,
+		`{"enum":["1",1,"a","a ","null",null,"b"]}`:                              `"1" | 1 | "a" | "a " | "null" | null | "b"`,
+		`{"enum":["1",1,"\"1\""]}`:                                               `"1" | 1 | "\"1\""`,
+		`{"enum":["Caf\u00e9","Cafe\u0301","Agree","Agree\u034f","\u0410gree"]}`: "Caf\u00e9" + `("Caf\u00e9") | ` + "Cafe\u0301" + `("Cafe\u0301") | Agree | ` + "Agree\u034f" + `("Agree\u034f") | ` + "\u0410gree" + `("\u0410gree")`,
+		`{"enum":["a","b c",2]}`:                                                 `a | b c | 2`,
+		`{"type":"object","properties":{"x":{"enum":["No answer","x"]}}}`:        `"No answer" | "x"`,
 	} {
 		f := newAnswerForm(json.RawMessage(schema), nil, false)
 		var got []string
 		for _, o := range f.Controls[0].Options {
-			got = append(got, o.Label)
+			label := o.Label
+			if o.Code != "" {
+				label += "(" + o.Code + ")"
+			}
+			got = append(got, label)
 		}
 		if strings.Join(got, " | ") != want {
 			t.Errorf("%s: labels = %v, want %s", schema, got, want)
@@ -101,5 +104,17 @@ func TestChoicesLookDifferent(t *testing.T) {
 	f := newAnswerForm(json.RawMessage(`{"properties":{"t":{"properties":{"a":{"type":"object","required":["ok"],"properties":{"ok":{"type":"boolean"},"n":{"type":"number"}}}}}}}`), body, false)
 	if _, err := f.read(url.Values{"v3": {"2"}}); err == nil || !strings.Contains(err.Error(), `"ok"`) {
 		t.Errorf("a row half filled in = %v", err)
+	}
+}
+
+// What was entered is kept as JSON too, mistakes and all, for a page that
+// cannot show the controls again.
+func TestFormKeepsADraft(t *testing.T) {
+	f := newAnswerForm(json.RawMessage(`{"type":"object","required":["v"],"properties":{"v":{"enum":["a","b"]},"n":{"type":"number"},"s":{"type":"string"}}}`), nil, false)
+	if _, err := f.read(url.Values{"v3": {"1,2"}, "v4": {"typed"}}); err == nil {
+		t.Fatal("mistakes were taken")
+	}
+	if f.Text != `{"n":"1,2","s":"typed"}` {
+		t.Fatalf("the draft = %s", f.Text)
 	}
 }
