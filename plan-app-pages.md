@@ -14,9 +14,10 @@ every title, prompt, block, file name and artifact is **untrusted
 content**. A bundle's renderer is linked code in the same process and is
 trusted as the rest of the program is.
 
-**Pending the human operator:** the operator's name is asked for where an
-answer is given, not "before anything else" as ADR 0022 item 7 has it
-(section 5). The rest of the plan does not depend on it.
+**Decided by the human operator (2026-12-17):** the operator's name is
+asked for where an answer is given, not "before anything else" as ADR 0022
+item 7 has it (section 5). Stopping a run from a page is not in this PR,
+but must be in before the release.
 
 ## Codex round 1 dispositions
 
@@ -407,6 +408,6 @@ parameters and the JSON; pages and forms; downloads; renderers; docs
 (contract.md sections 4 to 6, CLAUDE.md, ADR as-built). Then the pages
 checked in a real browser with a demo bundle.
 
-**Not in this PR:** stopping a run from a page (the store supports it; no
-ADR item asks for it here), an index for the run list, inline PDF views,
+**Not in this PR:** stopping a run from a page (the store supports it; its
+own PR after this one, required before the release), an index for the run list, inline PDF views,
 #33, #34, #65.

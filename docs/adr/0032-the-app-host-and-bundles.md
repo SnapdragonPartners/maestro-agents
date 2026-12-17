@@ -593,6 +593,10 @@ multi-user deployment does not use it.
     as ADR 0022 item 7 has it: reading needs no name, and the app's
     sign-in link opens a new session each time.
 
+**Required before the release, after PR B2:** stopping a run from its
+page (a human operator's decision, 2026-12-17), over the cancel request
+of ADR 0024 item 6.
+
 ### Amendments
 
 - **ADR 0024, item 14:** the bundle is `bundle.Bundle` with `Agents`
