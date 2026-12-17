@@ -126,11 +126,17 @@ func (p *AppProgram) Setup() (SetupOptions, error) {
 	return o, nil
 }
 
+// foldingAccent is the one combining mark that case folding makes a
+// letter: what the marks beside it then belong to depends on the order a
+// volume normalizes and folds in.
+const foldingAccent = '\u0345'
+
 // folderSkeleton is the same for any two names a volume may take for one,
 // whatever it ignores of case, of how an accented letter is spelled, and
 // of characters that do not show: a name's ASCII characters, lowercase,
 // without the letters accents follow. Names that only look alike share it
-// too, which costs a longer folder name and no more.
+// too, which costs a longer folder name and no more. It does not hold for
+// a name with foldingAccent, which setup does not use.
 func folderSkeleton(name string) string {
 	out := make([]byte, 0, len(name))
 	marked := true // whether the last letter is gone already, or there is none
@@ -139,9 +145,6 @@ func folderSkeleton(name string) string {
 		switch {
 		case unicode.In(r, unicode.Cf, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector):
 			// Not there, to a volume that ignores it.
-		case r == '\u0345':
-			// The one accent that folds to a letter, a Greek one: it
-			// takes nothing from the letter before it.
 		case unicode.Is(unicode.M, r):
 			if !marked {
 				out, marked = out[:len(out)-1], true
@@ -199,7 +202,8 @@ func asciiFold(r rune) string {
 // and valid of the title with its name, its name, and its name numbered.
 func setupFolder(title, name string, taken []SetupAgent) string {
 	free := func(folder string) bool {
-		return bundle.ValidFolderName(folder) == nil &&
+		return bundle.ValidFolderName(folder) == nil && !strings.ContainsRune(folder, foldingAccent) &&
+			folderSkeleton(folder) != workspaceHidden && // the host's own folder
 			!slices.ContainsFunc(taken, func(a SetupAgent) bool {
 				return strings.EqualFold(a.DisplayName, folder) || folderSkeleton(a.DisplayName) == folderSkeleton(folder)
 			})

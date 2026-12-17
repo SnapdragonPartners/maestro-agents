@@ -360,6 +360,15 @@ func (ws *Workspace) layout(r *resolved, b *bindings, link func(*os.Root, string
 // directories, never links; Inbox and Outputs different; Outputs cleared
 // of an interrupted link probe's file. It returns the agent's folder's information.
 func prepareFolders(w *os.Root, display string) (fs.FileInfo, error) {
+	// Before anything is made in it: a volume may take a name that is not
+	// the control folder's for its own.
+	hidden, herr := w.Lstat(workspaceHidden)
+	if herr != nil {
+		return nil, fmt.Errorf("check %s: %w", workspaceHidden, herr)
+	}
+	if fi, err := w.Lstat(display); err == nil && os.SameFile(fi, hidden) {
+		return nil, fmt.Errorf("its folder %q is, on this volume, the host's own %s", display, workspaceHidden)
+	}
 	inbox, outbox := path.Join(display, inboxFolder), path.Join(display, outputsFolder)
 	for _, d := range []string{display, inbox, outbox} {
 		if err := ensureDir(w, d); err != nil {

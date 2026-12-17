@@ -407,7 +407,9 @@ func TestSetupFolders(t *testing.T) {
 		{"Dashe\u0301", "d2", "Dashe\u0301 (d2)"}, // case and spelling together
 		{"Stra\u00dfe", "s1", "Stra\u00dfe"},
 		{"STRASSE", "s2", "STRASSE (s2)"},
-		{"So\u200dft", "z1", "So\u200dft"}, // a character that does not show
+		{"A\u0345\u0301", "g1", "g1"},                                 // an accent that folds to a letter: not used
+		{"\u200d.maestro-agents", "h1", "\u200d.maestro-agents (h1)"}, // the host's own folder, to some volumes
+		{"So\u200dft", "z1", "So\u200dft"},                            // a character that does not show
 		{"Soft", "z2", "Soft (z2)"},
 	} {
 		got := setupFolder(a.title, a.name, taken)
@@ -438,5 +440,26 @@ func TestSetupConfigurationSize(t *testing.T) {
 	agents := []SetupAgent{{Type: strings.Repeat("t", maxConfigBytes), Name: "x", DisplayName: "x"}}
 	if _, _, err := in.config(agents, f.secrets); err == nil || !strings.Contains(err.Error(), "over") {
 		t.Fatalf("config = %v", err)
+	}
+}
+
+// An agent's folder is never the host's own, however its name reaches it,
+// and nothing is made there.
+func TestAgentFolderIsNotTheHosts(t *testing.T) {
+	dir := t.TempDir()
+	w, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = w.Close() }()
+	if err := w.Mkdir(workspaceHidden, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// The name itself stands in for one a volume takes for it.
+	if _, err := prepareFolders(w, workspaceHidden); err == nil || !strings.Contains(err.Error(), "the host's own") {
+		t.Fatalf("prepareFolders = %v", err)
+	}
+	if left, _ := os.ReadDir(filepath.Join(dir, workspaceHidden)); len(left) != 0 {
+		t.Fatalf("made %v", left)
 	}
 }
