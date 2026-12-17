@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"unicode/utf8"
 
 	"github.com/SnapdragonPartners/maestro-agents/standalone"
@@ -56,6 +57,8 @@ const (
 // handler, so none exists without a policy.
 type route struct {
 	get, post handler
+	// mount is a bundle's renderer's: every method, and every path under it.
+	mount handler
 	// form is what a page's POST body must hold, beside its CSRF token.
 	form formSpec
 	// body bounds the request's body: maxBody for zero.
@@ -82,8 +85,11 @@ type server struct {
 	h      *process
 	pages  *template.Template
 	routes map[string]route
-	hosts  []string
+	// mounts are the bundles' renderers, by bundle, once there is a
+	// workspace.
+	mounts atomic.Pointer[map[string]*renderer]
 	token  string
+	hosts  []string
 	// options are what setup offers, in a process that started in setup.
 	options  standalone.SetupOptions
 	sessions sessions
@@ -111,6 +117,7 @@ func newServer(h *process, token, addr string) (*server, error) {
 	s.routes = map[string]route{
 		"/healthz":          {policy: policyPublic, get: s.healthz},
 		"/static/style.css": {policy: policyPublic, get: s.style},
+		mountPath:           {policy: policyPage, mount: s.renderBundle, body: maxAnswerBody},
 		// A sign-in opens a session, so a HEAD must not.
 		"/auth/session": {policy: policyPublic, get: s.signIn, noHead: true},
 		"/":             {policy: policyPage, get: s.home},
@@ -191,8 +198,14 @@ func (s *server) route(path string) (route, map[string]string, bool) {
 	if rt, ok := s.routes[path]; ok {
 		return rt, nil, true
 	}
+	if name, ok := mounted(path); ok {
+		return s.routes[mountPath], map[string]string{"bundle": name}, true
+	}
 	segs := strings.Split(path, "/")
 	for pattern, rt := range s.routes {
+		if rt.mount != nil {
+			continue // matched above, or refused
+		}
 		if ids, ok := matchPath(strings.Split(pattern, "/"), segs); ok {
 			return rt, ids, true
 		}
@@ -240,6 +253,11 @@ func idSegment(s string) bool {
 
 func (rt *route) forMethod(m string) handler {
 	switch {
+	case rt.mount != nil:
+		if slices.Contains(mountMethods(), m) {
+			return rt.mount
+		}
+		return nil
 	case m == http.MethodGet, m == http.MethodHead && !rt.noHead:
 		return rt.get
 	case m == http.MethodPost:
@@ -248,7 +266,17 @@ func (rt *route) forMethod(m string) handler {
 	return nil
 }
 
+// mountMethods are the methods a renderer may be asked.
+func mountMethods() []string {
+	return []string{http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete}
+}
+
+func unsafeMethod(m string) bool { return m != http.MethodGet && m != http.MethodHead }
+
 func (rt *route) allow() string {
+	if rt.mount != nil {
+		return strings.Join(mountMethods(), ", ")
+	}
 	var m []string
 	if rt.get != nil {
 		m = append(m, http.MethodGet)
@@ -264,7 +292,7 @@ func (rt *route) allow() string {
 
 // check applies a route's policy.
 func (s *server) check(rt *route, r *request) error {
-	unsafe := r.Method != http.MethodGet && r.Method != http.MethodHead
+	unsafe := unsafeMethod(r.Method)
 	switch rt.policy {
 	case policyPublic:
 		if unsafe {
@@ -312,6 +340,13 @@ func (rt *route) checkUnsafe(r *request) error {
 			return &refusal{"missing or wrong X-CSRF-Token", http.StatusForbidden}
 		}
 		return nil
+	}
+	if rt.mount != nil {
+		t, err := formToken(r.Request)
+		if err == nil && !same(t, r.sess.csrf) {
+			err = &refusal{"the form has expired: reload the page", http.StatusForbidden}
+		}
+		return err
 	}
 	var err error
 	if r.form, err = rt.form.read(r.Request); err != nil {
@@ -489,14 +524,24 @@ type agentView struct {
 	standalone.AgentInfo
 	Inbox   string `json:"inbox"`
 	Outputs string `json:"outputs"`
+	// Pages is the path of its bundle's own pages, if it has any.
+	Pages string `json:"pages,omitempty"`
 }
 
 func (s *server) agents(ws *standalone.Workspace) []agentView {
 	infos := ws.Agents()
+	var mounts map[string]*renderer
+	if m := s.mounts.Load(); m != nil {
+		mounts = *m
+	}
 	out := make([]agentView, 0, len(infos))
 	for _, a := range infos {
 		dir := filepath.Join(s.h.dir, a.DisplayName)
-		out = append(out, agentView{AgentInfo: a, Inbox: filepath.Join(dir, "Inbox"), Outputs: filepath.Join(dir, "Outputs")})
+		v := agentView{AgentInfo: a, Inbox: filepath.Join(dir, "Inbox"), Outputs: filepath.Join(dir, "Outputs")}
+		if mounts[a.Bundle] != nil {
+			v.Pages = "/agents/" + a.Bundle + "/"
+		}
+		out = append(out, v)
 	}
 	return out
 }

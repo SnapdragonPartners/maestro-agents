@@ -45,9 +45,10 @@ package, `Host.Respond`, ADR 0030), and input sources (`agent.Input`,
 `ActivationInput.Inputs`, `Env.OpenInput`, `StageInput`, ADR 0031),
 and bundles and the multi-agent app host in process (`bundle`,
 `standalone.OpenWorkspace`, ADR 0032, #32 PR A), and its process
-(`apphost.Main`, `standalone.SetupWorkspace`, #32 PR B1). Next is the app host's
-generic pages and renderers (#32 PR B2). After it,
-the external contract's remaining gaps are
+(`apphost.Main`, `standalone.SetupWorkspace`, #32 PR B1), and its
+pages, `/api/` routes and bundle renderers (#32 PR B2). Required before
+the next release: stopping a run from its page, and #65. After them, the
+external contract's remaining gaps are
 schedule triggers (#33), the in-run wait with headless hosts (#34) and
 holding a tool call for approval (TOOL-4, the policy's `pending`
 verdict). Pluggable execution environments are #56, and a small example
@@ -266,9 +267,8 @@ Load-bearing decisions so far:
   owners), which the standalone host passes; and requests and
   responses (built, ADR 0030, below); and an agent module's `Bundle` and
   the app process contract (built, ADR 0032, below); plus planned gaps,
-  each its own issue: the app host's request and run pages and the
-  bundles' renderers (#32 PR B2); schedule triggers (MODE-4, #33); and the
-  in-run wait with headless hosts (STM-8, #34)
+  each its own issue: schedule triggers (MODE-4, #33); and the in-run
+  wait with headless hosts (STM-8, #34)
 - MCP-served tools (TOOL-6, ADR 0025, Proposed): an agent type grants a
   served tool with `agent.ServedTool[D](source, name, effect, contract)`
   beside its own (its effect and contract the type's, never the
@@ -463,11 +463,11 @@ Load-bearing decisions so far:
   is not its run's instance, and its payloads keep the deprecated `FileTrigger` fields
   until agents move; `regularfile.ErrNotRegular` tells a non-regular
   file apart
-- The app host and bundles (ADR 0032, Proposed; PRs A and B1 built,
-  the request and run pages and renderers are PR B2): an agent module
+- The app host and bundles (ADR 0032, Proposed): an agent module
   exports a `bundle.Bundle` (`Name` `[a-z0-9-]` up to 32 bytes,
   `Version`, `Agents` each a type with optional `Title` and default
-  `Config`, `Handlers`; `bundle` imports only `agent`); the app host is
+  `Config`, `Handlers`, optional `Renderer`; `bundle` imports only
+  `agent` and `store`); the app host is
   a second host in `standalone` beside ADR 0017's (one core, ADR 0017's
   host the case of one unnamed agent): `OpenWorkspace(ctx, AppProgram,
   dir, stderr)` reads `<ws>/.maestro-agents/config.json` strictly
@@ -517,6 +517,28 @@ Load-bearing decisions so far:
   no error or log holds the key. Accepted limit: cookies cross ports, so
   another local user's server could receive one; the app host is for a
   person's own computer
+- The app host's pages (ADR 0032 items 2, 16 and 19 to 22, Proposed, PR
+  B2): an answer goes through one function, `process.answer`, whatever
+  page, route or renderer took it: admitted only while running and not
+  told to stop, joined by the stop, an operator's name required under a
+  session; `Workspace.Accept` records it as the handler's run with one
+  `CreateRun` and no queued trigger (acceptance is the run's existence;
+  `ErrUnknownOutcome` when the store cannot say) and the watch, woken by
+  every lock released but its own, runs it; open requests are an
+  in-memory index (a walk at `Run`, a look as each activation ends, an
+  entry dropped as its answer's run is made, active runs read live);
+  runs across instances come from the optional `store.RunLister`, and
+  records are read entry by entry through the optional
+  `store.RecordScanner` (memory and file stores), so no page or status
+  holds a record whole; what agents wrote is untrusted: escaped by
+  `html/template`, pages bounded (16 MiB), artifacts only ever downloads
+  whose last chunk waits for verification; the form is drawn from the
+  response schema (positions as field names, nothing preselected, raw
+  JSON for what it cannot express) and `agent.CheckResponse` is the only
+  judge; a renderer is mounted at `/agents/<bundle>/` behind the same
+  checks, without the session's credentials, answering only from a
+  checked unsafe request it is handling, its response headers enforced
+  by `guardedWriter`
 
 ### Related repositories
 
@@ -589,9 +611,9 @@ them and does not pin or bump them independently.
 doc.go               # Root package `agents`: package documentation
 agent/               # Agent types, registry, manifests, run controller, model states, budgets, wrap-up, namespaces, skills, templates, the model client, record entries, telemetry, logging, credentials, served tools, run status, published artifacts, requests and responses, input sources (ADR 0007-0014, 0016, 0024, 0025, 0029-0031)
 blocks/              # The display-block vocabulary a request's body is drawn from, version 1 (ADR 0030); public, no module dependencies
-bundle/              # What an agent module exports for the app host: Bundle, Agent, Check, Register, ValidFolderName (ADR 0032); imports only agent
+bundle/              # What an agent module exports for the app host: Bundle, Agent, Check, Register, ValidFolderName, RendererEnv (ADR 0032); imports only agent and store
 standalone/          # The standalone host: config, triggers, scheduler, credentials, telemetry sinks, signals (ADR 0017); in process (ADR 0020); submitted runs (ADR 0021); in-process watch (ADR 0022); responses (ADR 0030); file input sources (ADR 0031); the app host: workspace config, bindings, Outputs copy, first-run setup (ADR 0032)
-apphost/             # The app host's process: Main, the ready line, sessions and request checks, healthz, the setup and home pages (ADR 0032)
+apphost/             # The app host's process: Main, the ready line, sessions and request checks, healthz, setup, the run and request pages and /api/ routes, downloads, bundle renderers (ADR 0032)
 scoring/             # The scoring harness (TEST-4): run inputs, compare with an answer key, report (ADR 0020)
 agent/agenttest/     # Stand-ins for the runtime's host seams in tests: a scripted tool source (ADR 0025)
 mcptools/            # Nested module (own go.mod, tags mcptools/vX.Y.Z): the MCP adapter, an agent.ToolSource over maestro-llms/mcp (ADR 0025, item 8)

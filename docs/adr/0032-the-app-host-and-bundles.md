@@ -567,6 +567,8 @@ multi-user deployment does not use it.
     `GET /api/runs/{id}`, and never pages. The interface also lists every
     run's ID at once, reading no record, for item 21's index, and a
     second one reads a record entry by entry, never holding it whole.
+    As built: `store.RunLister` (`RunsByPrefix`, which also filters by
+    agent type, and `RunIDs`) and `store.RecordScanner` (`ScanEntries`).
 20. **An answer from a page is accepted once its run is recorded.**
     `Host.Respond` runs the handler to its end, which an HTTP request
     must not wait for. The app host's server makes the handler's run,

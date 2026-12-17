@@ -45,7 +45,7 @@ func (s *server) home(w http.ResponseWriter, r *request) {
 		s.failPage(w, err)
 		return
 	}
-	for _, a := range s.agents(ws) {
+	for _, a := range s.agents(ws) { //nolint:gocritic // rangeValCopy: a few agents
 		page, err := s.runs(ws, r, url.Values{"agent": {a.Name}, "limit": {strconv.Itoa(homeRuns)}})
 		if err != nil {
 			s.failPage(w, err)

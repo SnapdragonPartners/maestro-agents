@@ -60,6 +60,8 @@
 // named for it (<agent>.sha256-<hex>) and run under its namespace and
 // configuration, its publications are copied into its Outputs, and
 // Workspace.Submit and Workspace.Respond run handlers on its instances.
+// Workspace.Accept records an answer for Run to act on, for a caller that
+// cannot wait, and OpenRequests, Runs, Status and Request read what there is.
 // One admission of concurrency slots caps every agent's activations
 // together. Both hosts share one core; ADR 0017's host is the case of one
 // unnamed agent. Package apphost is the process that serves it.

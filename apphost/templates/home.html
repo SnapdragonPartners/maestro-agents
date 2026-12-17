@@ -6,7 +6,8 @@
 {{end}}{{template "incomplete" .Complete}}{{end}}</section>
 {{range .Data.Agents}}<section>
 <h2>{{.DisplayName}}</h2>
-<p>Drop a file into the inbox and the agent starts work. What it makes appears in the outputs folder.</p>
+{{with .Pages}}<p><a href="{{.}}">Open its own pages</a></p>
+{{end}}<p>Drop a file into the inbox and the agent starts work. What it makes appears in the outputs folder.</p>
 <dl>
 <dt>Inbox</dt><dd><code>{{.Inbox}}</code></dd>
 <dt>Outputs</dt><dd><code>{{.Outputs}}</code></dd>

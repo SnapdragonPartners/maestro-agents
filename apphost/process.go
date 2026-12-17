@@ -110,6 +110,8 @@ func (h *process) url() string { return "http://" + h.ln.Addr().String() + "/" }
 // process's context. It reports false when the process is stopping or has
 // one already: the workspace stays the caller's to close.
 func (h *process) install(ws *standalone.Workspace) bool {
+	// Before the lock: it is the bundles' code.
+	mounts := h.srv.renderers(ws)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.state != stateSetup {
@@ -117,6 +119,7 @@ func (h *process) install(ws *standalone.Workspace) bool {
 	}
 	h.state = stateRunning
 	h.healthy.Store(time.Now().UnixNano()) // it just opened
+	h.srv.mounts.Store(&mounts)
 	h.ws.Store(ws)
 	h.work.Go(func() {
 		code, err := ws.Run(h.runCtx)

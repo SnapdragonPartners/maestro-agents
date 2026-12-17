@@ -124,8 +124,15 @@ type live struct {
 
 func newLive(t *testing.T) *live {
 	t.Helper()
+	return newLiveWith(t, nil)
+}
+
+// newLiveWith is newLive with a renderer for the agent's bundle.
+func newLiveWith(t *testing.T, renderer func(bundle.RendererEnv) http.Handler) *live {
+	t.Helper()
 	s := newTestServer(t)
 	p := askProgram()
+	p.Bundles[0].Renderer = renderer
 	s.h.program, s.h.writeTimeout = &p, writeTimeout
 	if err := os.MkdirAll(filepath.Join(s.h.dir, ".maestro-agents"), 0o700); err != nil {
 		t.Fatal(err)

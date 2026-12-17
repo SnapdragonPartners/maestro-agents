@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -80,7 +81,7 @@ func ask(s *server, method, target, body string, opts ...reqOption) *httptest.Re
 func TestEveryRoutesChecks(t *testing.T) {
 	s := newTestServer(t)
 	for pattern, rt := range s.routes {
-		path := strings.NewReplacer("{run}", "a.run", "{request}", "a.run.1.0", "{digest}", strings.Repeat("0", 64)).Replace(pattern)
+		path := strings.NewReplacer("{run}", "a.run", "{request}", "a.run.1.0", "{digest}", strings.Repeat("0", 64), "{bundle}", "asks").Replace(pattern)
 		read := "GET"
 		if rt.get == nil {
 			read = "POST"
@@ -98,14 +99,22 @@ func TestEveryRoutesChecks(t *testing.T) {
 		for _, host := range []string{"", "evil.example", "evil.example:4321", "127.0.0.1", "127.0.0.1:1", "localhost"} {
 			want("host "+host, ask(s, read, path, "", cookie(c), func(r *http.Request) { r.Host = host }), http.StatusMisdirectedRequest)
 		}
-		for _, m := range []string{"PUT", "DELETE", "PATCH", "OPTIONS", "TRACE", "PROPFIND", "get"} {
+		for _, m := range []string{"PUT", "DELETE", "PATCH", "OPTIONS", "TRACE", "PROPFIND", "CONNECT", "get"} {
+			if rt.mount != nil && slices.Contains(mountMethods(), m) {
+				want(m+" without its token", ask(s, m, path, "", cookie(c)), http.StatusForbidden)
+				continue
+			}
 			want(m, ask(s, m, path, "", cookie(c)), http.StatusMethodNotAllowed)
 		}
-		want("a method override", ask(s, "PUT", path, "", cookie(c), header("X-Http-Method-Override", "GET")), http.StatusMethodNotAllowed)
-		if rt.get == nil {
+		if rt.mount != nil {
+			read = "GET"
+		} else {
+			want("a method override", ask(s, "PUT", path, "", cookie(c), header("X-Http-Method-Override", "GET")), http.StatusMethodNotAllowed)
+		}
+		if rt.get == nil && rt.mount == nil {
 			want("GET", ask(s, "GET", path, "", cookie(c)), http.StatusMethodNotAllowed)
 		}
-		if rt.post == nil {
+		if rt.post == nil && rt.mount == nil {
 			want("POST", ask(s, "POST", path, "", cookie(c)), http.StatusMethodNotAllowed)
 		}
 		if rt.policy == policyPublic {
@@ -132,7 +141,7 @@ func TestEveryRoutesChecks(t *testing.T) {
 		} else {
 			want("a bearer token", ask(s, read, path, "", header("Authorization", "Bearer "+testToken)), http.StatusUnauthorized)
 		}
-		if rt.post == nil {
+		if rt.post == nil && rt.mount == nil {
 			continue
 		}
 		form := url.Values{fieldCSRF: {csrf}}
