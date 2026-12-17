@@ -16,7 +16,7 @@ var (
 
 // RunsByPrefix implements store.RunLister. It reads the run records of
 // every instance with the prefix, one instance at a time, letting go of the
-// lock between them, and pages in memory as Runs does.
+// lock between them, and holds no more of them than a page.
 func (e *Engine) RunsByPrefix(ctx context.Context, prefix string, types []string, q store.RunQuery) ([]store.Run, bool, error) {
 	if prefix == "" {
 		return nil, false, fmt.Errorf("%w: empty instance prefix", store.ErrInvalid)
@@ -43,9 +43,9 @@ func (e *Engine) RunsByPrefix(ctx context.Context, prefix string, types []string
 	if err != nil {
 		return nil, false, err
 	}
+	best := &bestRuns{q: q, types: types, after: after, limit: limit, order: runOrder(q.Newest)}
 	// An ID is encoded byte by byte, so a prefix's encoding is a prefix.
 	enc := encode(prefix)
-	var runs []store.Run
 	for _, inst := range insts {
 		if !strings.HasPrefix(inst, enc) {
 			continue
@@ -53,17 +53,53 @@ func (e *Engine) RunsByPrefix(ctx context.Context, prefix string, types []string
 		if err = e.rlock(ctx); err != nil {
 			return nil, false, err
 		}
-		rs, rerr := e.instanceRuns(inst)
+		err = e.eachRun(inst, best.add)
 		e.mu.RUnlock()
-		if rerr != nil {
-			return nil, false, rerr
+		if err != nil {
+			return nil, false, err
 		}
-		runs = append(runs, rs...)
 	}
-	page, more := pageRuns(runs, after, q, limit, func(r *store.Run) bool {
-		return len(types) == 0 || slices.Contains(types, r.AgentType)
-	})
+	page, more := best.page()
 	return page, more, nil
+}
+
+// bestRuns picks a page from runs seen in any order. A run carries its
+// trigger's payload, so it holds at most twice what the page needs.
+type bestRuns struct {
+	order func(a, b store.Run) int
+	after *store.Run
+	types []string
+	runs  []store.Run
+	q     store.RunQuery
+	limit int
+}
+
+func (b *bestRuns) add(r *store.Run) {
+	if b.after != nil && b.order(*r, *b.after) <= 0 ||
+		len(b.q.Status) > 0 && !slices.Contains(b.q.Status, r.Status) ||
+		len(b.types) > 0 && !slices.Contains(b.types, r.AgentType) {
+		return
+	}
+	if b.runs = append(b.runs, *r); len(b.runs) >= 2*(b.limit+1) {
+		b.trim()
+	}
+}
+
+// trim keeps the page and one more, which says others follow it.
+func (b *bestRuns) trim() {
+	slices.SortFunc(b.runs, b.order)
+	if n := b.limit + 1; len(b.runs) > n {
+		clear(b.runs[n:])
+		b.runs = b.runs[:n]
+	}
+}
+
+func (b *bestRuns) page() ([]store.Run, bool) {
+	b.trim()
+	if len(b.runs) > b.limit {
+		return b.runs[:b.limit], true
+	}
+	return b.runs, false
 }
 
 // RunIDs implements store.RunLister.

@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/SnapdragonPartners/maestro-agents/standalone"
 )
@@ -381,6 +382,10 @@ func (f *formSpec) read(r *http.Request) (url.Values, error) {
 func (f *formSpec) check(form url.Values) error {
 	for name, values := range form {
 		once := name == fieldCSRF || slices.Contains(f.one, name) || f.prefix != "" && strings.HasPrefix(name, f.prefix)
+		// json.Marshal would replace what is not UTF-8 and change an answer.
+		if !utf8.ValidString(name) || slices.ContainsFunc(values, func(v string) bool { return !utf8.ValidString(v) }) {
+			return &refusal{"the form is not UTF-8", http.StatusBadRequest}
+		}
 		if !once && !slices.Contains(f.many, name) || once && len(values) != 1 {
 			return &refusal{"the form has an unknown or repeated field", http.StatusBadRequest}
 		}

@@ -69,3 +69,15 @@ func TestAnswerFormSchemas(t *testing.T) {
 		t.Fatal("what is not JSON was taken")
 	}
 }
+
+// Choices that send different values never look alike.
+func TestChoicesLookDifferent(t *testing.T) {
+	f := newAnswerForm(json.RawMessage(`{"enum":["1",1,"a","a ","null",null,"b"]}`), nil, false)
+	var got []string
+	for _, o := range f.Controls[0].Options {
+		got = append(got, o.Label)
+	}
+	if want := `"1" 1 a "a " "null" null b`; strings.Join(got, " ") != want {
+		t.Fatalf("labels = %v, want %s", got, want)
+	}
+}

@@ -180,25 +180,31 @@ func (e *Engine) Runs(ctx context.Context, instance string, q store.RunQuery) ([
 		}
 		after = &run
 	}
-	page, more := pageRuns(runs, after, q, limit, nil)
+	page, more := pageRuns(runs, after, q, limit)
 	return page, more, nil
 }
 
-// pageRuns sorts runs in the query's order and returns the page of at most
-// limit that follows the run after (nil for the first page), of the runs
-// with the query's statuses that keep, if given, keeps; and whether more
-// follow. The run after need not be among them.
-func pageRuns(runs []store.Run, after *store.Run, q store.RunQuery, limit int, keep func(*store.Run) bool) ([]store.Run, bool) {
-	order := func(a, b store.Run) int {
+// runOrder compares two runs by creation time and then ID, reversed for
+// newest first.
+func runOrder(newest bool) func(a, b store.Run) int {
+	return func(a, b store.Run) int {
 		c := a.CreatedAt.Compare(b.CreatedAt)
 		if c == 0 {
 			c = strings.Compare(a.ID, b.ID)
 		}
-		if q.Newest {
+		if newest {
 			return -c
 		}
 		return c
 	}
+}
+
+// pageRuns sorts runs in the query's order and returns the page of at most
+// limit that follows the run after (nil for the first page), of the runs
+// with the query's statuses, and whether more follow. The run after need
+// not be among them.
+func pageRuns(runs []store.Run, after *store.Run, q store.RunQuery, limit int) ([]store.Run, bool) {
+	order := runOrder(q.Newest)
 	slices.SortFunc(runs, order)
 	if after != nil {
 		i, found := slices.BinarySearchFunc(runs, *after, order)
@@ -209,7 +215,7 @@ func pageRuns(runs []store.Run, after *store.Run, q store.RunQuery, limit int, k
 	}
 	out := make([]store.Run, 0, min(limit, len(runs)))
 	for i := range runs {
-		if len(q.Status) > 0 && !slices.Contains(q.Status, runs[i].Status) || keep != nil && !keep(&runs[i]) {
+		if len(q.Status) > 0 && !slices.Contains(q.Status, runs[i].Status) {
 			continue
 		}
 		if len(out) == limit {
@@ -240,29 +246,36 @@ func runsLimit(q store.RunQuery) (int, error) {
 // instanceRuns reads every run of the instance through its run index. The
 // caller holds mu for reading.
 func (e *Engine) instanceRuns(inst string) ([]store.Run, error) {
+	var out []store.Run
+	err := e.eachRun(inst, func(r *store.Run) { out = append(out, *r) })
+	return out, err
+}
+
+// eachRun calls fn with every run of the instance, one at a time. The
+// caller holds mu for reading.
+func (e *Engine) eachRun(inst string, fn func(*store.Run)) error {
 	names, err := e.b.List(runIndexDir(inst))
 	if err != nil {
-		return nil, fmt.Errorf("store: list runs: %w", err)
+		return fmt.Errorf("store: list runs: %w", err)
 	}
-	out := make([]store.Run, 0, len(names))
 	for _, name := range names {
 		var idx runIndexFile
 		found, err := readJSON(e.b, runIndexDir(inst)+"/"+name, &idx)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if !found {
 			continue
 		}
 		run, ok, err := e.readRun(idx.Run)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if ok {
-			out = append(out, run)
+			fn(&run)
 		}
 	}
-	return out, nil
+	return nil
 }
 
 // Triggers implements store.Reader.

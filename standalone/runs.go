@@ -32,7 +32,9 @@ type RequestStatus struct {
 	// AnsweredBy is the run that acts on its answer, empty while it is open.
 	AnsweredBy string `json:"answered_by"`
 	agent.Request
-	// Answerable is false when the program no longer submits the handler.
+	// Answerable is false when nothing here can act on an answer: the
+	// program no longer submits the handler, or another type's run was
+	// submitted under the request's ID.
 	Answerable bool `json:"answerable"`
 }
 
@@ -104,14 +106,11 @@ func (ws *Workspace) Request(ctx context.Context, id string) (RequestStatus, err
 	if err != nil {
 		return RequestStatus{}, err
 	}
-	run, ok, err := ws.h.st.RunByTrigger(ctx, req.Instance, req.ID)
-	if err != nil {
-		return RequestStatus{}, fmt.Errorf("standalone: read request %q: %w", id, err)
+	by, _, err := ws.h.acceptedRun(ctx, &req)
+	taken := errors.Is(err, ErrInvalid)
+	if err != nil && !taken {
+		return RequestStatus{}, err
 	}
 	a, _ := ws.h.agentOf(req.Instance)
-	out := RequestStatus{Request: req, Agent: a.name, Answerable: ws.h.submitted[req.Handler]}
-	if ok {
-		out.AnsweredBy = run.ID
-	}
-	return out, nil
+	return RequestStatus{Request: req, Agent: a.name, AnsweredBy: by.Run, Answerable: ws.h.submitted[req.Handler] && !taken}, nil
 }

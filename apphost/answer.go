@@ -36,7 +36,7 @@ var (
 // admitted, so an answer is refused, or its run is durable. It settles the
 // operator's name: the one given, else the session's, which a session must
 // have and a bearer token (no session) need not. The name is kept for the
-// session once an answer under it is accepted.
+// session once an answer under it is recorded.
 func (h *process) answer(ctx context.Context, sess *session, a standalone.Answer) (standalone.Accepted, error) {
 	a.Operator = strings.TrimSpace(a.Operator)
 	if a.Operator == "" {
@@ -57,7 +57,7 @@ func (h *process) answer(ctx context.Context, sess *session, a standalone.Answer
 	}
 	defer h.answers.Done()
 	acc, err := ws.Accept(ctx, a)
-	if err == nil && sess != nil {
+	if err == nil && acc.Created && sess != nil {
 		h.srv.sessions.setOperator(sess, a.Operator)
 	}
 	return acc, err //nolint:wrapcheck // failure maps it

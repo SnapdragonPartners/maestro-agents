@@ -152,7 +152,17 @@ func (l *live) get(path string) *httptest.ResponseRecorder {
 
 func (l *live) post(path string, form url.Values) *httptest.ResponseRecorder {
 	form.Set(fieldCSRF, l.csrf)
-	return ask(l.s, "POST", path, form.Encode(), cookie(l.c))
+	return settled(func() *httptest.ResponseRecorder { return ask(l.s, "POST", path, form.Encode(), cookie(l.c)) })
+}
+
+// settled asks again while the answer is that the run which asked is still
+// finishing: its request is listed a moment before its instance is free.
+func settled(send func() *httptest.ResponseRecorder) *httptest.ResponseRecorder {
+	for began := time.Now(); ; time.Sleep(10 * time.Millisecond) {
+		if w := send(); w.Code != http.StatusConflict || time.Since(began) > 10*time.Second {
+			return w
+		}
+	}
 }
 
 // drop gives the agent a file and waits for the request it opens.
@@ -244,7 +254,8 @@ func TestAnswerForm(t *testing.T) {
 		"not a number":        {func(v url.Values) { v.Set(total, "1,204") }, "not a number", 422},
 		"over the schema":     {func(v url.Values) { v.Set(note, strings.Repeat("n", 21)) }, "not one this request accepts", 422},
 		"text and empty":      {func(v url.Values) { v.Set(note+fieldEmpty, "1") }, "choose one", 422},
-		"the name in a hurry": {func(v url.Values) { v.Set(fieldOperator, "a\x00b") }, "cannot be shown", 422},
+		"not UTF-8":           {func(v url.Values) { v.Set(note, "a\xffb") }, "not UTF-8", 400},
+		"an unseen character": {func(v url.Values) { v.Set(fieldOperator, "a\x00b") }, "cannot be shown", 422},
 	} {
 		f := form()
 		c.change(f)
@@ -295,7 +306,9 @@ func TestAnswerAPI(t *testing.T) {
 	asJSON := header("Content-Type", "application/json")
 	bearer := header("Authorization", "Bearer "+testToken)
 	send := func(body string, opts ...reqOption) *httptest.ResponseRecorder {
-		return ask(l.s, "POST", path, body, append([]reqOption{asJSON}, opts...)...)
+		return settled(func() *httptest.ResponseRecorder {
+			return ask(l.s, "POST", path, body, append([]reqOption{asJSON}, opts...)...)
+		})
 	}
 	session := func(r *http.Request) { r.AddCookie(l.c); r.Header["X-Csrf-Token"] = []string{l.csrf} }
 	for name, c := range map[string]struct {
@@ -327,6 +340,9 @@ func TestAnswerAPI(t *testing.T) {
 		t.Fatalf("a repeat = %d: %s", w.Code, w.Body)
 	}
 	eventually(t, "the handler", fileIs(filepath.Join(l.dir, "Asker", "Outputs", "answer.txt"), ` "x"`))
+	if name := l.s.sessions.operator(l.s.sessions.m[l.c.Value]); name != "" {
+		t.Fatalf("the session is %q's, who recorded nothing", name)
+	}
 	w = l.get("/api/requests/" + req.ID)
 	if !strings.Contains(w.Body.String(), `"answered_by":"`+first.Run+`"`) || !strings.Contains(w.Body.String(), `"response_schema":{"type":"string"}`) {
 		t.Fatalf("the request = %s", w.Body)
@@ -377,7 +393,7 @@ func TestRunsAPI(t *testing.T) {
 	for path, want := range map[string]int{
 		"/api/runs": 400, "/api/runs?agent=nobody": 404, "/api/runs?agent=asker&status=running": 400, "/api/runs?agent=asker&limit=0": 400,
 		"/api/runs?agent=asker&agent=asker": 400, "/api/runs?agent=asker&x=1": 400, "/api/runs?agent=asker&after=asker.none": 404,
-		"/api/runs/asker.none": 404, "/api/requests/asker.none.1.0": 404, "/api/requests/x": 404, "/api/requests?after=x": 404, "/api/requests?limit=x": 400,
+		"/api/runs/asker.none": 404, "/api/requests/asker.none.1.0": 404, "/api/requests/x": 404, "/api/requests/" + strings.Repeat("A", 200) + ".1.0": 404, "/api/requests?after=x": 404, "/api/requests?limit=x": 400,
 		"/runs?agent=nobody": 404, "/runs/asker.none": 404, "/requests/x": 404, "/requests?x=1": 400,
 	} {
 		if w := l.get(path); w.Code != want {

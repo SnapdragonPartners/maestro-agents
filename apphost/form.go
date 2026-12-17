@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/SnapdragonPartners/maestro-agents/blocks"
 )
@@ -84,19 +85,15 @@ type object struct {
 }
 
 // newAnswerForm draws a request's form: the raw one when asked for, or when
-// the schema is not one the controls can express.
+// the schema is not one the controls can express. The schema is shown as it
+// is stored: indenting one can make it many times longer.
 func newAnswerForm(schema json.RawMessage, body []blocks.Block, raw bool) *answerForm {
-	var pretty bytes.Buffer
-	if json.Indent(&pretty, schema, "", "  ") != nil {
-		pretty.Reset()
-		pretty.Write(schema)
-	}
-	b := formBuilder{f: &answerForm{Schema: pretty.String(), Rows: map[string]map[string][]*control{}}}
+	b := formBuilder{f: &answerForm{Schema: string(schema), Rows: map[string]map[string][]*control{}}}
 	if !b.root(schema, body) || b.n > maxControls || b.n == 0 {
-		return &answerForm{Schema: pretty.String(), Raw: true, Only: true}
+		return &answerForm{Schema: string(schema), Raw: true, Only: true}
 	}
 	if raw {
-		return &answerForm{Schema: pretty.String(), Raw: true}
+		return &answerForm{Schema: string(schema), Raw: true}
 	}
 	return b.f
 }
@@ -305,6 +302,7 @@ func (b *formBuilder) scalar(n *node, path []string, name string, required bool)
 		c.Kind = controlChoice
 		c.Options = append(c.Options, option{Label: label, value: v})
 	}
+	tellApart(c.Options)
 	if c.Kind == "" {
 		return nil, false // an empty enum
 	}
@@ -313,23 +311,38 @@ func (b *formBuilder) scalar(n *node, path []string, name string, required bool)
 	return c, true
 }
 
-// scalarLabel shows a value to choose: a string as it is, anything else as
-// JSON.
+// scalarLabel shows a value to choose: a string as it is if all of it can
+// be seen, and anything else as JSON, whose quotes say it is a string.
 func scalarLabel(v json.RawMessage) (string, bool) {
 	v = bytes.TrimSpace(v)
 	if len(v) == 0 || v[0] == '{' || v[0] == '[' {
 		return "", false
 	}
+	if v[0] != '"' {
+		return string(v), true
+	}
 	var s string
-	if v[0] == '"' {
-		if json.Unmarshal(v, &s) != nil {
-			return "", false
-		}
-		if strings.TrimSpace(s) != "" {
-			return s, true
+	if json.Unmarshal(v, &s) != nil {
+		return "", false
+	}
+	if s == "" || strings.Join(strings.Fields(s), " ") != s || strings.ContainsFunc(s, func(r rune) bool { return !unicode.IsPrint(r) }) {
+		return strconv.QuoteToGraphic(s), true
+	}
+	return s, true
+}
+
+// tellApart shows choices that would look alike, such as "1" and 1, as
+// JSON: the person must see which they send.
+func tellApart(options []option) {
+	seen := map[string]int{}
+	for i := range options {
+		seen[options[i].Label]++
+	}
+	for i := range options {
+		if seen[options[i].Label] > 1 {
+			options[i].Label = string(bytes.TrimSpace(options[i].value))
 		}
 	}
-	return string(v), true
 }
 
 // all are the form's controls, the tables' included, in the schema's order.

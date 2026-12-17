@@ -431,6 +431,49 @@ func TestOpenRequestsOfActiveAndUnreadRuns(t *testing.T) {
 	eventually(t, "the requests indexed", func() bool { page, err := ws.OpenRequests(ctx, "", 0); return err == nil && page.Complete })
 }
 
+// A look that stopped half-way leaves nothing the next does not put right.
+func TestLookReplacesWhatItLeft(t *testing.T) {
+	ctx := context.Background()
+	p := wsProgram(newWSAgent())
+	dir, ids := askedWS(t, p, "a/Inbox/1.txt")
+	ws := openWS(t, p, dir)
+	req, err := ws.Request(ctx, ids[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws.h.look(ctx, req.Run)
+	stale := ws.h.requests.open[requestKey{req.Instance, req.ID}]
+	if _, err = ws.Accept(ctx, Answer{Request: ids[0], Value: yes}); err != nil {
+		t.Fatal(err)
+	}
+	ws.h.requests.open[requestKey{req.Instance, req.ID}] = stale
+	ws.h.look(ctx, req.Run)
+	if n := openCount(t, ws); n != 0 {
+		t.Fatalf("%d open after a second look", n)
+	}
+}
+
+// A run of another type under a request's ID is no answer to it.
+func TestRequestTakenByAnotherType(t *testing.T) {
+	ctx := context.Background()
+	p := wsProgram(newWSAgent())
+	dir, ids := askedWS(t, p, "a/Inbox/1.txt")
+	ws := openWS(t, p, dir)
+	req, err := ws.Request(ctx, ids[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = ws.h.st.CreateRun(ctx, store.Run{ID: req.Instance + ".z", Instance: req.Instance, AgentType: "reader", TriggerID: req.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if req, err = ws.Request(ctx, ids[0]); err != nil || req.AnsweredBy != "" || req.Answerable {
+		t.Fatalf("Request = %+v, %v", req, err)
+	}
+	if _, err = ws.Accept(ctx, Answer{Request: ids[0], Value: yes}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("Accept = %v", err)
+	}
+}
+
 func TestWorkspaceRuns(t *testing.T) {
 	ctx := context.Background()
 	p := wsProgram(newWSAgent())

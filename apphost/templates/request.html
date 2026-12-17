@@ -3,7 +3,7 @@
 {{with .Errors}}<p class="error" role="alert">{{.}}</p>
 {{end}}{{if .AnsweredBy}}<p>This has been answered. <a href="/runs/{{.AnsweredBy}}">See what came of it</a></p>
 {{else if .Newer}}<p class="error">The details of this request need a newer version of this app, so it cannot be answered here.</p>
-{{else if not .Answerable}}<p class="error">This version of the app can no longer act on an answer to this request.</p>
+{{else if not .Answerable}}<p class="error">This request can no longer be answered in this app.</p>
 {{end}}<p class="text">{{.Prompt}}</p>
 {{if .Form}}<form method="post" action="/requests/{{.ID}}" autocomplete="off">
 <input type="hidden" name="csrf" value="{{$csrf}}">
@@ -11,7 +11,7 @@
 {{with .Form}}{{if .Raw}}<p><label for="vjson">Answer, as JSON</label>
 <textarea id="vjson" name="vjson" rows="10" required>
 {{.Text}}</textarea></p>
-<details><summary>What is accepted</summary><pre>{{.Schema}}</pre></details>
+<details><summary>What is accepted</summary><pre class="text">{{.Schema}}</pre></details>
 {{else}}{{range .Controls}}{{template "control" .}}{{end}}{{end}}{{end}}
 <p><label for="operator">Your name</label>
 <input id="operator" name="operator" value="{{.Operator}}" required maxlength="100" aria-describedby="operator-note">

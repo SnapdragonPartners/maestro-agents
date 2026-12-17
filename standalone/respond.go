@@ -67,7 +67,7 @@ func (h *host) respond(ctx context.Context, a Answer) (Report, error) {
 func (h *host) request(ctx context.Context, id string) (agent.Request, error) {
 	req, err := agent.FindRequest(ctx, h.st, id)
 	switch {
-	case errors.Is(err, store.ErrNotFound):
+	case errors.Is(err, store.ErrNotFound), errors.Is(err, store.ErrInvalid):
 		return agent.Request{}, fmt.Errorf("%w: %q", ErrNoRequest, id)
 	case err != nil:
 		return agent.Request{}, fmt.Errorf("standalone: read request %q: %w", id, err)
@@ -83,7 +83,7 @@ func (h *host) request(ctx context.Context, id string) (agent.Request, error) {
 func (h *host) answerable(ctx context.Context, id string) (agent.Request, error) {
 	req, err := agent.FindRequest(ctx, h.st, id)
 	switch {
-	case errors.Is(err, store.ErrNotFound):
+	case errors.Is(err, store.ErrNotFound), errors.Is(err, store.ErrInvalid):
 		return agent.Request{}, fmt.Errorf("%w: %q", ErrNoRequest, id)
 	case err != nil:
 		return agent.Request{}, fmt.Errorf("standalone: read request %q: %w", id, err)

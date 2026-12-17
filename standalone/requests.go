@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -98,7 +99,7 @@ func (h *host) activating(ctx context.Context, run string) (done func()) {
 	}
 }
 
-// look puts a run's open requests in the index. It may be repeated. A run
+// look makes the index hold a run's open requests, and no others of it. It may be repeated. A run
 // that cannot be read is kept to be read again.
 func (h *host) look(ctx context.Context, run string) {
 	x := h.requests
@@ -113,6 +114,9 @@ func (h *host) look(ctx context.Context, run string) {
 		return
 	}
 	delete(x.unread, run)
+	// What the record says now replaces what an earlier look left: one that
+	// stopped half-way may have put back a request already answered.
+	maps.DeleteFunc(x.open, func(_ requestKey, r OpenRequest) bool { return r.Run == run }) //nolint:gocritic // hugeParam: the signature is maps'
 	for i := range open {
 		x.open[requestKey{open[i].Instance, open[i].ID}] = open[i]
 	}
@@ -142,24 +146,20 @@ func (h *host) openRequestsOf(ctx context.Context, id string) ([]OpenRequest, er
 	if !h.serves(run.Instance, run.AgentType) {
 		return nil, nil
 	}
-	reqs, err := agent.RunRequests(ctx, h.st, id)
-	if err != nil {
-		return nil, err //nolint:wrapcheck // names the run
-	}
 	a, _ := h.agentOf(run.Instance)
 	var out []OpenRequest
-	for i := range reqs {
-		r := &reqs[i]
-		open, err := agent.RequestOpen(ctx, h.st, r)
-		if err != nil {
-			return nil, err //nolint:wrapcheck // names the request
-		}
-		if open {
+	err = agent.ScanRequests(ctx, h.st, id, func(r *agent.Request) error {
+		open, oerr := agent.RequestOpen(ctx, h.st, r)
+		if oerr == nil && open {
 			out = append(out, OpenRequest{
 				OpenedAt: r.OpenedAt, ID: r.ID, Run: r.Run, Instance: r.Instance, Agent: a.name,
 				Kind: r.Kind, Title: r.Title, Handler: r.Handler, Answerable: h.submitted[r.Handler],
 			})
 		}
+		return oerr //nolint:wrapcheck // names the request
+	})
+	if err != nil {
+		return nil, err //nolint:wrapcheck // names the run
 	}
 	return out, nil
 }
