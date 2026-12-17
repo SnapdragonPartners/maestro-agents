@@ -88,7 +88,11 @@ func (s *server) setupSubmit(w http.ResponseWriter, r *request) {
 		Key: strings.TrimSpace(r.form.Get(fieldKey)), Agents: r.form[fieldAgent],
 	}
 	again := func(status int, msg string) {
-		v := s.setupView(in.Provider, in.Model, in.Agents)
+		model := in.Model
+		if in.ModelHoldsKey() {
+			model = ""
+		}
+		v := s.setupView(in.Provider, model, in.Agents)
 		v.Errors = msg
 		s.render(w, status, "setup", &view{Title: "Set up", CSRF: r.sess.csrf, Data: v})
 	}

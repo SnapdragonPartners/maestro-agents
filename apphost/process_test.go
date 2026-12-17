@@ -569,3 +569,30 @@ func TestWorkspaceNamedThroughALink(t *testing.T) {
 		t.Fatalf("the other folder was set up: %v", left)
 	}
 }
+
+// Agents setup could not name apart do not stop a workspace that is
+// already configured from opening.
+func TestConfiguredWorkspaceNeedsNoSetupOptions(t *testing.T) {
+	userFolders(t)
+	dir := t.TempDir()
+	ws, err := standalone.SetupWorkspace(context.Background(), testProgram(), dir, standalone.SetupInput{Provider: "openai", Model: "m", Key: "sk-k", Agents: []string{"echo"}}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = ws.Close()
+	p := testProgram()
+	// A type named as setup would name another.
+	other := echoType(nil)
+	other.Name = "Other_Type"
+	o, err := (&standalone.AppProgram{Bundles: []bundle.Bundle{{Name: "b", Version: "1", Agents: []bundle.Agent{{Type: other}}}}}).Setup()
+	if err != nil {
+		t.Fatal(err)
+	}
+	clash := echoType(nil)
+	clash.Name = o.Agents[0].Name
+	p.Bundles = append(p.Bundles, bundle.Bundle{Name: "more", Version: "1", Agents: []bundle.Agent{{Type: other}, {Type: clash}}})
+	if _, err := p.Setup(); err == nil {
+		t.Fatal("the two types are told apart: the test needs others")
+	}
+	startProgram(t, p, "-workspace", dir).stop(t)
+}

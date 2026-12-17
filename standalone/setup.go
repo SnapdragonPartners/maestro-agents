@@ -126,13 +126,33 @@ func (p *AppProgram) Setup() (SetupOptions, error) {
 	return o, nil
 }
 
+// folderSkeleton is what two spellings of one name share on a volume that
+// normalizes Unicode (an accented letter as one character, or as a letter
+// and its accent): the name without its characters outside ASCII and
+// without the letters accents follow. Names that only look alike share it
+// too, which costs a longer folder name and no more.
+func folderSkeleton(name string) string {
+	var out []rune
+	for _, r := range name {
+		if unicode.Is(unicode.M, r) && len(out) > 0 {
+			out = out[:len(out)-1]
+		}
+		if r < utf8.RuneSelf {
+			out = append(out, r)
+		}
+	}
+	return string(out)
+}
+
 // setupFolder names an agent's folder: its title, or, when that is taken
-// (as the configuration compares folders) or it has none, the first free
+// (as the configuration or a volume compares folders) or it has none, the first free
 // and valid of the title with its name, its name, and its name numbered.
 func setupFolder(title, name string, taken []SetupAgent) string {
 	free := func(folder string) bool {
 		return bundle.ValidFolderName(folder) == nil &&
-			!slices.ContainsFunc(taken, func(a SetupAgent) bool { return strings.EqualFold(a.DisplayName, folder) })
+			!slices.ContainsFunc(taken, func(a SetupAgent) bool {
+				return strings.EqualFold(a.DisplayName, folder) || strings.EqualFold(folderSkeleton(a.DisplayName), folderSkeleton(folder))
+			})
 	}
 	if title != "" {
 		for _, folder := range []string{title, title + " (" + name + ")"} {
@@ -292,6 +312,13 @@ func (in *SetupInput) check(p *AppProgram) ([]SetupAgent, error) {
 	return agents, nil
 }
 
+// ModelHoldsKey reports whether the key was also given in the model's
+// name, which is written to the workspace and shown: a page must not show
+// that name again.
+func (in *SetupInput) ModelHoldsKey() bool {
+	return in.Key != "" && strings.Contains(in.Model, in.Key)
+}
+
 func (in *SetupInput) checkModel(providers []SetupProvider) error {
 	var errs []error
 	i := slices.IndexFunc(providers, func(p SetupProvider) bool { return p.ID == in.Provider })
@@ -301,6 +328,9 @@ func (in *SetupInput) checkModel(providers []SetupProvider) error {
 	if in.Model == "" || len(in.Model) > maxSetupModel || !utf8.ValidString(in.Model) ||
 		strings.ContainsFunc(in.Model, func(r rune) bool { return unicode.IsSpace(r) || !unicode.IsPrint(r) }) {
 		errs = append(errs, errors.New("name the model as its provider spells it, without spaces"))
+	}
+	if in.ModelHoldsKey() {
+		errs = append(errs, errors.New("the API key was given as the model's name: name the model"))
 	}
 	switch {
 	case in.Key == "" && i >= 0 && providers[i].NeedsKey:

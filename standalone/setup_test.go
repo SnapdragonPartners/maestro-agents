@@ -270,6 +270,8 @@ func TestSetupInput(t *testing.T) {
 		"key with newline": func(in *SetupInput) { in.Key = testKey + "\n" },
 		"key not ASCII":    func(in *SetupInput) { in.Key = testKey + "é" },
 		"key too long":     func(in *SetupInput) { in.Key = strings.Repeat("k", maxSetupKey+1) },
+		"key as model":     func(in *SetupInput) { in.Model = in.Key },
+		"key in model":     func(in *SetupInput) { in.Model = "m-" + in.Key },
 		"no agents":        func(in *SetupInput) { in.Agents = nil },
 		"unknown agent":    func(in *SetupInput) { in.Agents = []string{"reader", "nobody"} },
 		"repeated agent":   func(in *SetupInput) { in.Agents = []string{"reader", "reader"} },
@@ -340,8 +342,11 @@ func TestSetupNames(t *testing.T) {
 func TestProviderMessageIsWithheld(t *testing.T) {
 	f := newSetupFixture(t)
 	key := `sk-"quoted"\\key`
-	refuse := false
+	refuse, panics := false, false
 	f.p.Providers = map[llms.ProviderID]Provider{"fake": func(_ ModelRoute, s agent.Secret) (llms.ChatClient, error) {
+		if panics {
+			panic("bad key " + s.Reveal())
+		}
 		if refuse {
 			return nil, fmt.Errorf("bad key %q", s.Reveal())
 		}
@@ -357,7 +362,13 @@ func TestProviderMessageIsWithheld(t *testing.T) {
 	refuse = true
 	_, err := f.setup(in)
 	safe(err)
-	refuse = false
+	panics = true
+	_, err = f.setup(in)
+	safe(err)
+	if left := f.keys(t); len(left) != 0 {
+		t.Fatalf("secrets files left: %v", left)
+	}
+	refuse, panics = false, false
 	ws, err := f.setup(in)
 	if err != nil {
 		t.Fatal(err)
@@ -385,6 +396,8 @@ func TestSetupFolders(t *testing.T) {
 		{"", "eight", "eight (2)"},
 		{"\u212a", "k1", "\u212a"}, // the Kelvin sign folds to k, which lowercasing a title would not tell
 		{"k", "k2", "k (k2)"},
+		{"Caf\u00e9", "c1", "Caf\u00e9"},
+		{"Cafe\u0301", "c2", "Cafe\u0301 (c2)"}, // the same name, spelled with a combining accent
 	} {
 		got := setupFolder(a.title, a.name, taken)
 		if got != a.want {

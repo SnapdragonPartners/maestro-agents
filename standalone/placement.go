@@ -119,8 +119,7 @@ func (p *placing) resume(ctx context.Context, i int, art *agent.ArtifactStatus, 
 
 // checkStaged checks a T with no destination recorded, which no link ever
 // reached: it holds the publication, or a disk fault's leavings, which
-// are dropped. The attempt that made it may have failed before its name
-// was durable, so the staging folder is synced.
+// are dropped.
 func (p *placing) checkStaged(ctx context.Context, art *agent.ArtifactStatus, t string) error {
 	got, err := p.o.contentOf(ctx, t)
 	if err != nil {
@@ -129,7 +128,7 @@ func (p *placing) checkStaged(ctx context.Context, art *agent.ArtifactStatus, t 
 	if got != (content{art.Digest, art.Size}) {
 		return removeSynced(p.o.w, p.o.stagingDir(), path.Base(t))
 	}
-	return syncDir(p.o.w, p.o.stagingDir())
+	return nil
 }
 
 // anywhere places publication i at the first of its candidate names that
@@ -207,7 +206,9 @@ func (p *placing) stage(ctx context.Context, art *agent.ArtifactStatus, t string
 		err = o.writeStage(ctx, t, f)
 		_ = f.Close()
 	default:
-		return nil
+		// The attempt that put it there may have failed before its name
+		// was durable.
+		return syncDir(o.w, o.stagingDir())
 	}
 	if err != nil {
 		return err

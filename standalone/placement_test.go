@@ -386,3 +386,35 @@ func TestRecoveredEntryIsSyncedFirst(t *testing.T) {
 		t.Fatalf("steps = %v, want %v", steps, want)
 	}
 }
+
+// A recovered copy whose name may not be durable is synced before it is
+// linked: removing the staging folder's access makes that sync fail, and
+// nothing is linked.
+func TestRecoveredStageIsSyncedFirst(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root opens any folder")
+	}
+	f := newSinkFixture(t, "original")
+	f.stopAt(stepIntended)
+	if err := f.run(context.Background(), artifact("r.txt", "original")); !errors.Is(err, errStop) {
+		t.Fatal(err)
+	}
+	staging := filepath.Join(f.dir, "ledger", "staging")
+	if err := os.Chmod(staging, 0o300); err != nil { // searchable and writable, not openable
+		t.Fatal(err)
+	}
+	err := f.run(context.Background(), artifact("r.txt", "original"))
+	if cerr := os.Chmod(staging, 0o700); cerr != nil { //nolint:gosec // G302: a directory
+		t.Fatal(cerr)
+	}
+	if err == nil {
+		t.Fatal("placed without syncing the staged copy's name")
+	}
+	if got := visible(t, filepath.Join(f.dir, "Outputs")); len(got) != 0 {
+		t.Fatalf("outputs = %v", got)
+	}
+	if err := f.run(context.Background(), artifact("r.txt", "original")); err != nil {
+		t.Fatal(err)
+	}
+	f.mustHold(t, map[string]string{"r.txt": "original"})
+}

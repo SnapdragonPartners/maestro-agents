@@ -64,17 +64,18 @@ type request struct {
 
 // server answers the process's HTTP requests.
 type server struct {
-	h        *process
-	pages    *template.Template
-	routes   map[string]route
-	hosts    []string
-	token    string
+	h      *process
+	pages  *template.Template
+	routes map[string]route
+	hosts  []string
+	token  string
+	// options are what setup offers, in a process that started in setup.
 	options  standalone.SetupOptions
 	sessions sessions
 	setup    setupGate
 }
 
-func newServer(h *process, token, addr string, options standalone.SetupOptions) (*server, error) {
+func newServer(h *process, token, addr string) (*server, error) {
 	_, port, err := net.SplitHostPort(addr)
 	if err != nil {
 		return nil, fmt.Errorf("the address %q: %w", addr, err)
@@ -84,7 +85,7 @@ func newServer(h *process, token, addr string, options standalone.SetupOptions) 
 		return nil, fmt.Errorf("templates: %w", err)
 	}
 	s := &server{
-		h: h, token: token, pages: pages, options: options, hosts: []string{addr, net.JoinHostPort("localhost", port)},
+		h: h, token: token, pages: pages, hosts: []string{addr, net.JoinHostPort("localhost", port)},
 		sessions: sessions{m: map[string]*session{}, cookie: cookiePrefix + port},
 	}
 	s.routes = map[string]route{

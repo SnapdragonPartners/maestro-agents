@@ -384,7 +384,7 @@ func openStore(c *StoreConfig) (store.Store, error) {
 
 // newModelClient builds the process's one model client (ADR 0017, item 2),
 // nil when the configuration has no model route.
-func newModelClient(p *Program, mc *ModelConfig, creds *credentials) (*agent.ModelClient, error) {
+func newModelClient(p *Program, mc *ModelConfig, creds *credentials) (_ *agent.ModelClient, err error) {
 	if mc == nil {
 		return nil, nil //nolint:nilnil // no route is no client: a model state then fails with model_error (ADR 0008)
 	}
@@ -395,6 +395,13 @@ func newModelClient(p *Program, mc *ModelConfig, creds *credentials) (*agent.Mod
 			return nil, fmt.Errorf("credential %q is not provided", mc.Credential)
 		}
 	}
+	defer func() {
+		// A provider that panics is refused as one that fails is: its
+		// value may quote the key as an error may.
+		if v := recover(); v != nil {
+			err = &providerError{provider: mc.Provider, err: fmt.Errorf("panic: %v", v)}
+		}
+	}()
 	route := ModelRoute{Provider: llms.ProviderID(mc.Provider), Name: mc.Name, BaseURL: mc.BaseURL}
 	base, err := p.provider(route.Provider)(route, key)
 	if err != nil {

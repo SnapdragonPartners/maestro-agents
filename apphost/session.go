@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"net/http"
+	"strings"
 	"sync"
 )
 
@@ -53,11 +54,20 @@ func (ss *sessions) open() *http.Cookie {
 	return &http.Cookie{Name: ss.cookie, Value: id, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode} //nolint:gosec // G124: loopback, plain HTTP
 }
 
-// of returns the request's session, nil without exactly one cookie that
-// names one.
+// of returns the request's session, nil without exactly one cookie of the
+// app's name that names one. Occurrences are counted as sent:
+// CookiesNamed leaves out those it cannot parse.
 func (ss *sessions) of(r *http.Request) *session {
+	sent := 0
+	for _, line := range r.Header["Cookie"] {
+		for part := range strings.SplitSeq(line, ";") {
+			if name, _, _ := strings.Cut(part, "="); strings.TrimSpace(name) == ss.cookie {
+				sent++
+			}
+		}
+	}
 	c := r.CookiesNamed(ss.cookie)
-	if len(c) != 1 {
+	if sent != 1 || len(c) != 1 {
 		return nil
 	}
 	ss.mu.Lock()

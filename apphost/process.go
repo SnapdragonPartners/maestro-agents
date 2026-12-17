@@ -79,11 +79,7 @@ func newProcess(ctx context.Context, p *standalone.AppProgram, dir, token string
 		program: p, ln: ln, stderr: stderr, dir: abs, ran: make(chan error, 1), writeTimeout: writeTimeout,
 		logger: slog.New(slog.NewTextHandler(stderr, nil)),
 	}
-	options, err := p.Setup()
-	if err != nil {
-		return nil, err //nolint:wrapcheck // names the bundle
-	}
-	if h.srv, err = newServer(h, token, ln.Addr().String(), options); err != nil {
+	if h.srv, err = newServer(h, token, ln.Addr().String()); err != nil {
 		return nil, err
 	}
 	runCtx, stopRun := context.WithCancel(ctx)
@@ -91,6 +87,12 @@ func newProcess(ctx context.Context, p *standalone.AppProgram, dir, token string
 	ws, err := standalone.OpenWorkspace(runCtx, *p, abs, stderr)
 	switch {
 	case errors.Is(err, standalone.ErrNotConfigured):
+		// Only now: what setup could not offer is no concern of a
+		// workspace already configured.
+		if h.srv.options, err = p.Setup(); err != nil {
+			h.stopRun()
+			return nil, err //nolint:wrapcheck // names the agents
+		}
 		return h, nil
 	case err != nil:
 		h.stopRun()

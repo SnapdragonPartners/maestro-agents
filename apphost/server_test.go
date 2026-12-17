@@ -40,9 +40,10 @@ func newTestServer(t *testing.T) *server {
 			_ = ws.Close()
 		}
 	})
-	if h.srv, err = newServer(h, testToken, testHost, options); err != nil {
+	if h.srv, err = newServer(h, testToken, testHost); err != nil {
 		t.Fatal(err)
 	}
+	h.srv.options = options
 	return h.srv
 }
 
@@ -108,6 +109,10 @@ func TestEveryRoutesChecks(t *testing.T) {
 		want("no session", ask(s, "GET", path, ""), http.StatusUnauthorized)
 		want("an unknown session", ask(s, "GET", path, "", cookie(&http.Cookie{Name: c.Name, Value: "x"})), http.StatusUnauthorized)
 		want("two cookies", ask(s, "GET", path, "", cookie(c), cookie(c)), http.StatusUnauthorized)
+		for _, second := range []string{c.Name + "=a b\"", c.Name, " " + c.Name + " =x", c.Name + "="} {
+			want("a second, malformed cookie "+second, ask(s, "GET", path, "", header("Cookie", c.Name+"="+c.Value+"; "+second)), http.StatusUnauthorized)
+			want("one on its own line "+second, ask(s, "GET", path, "", header("Cookie", c.Name+"="+c.Value, second)), http.StatusUnauthorized)
+		}
 		want("the token in the URL", ask(s, "GET", path+"?token="+testToken, ""), http.StatusUnauthorized)
 		if rt.policy == policyAPI {
 			for _, bad := range [][]string{{""}, {"Bearer"}, {"Bearer "}, {"bearer " + testToken}, {"Bearer " + testToken + " "}, {"Bearer  " + testToken}, {"Basic " + testToken}, {"Bearer x"}, {"Bearer " + testToken, "Bearer " + testToken}} {
@@ -213,23 +218,24 @@ func TestSetupForm(t *testing.T) {
 		opts   []reqOption
 		status int
 	}{
-		"csrf twice":         {change: func(v url.Values) { v.Add(fieldCSRF, csrf) }, status: 400},
-		"key twice":          {change: func(v url.Values) { v.Add(fieldKey, "x") }, status: 400},
-		"no key field":       {change: func(v url.Values) { v.Del(fieldKey) }, status: 400},
-		"key in the URL":     {change: func(v url.Values) { v.Del(fieldKey) }, query: "?key=" + key, status: 400},
-		"csrf in the URL":    {change: func(v url.Values) { v.Del(fieldCSRF) }, query: "?csrf=" + csrf, status: 400},
-		"unknown field":      {change: func(v url.Values) { v.Set("x", "1") }, status: 400},
-		"bad encoding":       {raw: "csrf=" + csrf + "&key=%zz", status: 400},
-		"too large":          {change: func(v url.Values) { v.Set(fieldKey, strings.Repeat("k", maxBody)) }, status: 413},
-		"JSON":               {opts: []reqOption{header("Content-Type", "application/json")}, status: 415},
-		"multipart":          {opts: []reqOption{header("Content-Type", "multipart/form-data; boundary=x")}, status: 415},
-		"no content type":    {opts: []reqOption{func(r *http.Request) { r.Header.Del("Content-Type") }}, status: 415},
-		"two content types":  {opts: []reqOption{header("Content-Type", "application/x-www-form-urlencoded", "text/plain")}, status: 415},
-		"an unknown agent":   {status: 422},
-		"no agent":           {change: func(v url.Values) { v.Del(fieldAgent) }, status: 422},
-		"a repeated agent":   {change: func(v url.Values) { v[fieldAgent] = []string{"echo", "echo"} }, status: 422},
-		"a key with a space": {change: func(v url.Values) { v.Set(fieldKey, key+" "+key); v.Set(fieldAgent, "echo") }, status: 422},
-		"markup":             {change: func(v url.Values) { v.Set(fieldModel, `"><script>x</script>`) }, status: 422},
+		"csrf twice":           {change: func(v url.Values) { v.Add(fieldCSRF, csrf) }, status: 400},
+		"key twice":            {change: func(v url.Values) { v.Add(fieldKey, "x") }, status: 400},
+		"no key field":         {change: func(v url.Values) { v.Del(fieldKey) }, status: 400},
+		"key in the URL":       {change: func(v url.Values) { v.Del(fieldKey) }, query: "?key=" + key, status: 400},
+		"csrf in the URL":      {change: func(v url.Values) { v.Del(fieldCSRF) }, query: "?csrf=" + csrf, status: 400},
+		"unknown field":        {change: func(v url.Values) { v.Set("x", "1") }, status: 400},
+		"bad encoding":         {raw: "csrf=" + csrf + "&key=%zz", status: 400},
+		"too large":            {change: func(v url.Values) { v.Set(fieldKey, strings.Repeat("k", maxBody)) }, status: 413},
+		"JSON":                 {opts: []reqOption{header("Content-Type", "application/json")}, status: 415},
+		"multipart":            {opts: []reqOption{header("Content-Type", "multipart/form-data; boundary=x")}, status: 415},
+		"no content type":      {opts: []reqOption{func(r *http.Request) { r.Header.Del("Content-Type") }}, status: 415},
+		"two content types":    {opts: []reqOption{header("Content-Type", "application/x-www-form-urlencoded", "text/plain")}, status: 415},
+		"an unknown agent":     {status: 422},
+		"no agent":             {change: func(v url.Values) { v.Del(fieldAgent) }, status: 422},
+		"a repeated agent":     {change: func(v url.Values) { v[fieldAgent] = []string{"echo", "echo"} }, status: 422},
+		"a key with a space":   {change: func(v url.Values) { v.Set(fieldKey, key+" "+key); v.Set(fieldAgent, "echo") }, status: 422},
+		"the key as the model": {change: func(v url.Values) { v.Set(fieldModel, key); v.Set(fieldAgent, "echo") }, status: 422},
+		"markup":               {change: func(v url.Values) { v.Set(fieldModel, `"><script>x</script>`) }, status: 422},
 	} {
 		v := base()
 		if tc.change != nil {
