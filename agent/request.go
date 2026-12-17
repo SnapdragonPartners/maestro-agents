@@ -433,22 +433,39 @@ func RunRequests(ctx context.Context, r store.Reader, runID string) ([]Request, 
 	if _, err := r.Run(ctx, runID); err != nil {
 		return nil, fmt.Errorf("agent: requests of run %q: %w", runID, err)
 	}
-	es, err := r.Entries(ctx, runID, 0)
+	out := []Request{}
+	err := scanEntries(ctx, r, runID, func(e store.Entry) error {
+		if e.Kind != EntryRequestOpened {
+			return nil
+		}
+		req, err := entryRequest(&e)
+		if err == nil {
+			out = append(out, req)
+		}
+		return err
+	})
 	if err != nil {
 		return nil, fmt.Errorf("agent: requests of run %q: %w", runID, err)
 	}
-	out := make([]Request, 0, countEntries(es, EntryRequestOpened))
-	for i := range es {
-		if es[i].Kind != EntryRequestOpened {
-			continue
-		}
-		req, err := entryRequest(&es[i])
-		if err != nil {
-			return nil, fmt.Errorf("agent: requests of run %q: %w", runID, err)
-		}
-		out = append(out, req)
-	}
 	return out, nil
+}
+
+// scanEntries calls fn with each entry of a run's record, one at a time from
+// a store that is a store.RecordScanner, so the record is never held whole.
+func scanEntries(ctx context.Context, r store.Reader, run string, fn func(store.Entry) error) error {
+	if s, ok := r.(store.RecordScanner); ok {
+		return s.ScanEntries(ctx, run, 0, fn) //nolint:wrapcheck // the caller names the run
+	}
+	es, err := r.Entries(ctx, run, 0)
+	if err != nil {
+		return err //nolint:wrapcheck // the caller names the run
+	}
+	for i := range es {
+		if err := fn(es[i]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // countEntries counts the entries of a kind.

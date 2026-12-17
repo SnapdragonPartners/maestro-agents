@@ -167,7 +167,28 @@ func (e *Engine) Runs(ctx context.Context, instance string, q store.RunQuery) ([
 	if err != nil {
 		return nil, false, err
 	}
-	// order compares two runs in the query's order.
+	var after *store.Run
+	if q.After != "" {
+		run, ok, rerr := e.readRun(q.After)
+		switch {
+		case rerr != nil:
+			return nil, false, rerr
+		case !ok:
+			return nil, false, fmt.Errorf("%w: run %q", store.ErrNotFound, q.After)
+		case run.Instance != instance:
+			return nil, false, fmt.Errorf("%w: run %q belongs to instance %q, not %q", store.ErrInvalid, q.After, run.Instance, instance)
+		}
+		after = &run
+	}
+	page, more := pageRuns(runs, after, q, limit, nil)
+	return page, more, nil
+}
+
+// pageRuns sorts runs in the query's order and returns the page of at most
+// limit that follows the run after (nil for the first page), of the runs
+// with the query's statuses that keep, if given, keeps; and whether more
+// follow. The run after need not be among them.
+func pageRuns(runs []store.Run, after *store.Run, q store.RunQuery, limit int, keep func(*store.Run) bool) ([]store.Run, bool) {
 	order := func(a, b store.Run) int {
 		c := a.CreatedAt.Compare(b.CreatedAt)
 		if c == 0 {
@@ -179,43 +200,24 @@ func (e *Engine) Runs(ctx context.Context, instance string, q store.RunQuery) ([
 		return c
 	}
 	slices.SortFunc(runs, order)
-	if runs, err = e.pastAfter(runs, instance, q.After, order); err != nil {
-		return nil, false, err
+	if after != nil {
+		i, found := slices.BinarySearchFunc(runs, *after, order)
+		if found {
+			i++
+		}
+		runs = runs[i:]
 	}
 	out := make([]store.Run, 0, min(limit, len(runs)))
-	for _, run := range runs {
-		if len(q.Status) > 0 && !slices.Contains(q.Status, run.Status) {
+	for i := range runs {
+		if len(q.Status) > 0 && !slices.Contains(q.Status, runs[i].Status) || keep != nil && !keep(&runs[i]) {
 			continue
 		}
 		if len(out) == limit {
-			return out, true, nil
+			return out, true
 		}
-		out = append(out, run)
+		out = append(out, runs[i])
 	}
-	return out, false, nil
-}
-
-// pastAfter returns the runs, sorted by order, that follow the run after
-// names (all of them for none). The caller holds mu for reading.
-func (e *Engine) pastAfter(runs []store.Run, instance, after string, order func(a, b store.Run) int) ([]store.Run, error) {
-	if after == "" {
-		return runs, nil
-	}
-	run, ok, err := e.readRun(after)
-	if err != nil {
-		return nil, err
-	}
-	if !ok {
-		return nil, fmt.Errorf("%w: run %q", store.ErrNotFound, after)
-	}
-	if run.Instance != instance {
-		return nil, fmt.Errorf("%w: run %q belongs to instance %q, not %q", store.ErrInvalid, after, run.Instance, instance)
-	}
-	i, found := slices.BinarySearchFunc(runs, run, order)
-	if found {
-		i++
-	}
-	return runs[i:], nil
+	return out, false
 }
 
 // runsLimit checks a runs query and returns its page size: the default
@@ -335,15 +337,15 @@ func (e *Engine) Checkpoint(ctx context.Context, instance string, seq uint64) (s
 
 // Entries implements store.Reader.
 func (e *Engine) Entries(ctx context.Context, run string, after uint64) ([]store.Entry, error) {
-	enc, err := component("run", run)
+	var out []store.Entry
+	err := e.ScanEntries(ctx, run, after, func(en store.Entry) error {
+		out = append(out, en)
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	if err = e.rlock(ctx); err != nil {
-		return nil, err
-	}
-	defer e.mu.RUnlock()
-	return readSeqDir[store.Entry](e, recordDir(enc), after)
+	return out, nil
 }
 
 // readSeqDir reads the sequence-named files in dir with sequence numbers
