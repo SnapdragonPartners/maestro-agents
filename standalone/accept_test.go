@@ -574,6 +574,13 @@ func TestRequestTakenByAnotherType(t *testing.T) {
 	if _, err = ws.Accept(ctx, Answer{Request: ids[0], Value: yes}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("Accept = %v", err)
 	}
+	// It is open no more, whatever type took it, so the list, which says
+	// answerable of open requests, never disagrees with Request.
+	defer runWS(t, ws)()
+	eventually(t, "the requests indexed", func() bool {
+		page, perr := ws.OpenRequests(ctx, "", 0)
+		return perr == nil && page.Complete && page.Total == 0
+	})
 }
 
 func TestWorkspaceRuns(t *testing.T) {

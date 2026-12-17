@@ -1,6 +1,7 @@
 package storetest
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"reflect"
@@ -149,8 +150,20 @@ func testScanEntries(t testing.TB, h Harness) {
 		return got
 	}
 	for _, after := range []uint64{0, 2, 4} {
-		if got, want := scan(after), entries(t, e.s, runID, after); len(got) != len(want) || len(want) > 0 && !reflect.DeepEqual(got, want) {
-			t.Fatalf("ScanEntries after %d = %+v, want %+v", after, got, want)
+		// What was committed, not only what Entries returns: a store may
+		// build either on the other.
+		got := scan(after)
+		if len(got) != int(4-after) {
+			t.Fatalf("ScanEntries after %d = %d entries, want %d", after, len(got), 4-after)
+		}
+		for i := range got {
+			en, want := got[i], entry(after+uint64(i)+1, "turn")
+			if en.Run != want.Run || en.Seq != want.Seq || en.Step != want.Step || en.Kind != want.Kind || !bytes.Equal(en.Payload, want.Payload) || en.At.IsZero() {
+				t.Fatalf("ScanEntries after %d: entry %d = %+v, want %+v with its commit time", after, i, en, want)
+			}
+		}
+		if want := entries(t, e.s, runID, after); len(got) != len(want) || len(want) > 0 && !reflect.DeepEqual(got, want) {
+			t.Fatalf("ScanEntries after %d = %+v, Entries = %+v", after, got, want)
 		}
 	}
 	// A write completes in the middle of a scan.
