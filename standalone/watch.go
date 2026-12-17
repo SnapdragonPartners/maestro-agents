@@ -182,14 +182,7 @@ func (h *host) watch(ctx context.Context) int {
 		h.logger.Info("standalone: watching", "agents", len(h.agents), "folders", len(w.scans), "concurrency", h.concurrency())
 	}
 	for {
-		if w.sink != nil && !w.fatal && wctx.Err() == nil {
-			w.sink.sweep(wctx, h) // pending outputs, at start-up and every poll (ADR 0032, item 11)
-		}
-		if !w.fatal && wctx.Err() == nil {
-			w.dispatch(wctx) // claimable runs first: unfinished work resumes at once
-			w.scanOnce(wctx)
-			w.dispatch(wctx)
-		}
+		w.pass(wctx)
 		if w.fatal || wctx.Err() != nil {
 			stop(nil)
 			for len(w.inflight) > 0 {
@@ -204,6 +197,23 @@ func (h *host) watch(ctx context.Context) int {
 		case <-tick.C:
 		case <-w.wake: // a run was accepted, or a lock or slot came free
 		}
+	}
+}
+
+// pass is one pass of the watch: claimable runs first, so unfinished work
+// resumes at once and a run asked to stop waits for no sweep (ADR 0032,
+// item 23); then pending outputs (item 11); then new files, and their runs.
+func (w *watcher) pass(ctx context.Context) {
+	going := func() bool { return !w.fatal && ctx.Err() == nil }
+	if going() {
+		w.dispatch(ctx)
+	}
+	if w.sink != nil && going() {
+		w.sink.sweep(ctx, w.host)
+	}
+	if going() {
+		w.scanOnce(ctx)
+		w.dispatch(ctx)
 	}
 }
 
@@ -342,6 +352,11 @@ func (w *watcher) dispatch(ctx context.Context) {
 			return
 		}
 		w.start(ctx, c, stopping[c.Run], now)
+		if stopping[c.Run] && !w.inflight[c.Instance] && !w.refused[c.Run] {
+			// Not started (its instance held, or its retry delay): the
+			// next pass looks again, slots full or not.
+			w.stopNoticed.Store(true)
+		}
 	}
 }
 

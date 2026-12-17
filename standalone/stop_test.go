@@ -102,6 +102,44 @@ func TestStopBesideFullWatch(t *testing.T) {
 	}
 }
 
+// A stop that finds its run's instance held is not forgotten: the run ends
+// once the instance is free, though the watch's one slot is still at work.
+func TestStopWaitsOnlyForItsInstance(t *testing.T) {
+	ctx := context.Background()
+	w := newWSAgent()
+	p := wsProgram(w)
+	dir := t.TempDir()
+	cfg := wsConfig(askAgents("100ms"))
+	cfg["concurrency"] = 1
+	writeWSConfig(t, dir, cfg)
+	ws := openWS(t, p, dir)
+	defer runWS(t, ws)()
+	writeFile(t, filepath.Join(dir, "a/Inbox/1.txt"), "block")
+	busy := <-w.started
+	stopped := store.Run{ID: "a.z", Instance: "a.z", AgentType: "reader", TriggerID: "z", TriggerKind: agent.TriggerFolder}
+	if _, _, err := ws.h.st.CreateRun(ctx, stopped); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.h.locks.lock(ctx, stopped.Instance); err != nil { // as a submission holds it
+		t.Fatal(err)
+	}
+	if _, err := ws.Stop(ctx, stopped.ID); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond) // full polls while it is held
+	if st, err := ws.Status(ctx, stopped.ID); err != nil || st.Phase != agent.PhaseStopping {
+		t.Fatalf("the held run = %+v, %v", st.Phase, err)
+	}
+	ws.h.unlock(stopped.Instance)
+	eventually(t, "the stopped run ended", func() bool {
+		st, err := ws.Status(ctx, stopped.ID)
+		return err == nil && st.Phase == agent.PhaseCancelled
+	})
+	if st, err := ws.Status(ctx, busy); err != nil || st.Phase != agent.PhaseRunning {
+		t.Fatalf("the busy run = %+v, %v", st.Phase, err)
+	}
+}
+
 // A stopped run takes no slot: it ends while submissions hold every one,
 // and the run beside it, which needs one, waits.
 func TestStoppedRunTakesNoSlot(t *testing.T) {
