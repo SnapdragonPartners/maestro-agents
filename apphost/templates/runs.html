@@ -25,6 +25,6 @@
 <ul>{{range .}}<li><a href="/requests/{{.ID}}">{{.Title}}</a></li>
 {{end}}</ul>
 {{end}}{{with .Artifacts}}<h2>Files</h2>
-<ul>{{range .}}<li><a href="/runs/{{$run}}/artifacts/{{.Digest}}" download>{{.Name}}</a> <span class="note">{{size .Size}}</span></li>
+<ul>{{range .}}<li><a href="/runs/{{$run}}/artifacts/{{.Digest}}?name={{.Name}}" download>{{.Name}}</a> <span class="note">{{size .Size}}</span></li>
 {{end}}</ul>
 {{end}}{{end}}{{template "foot" .}}{{end}}

@@ -19,9 +19,10 @@ import (
 // instance holds.
 var errNoArtifact = &refusal{"no such artifact", http.StatusNotFound}
 
-// published opens an artifact a run published.
-func published(ctx context.Context, ws *standalone.Workspace, st *standalone.RunStatus, digest string) (*agent.ArtifactStatus, io.ReadCloser, error) {
-	i := slices.IndexFunc(st.Artifacts, func(a agent.ArtifactStatus) bool { return a.Digest == digest })
+// published opens an artifact a run published. A run can publish the same
+// content under several names: name says which is meant, empty the first.
+func published(ctx context.Context, ws *standalone.Workspace, st *standalone.RunStatus, digest, name string) (*agent.ArtifactStatus, io.ReadCloser, error) {
+	i := slices.IndexFunc(st.Artifacts, func(a agent.ArtifactStatus) bool { return a.Digest == digest && (name == "" || a.Name == name) })
 	if i < 0 {
 		return nil, nil, errNoArtifact
 	}
@@ -48,7 +49,7 @@ func (s *server) download(w http.ResponseWriter, r *request) {
 		s.fail(w, err)
 		return
 	}
-	a, rc, err := published(r.Context(), ws, &st, r.ids["digest"])
+	a, rc, err := published(r.Context(), ws, &st, r.ids["digest"], r.URL.Query().Get("name"))
 	if err != nil {
 		s.fail(w, err)
 		return

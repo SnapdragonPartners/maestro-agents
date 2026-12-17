@@ -355,7 +355,7 @@ func tableRows(b *blocks.Block, numbers map[string]int, f *answerForm) []*rowVie
 // inlineText is an artifact's text if it is text of at most limit bytes,
 // and empty otherwise, for a link to be shown instead.
 func (s *server) inlineText(r *request, ws *standalone.Workspace, st *standalone.RunStatus, digest string, limit int) (string, error) {
-	a, rc, err := published(r.Context(), ws, st, digest)
+	a, rc, err := published(r.Context(), ws, st, digest, "")
 	if err != nil {
 		return "", err
 	}

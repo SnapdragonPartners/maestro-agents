@@ -6,13 +6,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io"
+	"mime"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -24,6 +27,10 @@ import (
 )
 
 const markup = `<script>alert("x")</script>`
+
+// aliasName is a second name for diff.txt's content, with what a query
+// must escape.
+const aliasName = `a+b & c;d%20#"e".txt`
 
 // askType publishes diff.txt, markup in it and in its requests, and opens
 // one whose body has every block; an input that is a JSON schema makes it
@@ -49,6 +56,13 @@ func askType() *agent.Type[struct{}] {
 				}
 				t := agent.Goto("done", d)
 				t.Publish = []agent.Publication{p}
+				if string(data) == "twice" {
+					again, err := agent.PublishBytes(aliasName, "text/plain", []byte("- old\n+ "+markup+"\n"))
+					if err != nil {
+						return agent.Transition[struct{}]{}, err
+					}
+					t.Publish = append(t.Publish, again)
+				}
 				req := agent.Request{Kind: agent.RequestReview, Handler: "act", Title: "Review " + markup, Prompt: "Check it.\n" + markup}
 				switch {
 				case data[0] == '{':
@@ -456,6 +470,32 @@ func TestDownload(t *testing.T) {
 		if w := l.get("/runs/" + req.Run + "/artifacts/" + bad); w.Code != http.StatusNotFound {
 			t.Errorf("%s = %d", bad, w.Code)
 		}
+	}
+}
+
+// Content published under two names downloads under the one followed.
+func TestDownloadNames(t *testing.T) {
+	l := newLive(t)
+	req := l.drop(t, "a.txt", "twice")
+	page := l.get("/runs/" + req.Run).Body.String()
+	var got []string
+	for _, m := range regexp.MustCompile(`href="(/runs/[^"]*/artifacts/[^"]*)"`).FindAllStringSubmatch(page, -1) {
+		w := l.get(html.UnescapeString(m[1]))
+		_, params, err := mime.ParseMediaType(w.Header().Get("Content-Disposition"))
+		if w.Code != http.StatusOK || err != nil {
+			t.Fatalf("%s = %d, %v", m[1], w.Code, err)
+		}
+		got = append(got, params["filename"])
+	}
+	if want := []string{"diff.txt", aliasName}; !slices.Equal(got, want) {
+		t.Errorf("downloaded as %q, want %q", got, want)
+	}
+	st, err := l.s.h.ws.Load().Status(context.Background(), req.Run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := l.get("/api/runs/" + req.Run + "/artifacts/" + st.Artifacts[0].Digest + "?name=other.txt"); w.Code != http.StatusNotFound {
+		t.Errorf("a name the run did not publish = %d", w.Code)
 	}
 }
 
