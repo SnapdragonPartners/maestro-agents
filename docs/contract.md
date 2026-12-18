@@ -824,8 +824,10 @@ agent bundles linked in. Its `main` is
 The host runs every linked agent type over one store. Each type has its
 own namespace, trigger, inbox and configuration under the workspace. It
 serves setup, the agents and their folders, what waits for a person, each
-agent's runs with their files, a page for each request with a form drawn
-from its response schema, and each bundle's renderer.
+agent's runs with their files, a way to stop an unfinished run from its
+page (after a page that asks first, since a stop cannot be undone), a page
+for each request with a form drawn from its response schema, and each
+bundle's renderer.
 
 **The `/api/` routes.** Errors are `{"error"}`; every route but health is
 503 before setup. A run or request of no configured agent is 404, as an
