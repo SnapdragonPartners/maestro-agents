@@ -52,10 +52,14 @@ the host supplies.
    - anything else: `other`.
 
    The class comes first (provider, then context, then network), so a
-   provider error wrapping a timeout reads as the provider's. Classifying
-   never fails: a typed-nil `*llms.ProviderError` is `unknown`, and a
-   panic while walking the chain (a nil receiver's `Unwrap`, say) makes
-   the class `other`, so an outcome is still committed.
+   provider error wrapping a timeout reads as the provider's. The runtime's
+   own classifying never fails: a typed-nil `*llms.ProviderError` is
+   `unknown`, and a panic while walking the chain (a nil receiver's
+   `Unwrap`, say) makes the class `other`, so an error that reaches it
+   (an estimator's, or a client's that the tool loop returned) is still
+   recorded. What `maestro-llms`' tool loop does with a malformed error
+   from a host's `Outer` layer before it returns is that library's and
+   the host's layer's; this ADR does not change it.
 2. **Text the runtime writes itself keeps its words.** A runtime error
    that wraps an outside one (`cut off at the wrap-up point`, `bound the
    request`) keeps its own prefix, followed by the outside error's

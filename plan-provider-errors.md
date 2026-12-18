@@ -58,10 +58,14 @@ and the host's options; CLAUDE.md (load-bearing list, current state); the
 
 - A provider error quoting a credential in its Message, with a `Provider`,
   `Model` and `Kind` set from outside text, and one wrapping a `*url.Error`
-  whose URL has `?key=`: on an attempt that is retried and on one that ends
-  the run, the credential and the outside strings appear in no entry, run
-  record, status, checkpoint or telemetry event; the entry has the
-  normalized kind and the status, and the summary is only those (no route).
+  whose URL has `?key=`:
+  - on an attempt that fails and is retried successfully: no `model_failure`
+    entry (ADR 0014), and the credential and outside strings appear in no
+    entry, run record, checkpoint or telemetry event;
+  - on a logical call that fails for good and ends the run: its
+    `model_failure` entry has the normalized kind, the status and a message
+    of only those (no route), the outcome's detail the same summary, and the
+    credential and outside strings appear nowhere above.
 - A hard token budget whose estimator's `BoundChat` fails with a credential:
   the refusal's detail is `bound the request: other`, no credential; one
   returning a typed-nil `*llms.ProviderError` commits `bound the request:
