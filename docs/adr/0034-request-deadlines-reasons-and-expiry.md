@@ -341,15 +341,23 @@ types), and it is what Morris needs anyway to clear a run stuck
 
     **Rolling back runs the order backwards.** A host first stops writing
     the new shapes (no `RequestExpiry`, no types declaring reasons or
-    periods, no closing), then drains what already holds them: every
+    periods, no closing) and holds every answer to a request that carries
+    `reason` or `expires_at` (its response would embed them) until the
+    last worker is downgraded, then drains what already holds them: every
     non-terminal run whose trigger is a response whose request carries
     `reason` or `expires_at` (its handler's strict `DecodeResponse` in an
     older worker would refuse it, and a resubmission finds the same run),
     every unfinished closure (the sweep) and every `expired` cancel
     request's run, until none is left; only then does it replace workers
-    and store servers, and migrate down last (item 7's check refuses
-    otherwise). Runs that reached a terminal state are kept as they are:
-    an older reader reads only their status.
+    and store servers. Runs that reached a terminal state are kept as
+    they are: an older reader reads only their status. **The schema stays
+    at 3 unless no `expired` cancel request was ever recorded.** A
+    cancel request outlives its run, so any expiry leaves one; older
+    binaries run against schema 3 (a store accepts a newer schema, ADR
+    0027), so a rollback replaces binaries only. A host checks before
+    migrating down that no `expired` row and no unfinished closure
+    exists (the queries are in the release notes); item 7's down
+    migration refuses otherwise.
 
 ### What does not change
 
@@ -403,8 +411,12 @@ types), and it is what Morris needs anyway to clear a run stuck
     entries until the page is full or it has checked four times the
     page's size, and its cursor is the last entry it checked, not the
     last it returned, so a page may come back short, or empty, with more
-    to follow; the app host's pages and `/api/` routes page by that
-    cursor, never by the last request shown. A run that asks still
+    to follow; the app host's pages page by that cursor, never by the
+    last request shown. `GET /api/requests` gains `next`, that cursor,
+    to pass as `after` (an additive field, as `/api/runs` has); a caller
+    that derived `after` from the last request returned must move to
+    `next`, since a page can now be empty with `more` true, and the
+    release notes say so (pre-v1, ADR 0023). A run that asks still
     finishes; the expiry is never written to it.
 15. **No host here sets a deadline yet.** The standalone host and the app
     host pass no policy, so their requests have none, as before. A host
