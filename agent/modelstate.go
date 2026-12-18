@@ -77,6 +77,9 @@ type modelRun struct {
 	paramsStored bool
 	transitioned bool
 	stoppedLimit bool
+	// failureLogged says the model call in flight, or the last one, has
+	// had its error queued for the log by recordFailure (ADR 0033, item 3).
+	failureLogged bool
 }
 
 // turnState is a recorded turn and how far its calls are resolved.
@@ -464,19 +467,31 @@ func (r *modelRun) decide(ctx context.Context, out *toolloop.Outcome) (e *ending
 		}
 		// The wrappers return a context's error only once the loop's
 		// context has ended, so this came from the client.
-		return a.fail(ctx, ReasonModelError, fmt.Sprintf("state %q: %v", r.st.name, out.Err)), true
+		return r.failModel(ctx, "", out.Err), true
 	case toolloop.OutcomeLLMError, toolloop.OutcomeContextExceeded:
 		if r.stoppedLimit || ctx.Err() != nil {
 			return nil, true
 		}
-		return a.fail(ctx, ReasonModelError, fmt.Sprintf("state %q: %v", r.st.name, out.Err)), true
+		return r.failModel(ctx, "", out.Err), true
 	case toolloop.OutcomeToolError:
 		// The runtime's wrappers stop the loop only through abort, so this
 		// is toolloop refusing the state's configuration (a tool choice
 		// naming no tool, say) or a result it could not use.
 		return a.fail(ctx, ReasonStateError, fmt.Sprintf("state %q: %v", r.st.name, out.Err)), true
 	}
-	return a.fail(ctx, ReasonModelError, fmt.Sprintf("state %q: tool loop ended with %s: %v", r.st.name, out.Kind, out.Err)), true
+	return r.failModel(ctx, fmt.Sprintf("tool loop ended with %s: ", out.Kind), out.Err), true
+}
+
+// failModel ends the run for an error from the model client: the outcome's
+// detail is its summary, and an error recordFailure did not queue for the
+// log (one that reached no attempt) is queued now (ADR 0033).
+func (r *modelRun) failModel(ctx context.Context, prefix string, err error) *ending {
+	e := r.a.fail(ctx, ReasonModelError, fmt.Sprintf("state %q: %s%s", r.st.name, prefix, modelErrorSummary(err)))
+	if !r.failureLogged {
+		r.a.queueModelError(r.st.name, err)
+		r.failureLogged = true
+	}
+	return e
 }
 
 // recordingClient is the client decorator (ADR 0004, items 6 to 8, as
@@ -521,6 +536,7 @@ func (c *recordingClient) Complete(ctx context.Context, req llms.ChatRequest) (l
 	// the client's attempt layer (modelRun.attempt, ADR 0014), which finds
 	// this call in the context.
 	r.call = &callState{b: b, completes: completes, req: cloneRequest(&req)}
+	r.failureLogged = false
 	defer func() { r.call = nil }()
 	resp, err := c.client.Complete(context.WithValue(callCtx, attemptKey{}, r), req)
 	if r.abort != nil {
@@ -532,7 +548,7 @@ func (c *recordingClient) Complete(ctx context.Context, req llms.ChatRequest) (l
 	}
 	if err != nil {
 		if ctx.Err() == nil && errors.Is(context.Cause(callCtx), errWrapUpDue) {
-			if ferr := r.recordFailure(ctx, fmt.Errorf("cut off at the wrap-up point: %w", err), nil); ferr == errAbort { //nolint:errorlint // recordFailure returns errAbort itself
+			if ferr := r.recordFailure(ctx, &runtimeError{err: err, prefix: "cut off at the wrap-up point"}, nil); ferr == errAbort { //nolint:errorlint // recordFailure returns errAbort itself
 				return llms.ChatResponse{}, errAbort
 			}
 			r.wrapUp, r.restart = true, true
@@ -720,10 +736,11 @@ func (r *modelRun) recordAttempt(ctx context.Context, call *callState) error {
 // recordFailure commits the attempt's model_failure entry and returns the
 // error for the loop to classify.
 func (r *modelRun) recordFailure(ctx context.Context, err error, usage *Usage) error {
-	f := ModelFailureEntry{Message: err.Error(), Usage: usage}
-	var pe *llms.ProviderError
-	if errors.As(err, &pe) {
-		f.Kind, f.Status = string(pe.Kind), pe.StatusCode
+	// What the model client said is not the runtime's to keep: a summary,
+	// and the text only in the host's log if it lets it in (ADR 0033).
+	f := ModelFailureEntry{Message: modelErrorSummary(err), Kind: modelErrorKind(err), Usage: usage}
+	if f.Kind != "" {
+		f.Status = providerStatus(err)
 	}
 	// maestro-llms errors carry no usage, so a provider failure is charged
 	// its reservation; a response the runtime cannot record is charged the
@@ -734,6 +751,8 @@ func (r *modelRun) recordFailure(ctx context.Context, err error, usage *Usage) e
 	if !r.land(ctx, b, nil) {
 		return errAbort
 	}
+	r.a.queueModelError(r.st.name, err)
+	r.failureLogged = true
 	return err
 }
 
@@ -755,7 +774,7 @@ func (r *modelRun) recordTurn(ctx context.Context, resp *llms.ChatResponse, delt
 		// The provider call completed: its failure is recorded with the
 		// usage it reports, so the attempt is charged (ADR 0009).
 		usage := usageOf(&resp.Usage)
-		if r.recordFailure(ctx, fmt.Errorf("response cannot be recorded: %w", err), &usage) == errAbort { //nolint:errorlint // recordFailure returns errAbort itself
+		if r.recordFailure(ctx, &runtimeError{err: &runtimeText{err: err}, prefix: "response cannot be recorded"}, &usage) == errAbort { //nolint:errorlint // recordFailure returns errAbort itself
 			return llms.ChatResponse{}, errAbort
 		}
 		r.abort = a.fail(ctx, ReasonModelError, fmt.Sprintf("state %q: response cannot be recorded: %v", r.st.name, err))

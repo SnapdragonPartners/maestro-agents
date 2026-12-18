@@ -151,7 +151,7 @@ func (a *activation) refuseStart(ctx context.Context, ps []StartProblem) *ending
 	}
 	for _, p := range ps {
 		if p.Reason == ReasonBudgetUnenforceable {
-			return a.refuseBudget(ctx, &budgetRefusal{p.Reason, p.Budget, p.Detail})
+			return a.refuseBudget(ctx, &budgetRefusal{code: p.Reason, budget: p.Budget, detail: p.Detail})
 		}
 	}
 	return nil

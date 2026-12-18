@@ -1,6 +1,6 @@
 # 0014. The model client and attempt-level admission
 
-- **Status:** Accepted
+- **Status:** Accepted; amended by ADR-0033
 - **Date:** 2026-11-12
 
 ## Context

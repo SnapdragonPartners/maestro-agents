@@ -603,14 +603,15 @@ func TestModelStateModelError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out.Status != store.StatusFailed || out.Reason.Code != agent.ReasonModelError || !strings.Contains(out.Detail, "bad key") {
+	// The provider's text is not the runtime's to keep (ADR 0033).
+	if out.Status != store.StatusFailed || out.Reason.Code != agent.ReasonModelError || out.Detail != `state "work": auth (status 401)` {
 		t.Fatalf("outcome = %+v", out)
 	}
 	es := entries(t, s, "r1")
 	if got := kinds(es); !slices.Equal(got, []string{"activation_started", "run_started", "model_attempt", "model_failure", "outcome"}) {
 		t.Fatalf("record = %v", got)
 	}
-	if f := payload[agent.ModelFailureEntry](t, es[3]); f.Kind != "auth" || f.Status != 401 {
+	if f := payload[agent.ModelFailureEntry](t, es[3]); f.Kind != "auth" || f.Status != 401 || f.Message != "auth (status 401)" {
 		t.Fatalf("failure = %+v", f)
 	}
 }
