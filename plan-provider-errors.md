@@ -22,8 +22,10 @@ Review-only file, deleted before the push.
      response checks); summarized as its whole text.
    - `(c *Controller) logModelError(...)`: one Warn, `agent: model call
      failed`, with run, instance, state, `error_class`, and `detail` only if
-     `WithModelErrorLog(func(string) string)` was given (called under
-     `recover`; a panic logs no detail). It only queues the line on the
+     `WithModelErrorLog(func(string) string)` was given. Both getting the
+     error's text (`err.Error()`, which a typed-nil error's method can
+     panic in) and calling the function run under one `recover`; a panic in
+     either logs the line without detail. It only queues the line on the
      activation; `Activate` writes the queue as it returns, after the
      activation's last durable decision, on every return path.
 2. `agent/controller.go`/`telemetry.go`: the `WithModelErrorLog` option and
@@ -69,7 +71,8 @@ and the host's options; CLAUDE.md (load-bearing list, current state); the
 - A hard token budget whose estimator's `BoundChat` fails with a credential:
   the refusal's detail is `bound the request: other`, no credential; one
   returning a typed-nil `*llms.ProviderError` commits `bound the request:
-  unknown` without panicking.
+  unknown` without panicking, and with `WithModelErrorLog` set `Activate`
+  still returns that outcome and the warning has no detail.
 - A response the runtime's checks refuse keeps its diagnostic text.
 - A client error before any attempt (an outer layer returning a
   credential-bearing error before admission, the `noAttempt` path): no attempt

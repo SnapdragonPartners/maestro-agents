@@ -80,7 +80,8 @@ the host supplies.
    telemetry `Redactor`: that one decides what reaches the host's sink,
    which may be more restricted than its log, and keeping an event's
    `Detail` for the sink must not let it into the log. Without the
-   option, or if the function panics, nothing of the text is logged.
+   option, or if getting the error's text or
+   the function panics, nothing of the text is logged.
    The lines are queued as the errors are recorded and written only when
    the activation has made its last durable decision (as `Activate`
    returns, whatever it returns), so neither the log function's time
