@@ -489,52 +489,31 @@ func TestStopFindsAnUnusableStoreFirst(t *testing.T) {
 	}
 }
 
-// listings counts listings of claimable runs.
-type listings struct {
-	store.Store
-	n atomic.Int32
-}
-
-func (s *listings) Claimable(ctx context.Context) ([]store.Claimable, error) {
-	s.n.Add(1)
-	return s.Store.Claimable(ctx) //nolint:wrapcheck // a test double
-}
-
-// A batch of stops ending together is recorded together: not one listing
-// of the claimable runs per run.
-func TestBatchOfStopsDrained(t *testing.T) {
-	ctx := context.Background()
-	p := wsProgram(newWSAgent())
-	dir := t.TempDir()
-	writeWSConfig(t, dir, wsConfig(askAgents("1h")))
-	ws := openWS(t, p, dir)
-	const n = 40
-	var ids []string
-	for i := range n {
-		id := fmt.Sprintf("a.%02d", i)
-		ids = append(ids, id)
-		if _, _, err := ws.h.st.CreateRun(ctx, store.Run{ID: id, Instance: id, AgentType: "reader", TriggerID: id, TriggerKind: agent.TriggerFolder}); err != nil {
-			t.Fatal(err)
-		}
-		if _, _, err := ws.h.st.RequestCancel(ctx, id, store.CancelOperator); err != nil {
-			t.Fatal(err)
-		}
+// Results waiting together are recorded together: every instance freed
+// before the watch's next pass.
+func TestDrainRecordsEveryWaitingResult(t *testing.T) {
+	const n = 5
+	w := &watcher{
+		host:     &host{slots: make(admission, 1), logger: slog.New(slog.DiscardHandler)},
+		inflight: map[string]bool{}, unslotted: map[string]bool{}, notBefore: map[string]time.Time{},
+		backoff: map[string]time.Duration{}, refused: map[string]bool{}, results: make(chan *result, n),
 	}
-	count := &listings{Store: ws.h.st}
-	ws.h.st = count
-	defer runWS(t, ws)()
-	eventually(t, "every run stopped and its instance free", func() bool {
-		for _, id := range ids {
-			run, err := ws.h.st.Run(ctx, id)
-			if err != nil || !run.Status.Terminal() || !ws.h.locks.tryLock(id) {
-				return false
-			}
-			ws.h.locks.unlock(id)
+	for i := range n {
+		id := fmt.Sprintf("a.%d", i)
+		if !w.locks.tryLock(id) {
+			t.Fatal("not locked")
 		}
-		return true
-	})
-	if got := count.n.Load(); got > n/2 {
-		t.Fatalf("%d listings for %d stops", got, n)
+		w.inflight[id], w.unslotted[id] = true, true
+		w.results <- &result{Run: id, Instance: id, Status: store.StatusCancelled}
+	}
+	w.drain(false)
+	if len(w.results) != 0 || len(w.inflight) != 0 || len(w.unslotted) != 0 {
+		t.Fatalf("%d results left, %d in flight", len(w.results), len(w.inflight))
+	}
+	for i := range n {
+		if id := fmt.Sprintf("a.%d", i); !w.locks.tryLock(id) {
+			t.Fatalf("%s still locked", id)
+		}
 	}
 }
 
@@ -715,8 +694,8 @@ func TestStopRefusals(t *testing.T) {
 	whole := ws.h.st
 	// A write that failed and did not land.
 	ws.h.st = &cancelStore{Store: whole}
-	if _, err := ws.Stop(ctx, "a.x"); !errors.Is(err, ErrUnknownOutcome) || errors.Is(err, store.ErrUnusable) {
-		t.Fatalf("an unsure store = %v", err)
+	if _, err := ws.Stop(ctx, "a.x"); err == nil || errors.Is(err, ErrUnknownOutcome) || errors.Is(err, store.ErrUnusable) {
+		t.Fatalf("a write the read back shows did not land = %v", err)
 	}
 	if ws.h.stops.has("a.x") {
 		t.Fatal("a write the read back says did not land is kept")

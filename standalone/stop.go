@@ -28,7 +28,7 @@ type Stopped struct {
 //
 // ctx ends the read before the request is recorded, never its recording. An
 // error that leaves it unsure whether it was is ErrUnknownOutcome, and
-// asking again is safe; if it also wraps store.ErrUnusable, only the store
+// asking again is safe, as it is after a write a read shows did not land; if it also wraps store.ErrUnusable, only the store
 // reopened can say.
 func (ws *Workspace) Stop(ctx context.Context, id string) (st Stopped, err error) {
 	h := ws.h
@@ -57,20 +57,24 @@ func (ws *Workspace) Stop(ctx context.Context, id string) (st Stopped, err error
 		// says so to the read too, which the caller then reports, and the
 		// watch, woken, finds (ADR 0005, item 17).
 		_, ok, rerr := h.st.CancelRequest(dctx, run.ID)
-		if rerr != nil || !ok {
-			switch {
-			case errors.Is(err, store.ErrUnusable), errors.Is(rerr, store.ErrUnusable):
-				// Reported, and the watch told, below.
-			case rerr != nil:
+		unusable := errors.Is(err, store.ErrUnusable) || errors.Is(rerr, store.ErrUnusable)
+		switch {
+		case rerr == nil && ok:
+			recorded = true
+		case rerr == nil && !unusable:
+			// The read found none: the write did not land, which is no
+			// doubt. Asking again is safe.
+			return Stopped{}, fmt.Errorf("standalone: stop run %s: not recorded: %w", run.ID, err)
+		default:
+			if !unusable {
 				// Perhaps a stop: kept, so the watch reads it within a
-				// second, whatever its slots. A read that found none says
-				// the write did not land: nothing to keep.
+				// second, whatever its slots. A store left unusable is
+				// reported, and the watch told, below.
 				h.stops.addUnread(run.ID)
 			}
 			h.wakeWatch()
 			return Stopped{}, fmt.Errorf("%w: stop run %s: %w; then %w", ErrUnknownOutcome, run.ID, err, readErr(rerr))
 		}
-		recorded = true
 	}
 	if recorded {
 		h.logger.Info("standalone: stop requested", "run", run.ID)
