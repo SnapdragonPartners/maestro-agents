@@ -38,14 +38,14 @@ the host supplies.
    `detail` carry for an error that came from the model client or its
    estimator:
    - a `maestro-llms` provider error (`*llms.ProviderError` anywhere in
-     the chain): the model route the client was configured with (never
-     the error's own `Provider` and `Model` strings, which an adapter or
-     an outer layer can fill from upstream text), its kind and its HTTP
-     status (`anthropic/claude-x: rate_limited (status 429)`). The kind
-     is one of `maestro-llms`' `ErrorKind` constants, and any other
-     value is recorded as `unknown`; the entry's `kind` holds the same
-     normalized value, so telemetry's `ErrorKind` carries no outside
-     text either;
+     the chain): its kind and its HTTP status (`rate_limited (status
+     429)`), with no model route: the error's own `Provider` and `Model`
+     strings can be filled from upstream text by an adapter or an outer
+     layer, and so can what the client chain reports as its model (the
+     attempt's entry already records that, as before). The kind is one
+     of `maestro-llms`' `ErrorKind` constants, and any other value is
+     recorded as `unknown`; the entry's `kind` holds the same normalized
+     value, so telemetry's `ErrorKind` carries no outside text either;
    - a cancelled or timed-out context: `canceled` or `deadline`;
    - a network error (`net.Error`, `*url.Error`): `network`;
    - anything else: `other`.
@@ -73,8 +73,12 @@ the host supplies.
    which may be more restricted than its log, and keeping an event's
    `Detail` for the sink must not let it into the log. Without the
    option, or if the function panics, nothing of the text is logged.
-   This amends ADR 0016 item 10, whose log lines carry no error text,
-   for this one case, opt-in.
+   The line is written only after the record that summarizes the error
+   has committed (the failure entry, or the outcome), so neither the log
+   function's time nor its panic can change what is recorded, and once
+   per model call, tracked by a flag on the call, never by comparing
+   error values. This amends ADR 0016 item 10, whose log lines carry no
+   error text, for this one case, opt-in.
 4. **Telemetry projects the record, as before.** A `model_failure`
    event's `Detail` is the entry's message, so it now carries the
    summary rather than the text; the host's redactor still sees it

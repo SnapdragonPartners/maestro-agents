@@ -10,10 +10,10 @@ Review-only file, deleted before the push.
      `unknown`; empty for no provider error.
    - `modelErrorClass(err) string`: `provider`, `canceled`, `deadline`,
      `network` (`net.Error` or `*url.Error`), `other`, in that order.
-   - `modelErrorSummary(model ModelRef, err) string`: a provider error is
-     `<provider>/<model>: <kind>` plus ` (status N)` when N is not zero, from
-     the configured route (`ModelClient.Model()`), never the error's strings;
-     otherwise the class.
+   - `modelErrorSummary(err) string`: a provider error is its normalized
+     kind plus ` (status N)` when N is not zero, with no route (neither the
+     error's strings nor `ModelClient.Model()`, which an outer layer
+     answers); otherwise the class.
    - `runtimeError{prefix string; err error}` (`Error`, `Unwrap`): the runtime
      wrapping an outside error; summarized as `prefix + ": " + summary(err)`.
    - `runtimeText{err error}`: an error the runtime made entirely (its
@@ -21,22 +21,28 @@ Review-only file, deleted before the push.
    - `(c *Controller) logModelError(...)`: one Warn, `agent: model call
      failed`, with run, instance, state, `error_class`, and `detail` only if
      `WithModelErrorLog(func(string) string)` was given (called under
-     `recover`; a panic logs no detail).
+     `recover`; a panic logs no detail). Always called after the record
+     that summarizes the error has committed.
 2. `agent/controller.go`/`telemetry.go`: the `WithModelErrorLog` option and
    field.
 3. `agent/modelstate.go`:
    - `recordFailure(ctx, err, usage)`: `Message` the summary, `Kind` the
-     normalized kind, `Status` the provider's status; logs once.
+     normalized kind, `Status` the provider's status; logs after the entry
+     lands, and sets `modelRun.failureLogged` (reset when each model call
+     begins).
    - `cut off at the wrap-up point` uses `runtimeError`; `response cannot be
      recorded` wraps `runtimeText(checkResponse's error)`, both at the entry
      and at the ending.
    - The loop's endings and `noAttempt`'s use the summary; an error not yet
      logged (`noAttempt`: validation, an open circuit, the limiter, or an
-     error ending the loop that `recordFailure` did not see) is logged there,
-     each error at most once (`modelRun.logged`, compared with `errors.Is`).
-4. `agent/budget.go`: `bound`'s refusal detail is `bound the request: ` plus
-   the summary, and the error is logged (it is the activation's, with the
-   state).
+     error ending the loop that `recordFailure` did not see) is logged after
+     the outcome commits, unless `failureLogged` says this call's error was
+     logged already; no error values are compared.
+4. `agent/budget.go`: `bound`'s refusal carries the safe detail (`bound the
+   request: ` plus the summary) and, separately, the raw error;
+   `refuseBudget` commits the outcome first and only then logs the raw
+   error, so the log function's time cannot turn a `model_error` into a
+   deadline's reason.
 5. Telemetry: no code change; events project the entry.
 
 ## Docs
@@ -58,6 +64,12 @@ and the host's options; CLAUDE.md (load-bearing list, current state); the
 - A hard token budget whose estimator's `BoundChat` fails with a credential:
   the refusal's detail is `bound the request: other`, no credential.
 - A response the runtime's checks refuse keeps its diagnostic text.
+- A client error before any attempt (an outer layer returning a
+  credential-bearing error before admission, the `noAttempt` path): no attempt
+  recorded, outcome and status carry only the summary, the warning is logged
+  once, with detail only under `WithModelErrorLog`.
+- A log function that sleeps past the activation's deadline does not change
+  the recorded reason.
 - Each class's summary, and the kind normalization.
 - The log: with `WithModelErrorLog` the full text is logged once per error;
   without it, or with a panicking one, no text; never twice for one error.
