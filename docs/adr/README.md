@@ -70,6 +70,6 @@ template.
 | [0029](0029-published-artifacts.md) | Published artifacts | Proposed |
 | [0030](0030-requests-responses-and-display-blocks.md) | Requests, responses and display blocks | Proposed; amended by ADR-0034 |
 | [0031](0031-input-sources.md) | Input sources | Proposed; amended by ADR-0032 |
-| [0032](0032-the-app-host-and-bundles.md) | The app host and bundles | Proposed |
+| [0032](0032-the-app-host-and-bundles.md) | The app host and bundles | Proposed; amended by ADR-0034 |
 | [0033](0033-model-errors-in-records-and-logs.md) | Model errors in records and logs | Proposed |
 | [0034](0034-request-deadlines-reasons-and-expiry.md) | Request deadlines, reasons and expiry | Proposed |
