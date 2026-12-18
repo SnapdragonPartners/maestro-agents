@@ -60,6 +60,8 @@ func (ws *Workspace) Stop(ctx context.Context, id string) (Stopped, error) {
 // at once (its instance held, a read or a claim that failed, a lease not
 // yet expired) is carried out soon after it can be (ADR 0032, item 23).
 type pendingStops struct {
+	// runs holds each pending run: true for a stop known to be recorded,
+	// false for a run whose request could not be read.
 	runs map[string]bool
 	mu   sync.Mutex
 }
@@ -67,13 +69,31 @@ type pendingStops struct {
 // stopRecheck is how often the watch looks while stops are pending.
 const stopRecheck = time.Second
 
-func (p *pendingStops) add(run string) {
+// add keeps a run whose stop is known to be recorded.
+func (p *pendingStops) add(run string) { p.set(run, true) }
+
+// addUnread keeps a run whose request could not be read, unless it is
+// kept already.
+func (p *pendingStops) addUnread(run string) { p.set(run, false) }
+
+func (p *pendingStops) set(run string, recorded bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.runs == nil {
 		p.runs = map[string]bool{}
 	}
-	p.runs[run] = true
+	p.runs[run] = p.runs[run] || recorded
+}
+
+// dropUnread forgets a run kept only because its request could not be
+// read: a read that found none, which may have begun before a stop was
+// recorded, never forgets a stop.
+func (p *pendingStops) dropUnread(run string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if recorded, ok := p.runs[run]; ok && !recorded {
+		delete(p.runs, run)
+	}
 }
 
 func (p *pendingStops) drop(run string) {

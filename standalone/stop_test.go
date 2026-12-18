@@ -333,6 +333,31 @@ func TestStopOfARemovedAgentsRun(t *testing.T) {
 	}
 }
 
+// A read that found no request never forgets a stop recorded since; it
+// forgets only a run kept because its request was unread.
+func TestPendingStops(t *testing.T) {
+	var p pendingStops
+	p.add("stopped")
+	p.dropUnread("stopped") // a read that began before the stop
+	p.addUnread("unread")
+	p.addUnread("stopped") // a later failed read
+	if got := p.list(); !slices.Equal(got, []string{"stopped", "unread"}) {
+		t.Fatalf("pending = %v", got)
+	}
+	p.add("unread") // its stop is read after all
+	p.dropUnread("unread")
+	p.dropUnread("stopped")
+	if got := p.list(); !slices.Equal(got, []string{"stopped", "unread"}) {
+		t.Fatalf("pending = %v", got)
+	}
+	p.addUnread("other")
+	p.dropUnread("other")
+	p.drop("stopped")
+	if got := p.list(); !slices.Equal(got, []string{"unread"}) {
+		t.Fatalf("pending = %v", got)
+	}
+}
+
 // A stop retried after failed claims is retried when its delay is over,
 // not at the hourly poll.
 func TestStopRetriedAtItsDelay(t *testing.T) {

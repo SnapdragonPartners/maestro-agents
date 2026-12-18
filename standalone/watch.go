@@ -468,13 +468,13 @@ func (w *watcher) claimable(ctx context.Context) ([]store.Claimable, map[string]
 			stopping[c.Run] = true
 			w.stops.add(c.Run)
 		case known:
-			// None: a pending entry for it was one unread. A request is
-			// never removed, so none of Stop's is dropped here.
-			w.stops.drop(c.Run)
+			// None, as of a read that may have begun before a stop was
+			// recorded: only an entry for an unread request goes.
+			w.stops.dropUnread(c.Run)
 		default:
 			// Perhaps a stop: kept, so the watch looks again within a
 			// second, wherever the run is by then (ADR 0032, item 23).
-			w.stops.add(c.Run)
+			w.stops.addUnread(c.Run)
 		}
 	}
 	w.surveyed = true
