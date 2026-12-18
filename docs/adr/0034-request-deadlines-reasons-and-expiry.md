@@ -253,18 +253,21 @@ types), and it is what Morris needs anyway to clear a run stuck
       finished the run between the first read and the claim; then it
       releases the claim (`Release`) without writing and returns the run
       as it now is.
-    - **It reads the tail a page at a time.** A tail is bounded by one
-      step, not by bytes (a model turn's result commits can carry
-      object bytes before the next checkpoint), and the wire client
-      reads `Entries` in one response capped at `MaxResponseBytes`. So
-      `EndCancelled` reads through `store.RecordScanner` when the store
-      has it, and the wire client gains it (ADR 0026): `ScanEntries`
-      pages `GET /v1/runs/{run}/entries` with a new `limit` parameter,
-      each page cut by the server at a count and a byte budget below the
-      cap, at least one entry. A store server that predates `limit` is
-      covered by item 13's gate. An activation's own tail read over the
-      wire has the same limit today; moving it to `ScanEntries` is not
-      this ADR's.
+    - **Over the wire it runs on the store server.** A tail is bounded
+      by one step, not by bytes, and a single entry or checkpoint the
+      store accepted can exceed the wire client's response cap, so
+      reading them through the client could fail on every retry. When
+      the store is an `agent.CancelEnder` (`EndCancelled(ctx, run,
+      owner) (store.Run, []store.Entry, error)`), `EndCancelled` calls it
+      instead of doing the work itself, as `CloseRequest` uses the
+      server's status (item 8). `storehttp.Client` implements it with
+      `POST /v1/runs/{run}/end-cancelled` (`OpEndCancelled`, authorized
+      on the run's instance; ADR 0026), whose handler runs
+      `agent.EndCancelled` against its own store, so no record crosses
+      the wire; the response is the run and the entries it appended,
+      which the caller emits (item 11). Existing reads are unchanged. A
+      store server that predates the route answers 404, which the client
+      returns as `ErrUnsupported`; item 13's gate upgrades servers first.
     - **It keeps the run's consumption.** It reads the latest checkpoint
       envelope for the run (the runtime's own fields: consumption,
       budgets, publications, requests; never the agent's data, which
@@ -288,7 +291,9 @@ types), and it is what Morris needs anyway to clear a run stuck
     `EndOptions.Sink` set, the two entries are emitted after the commit
     as an activation's are (ADR 0016 items 1 to 3): `Detail` through
     `EndOptions.Redactor`, cleared without one. Without a sink nothing
-    is emitted; a host using `agent.StoreSink` passes it.
+    is emitted; a host using `agent.StoreSink` passes it. Over the wire
+    (item 10) the server returns the entries it appended, and the
+    caller's sink emits them; the server emits nothing.
 12. **A record without `run_started` is valid.** A run ended by item 10
     before it ever started has no `run_started` entry, and its status
     reports the reason with no state or step. Everything that reads
@@ -331,7 +336,10 @@ types), and it is what Morris needs anyway to clear a run stuck
     applies the same check: a closure found before it creates the run,
     or returned by `CreateRun` because it won, is `ErrRequestClosed`,
     never an `Accepted` answer, since acceptance means the handler's run
-    exists (ADR 0032 item 19). A run that asks still
+    exists (ADR 0032 item 19). Both hosts read the trigger again before
+    any exit that would ask the responder to retry or call the outcome
+    unknown (`ErrBusy`, `ErrUnknownOutcome`), and whenever a lookup
+    confirms a closure they return `ErrRequestClosed` directly. A run that asks still
     finishes; the expiry is never written to it.
 15. **No host here sets a deadline yet.** The standalone host and the app
     host pass no policy, so their requests have none, as before. A host
@@ -358,8 +366,9 @@ types), and it is what Morris needs anyway to clear a run stuck
   run in such a host does not end in a special way; the in-run wait is
   #71 (item 15). **Item 18:** #34 is built as decided here.
 - **ADR 0026:** the authorizer's `Call` carries `AgentType` and
-  `TriggerKind` for `CreateRun` (item 8); the entries route takes
-  `limit` and the client is a `store.RecordScanner` (item 10).
+  `TriggerKind` for `CreateRun` (item 8); the route
+  `POST /v1/runs/{run}/end-cancelled` and `OpEndCancelled`, the client an
+  `agent.CancelEnder` (item 10).
 - **ADR 0032, item 19:** `Workspace.Accept` refuses a closed request
   with `ErrRequestClosed` (item 14).
 - **ADR 0021 item 2 / ADR 0030 item 14:** `Respond` reports a closure
