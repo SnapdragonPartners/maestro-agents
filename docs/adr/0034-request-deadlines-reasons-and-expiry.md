@@ -339,6 +339,18 @@ types), and it is what Morris needs anyway to clear a run stuck
     version and only when a type or the host asks for them, so a host
     that does none of these writes nothing new.
 
+    **Rolling back runs the order backwards.** A host first stops writing
+    the new shapes (no `RequestExpiry`, no types declaring reasons or
+    periods, no closing), then drains what already holds them: every
+    non-terminal run whose trigger is a response whose request carries
+    `reason` or `expires_at` (its handler's strict `DecodeResponse` in an
+    older worker would refuse it, and a resubmission finds the same run),
+    every unfinished closure (the sweep) and every `expired` cancel
+    request's run, until none is left; only then does it replace workers
+    and store servers, and migrate down last (item 7's check refuses
+    otherwise). Runs that reached a terminal state are kept as they are:
+    an older reader reads only their status.
+
 ### What does not change
 
 14. **The request flow is ADR 0030's.** A request is open until a run
@@ -386,8 +398,13 @@ types), and it is what Morris needs anyway to clear a run stuck
     index (ADR 0032 item 19) also drops an entry whenever a read finds a
     run for its trigger (`Request`, `Accept`, `Respond`), and
     `Workspace.OpenRequests` checks each entry it returns with
-    `RunByTrigger` (one read per entry of a bounded page), dropping those
-    taken, answered or closed, a pending closure included. A run that asks still
+    `RunByTrigger`, dropping those taken, answered or closed, a pending
+    closure included. It refills the page: it reads on past dropped
+    entries until the page is full or it has checked four times the
+    page's size, and its cursor is the last entry it checked, not the
+    last it returned, so a page may come back short, or empty, with more
+    to follow; the app host's pages and `/api/` routes page by that
+    cursor, never by the last request shown. A run that asks still
     finishes; the expiry is never written to it.
 15. **No host here sets a deadline yet.** The standalone host and the app
     host pass no policy, so their requests have none, as before. A host
