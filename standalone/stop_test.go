@@ -445,7 +445,7 @@ func TestFullSlotsEndThePassForWork(t *testing.T) {
 	}
 	h.agents["a"] = &agentConf{name: "a", agentType: "reader"}
 	h.appConcurrency = 2
-	w.dispatch(ctx)
+	w.dispatch(ctx, false)
 	if n := reads.n.Load(); n != 1 {
 		t.Fatalf("%d runs read; want 1, the one that found the slots taken", n)
 	}
@@ -532,6 +532,26 @@ func TestRetryTimerAfterTheCutoff(t *testing.T) {
 	w.cutoff = now
 	if c, _ := w.retryTimer(); c != nil {
 		t.Fatal("a delay the dispatch saw over armed a timer")
+	}
+}
+
+// The pass's first dispatch, before the Outputs sweep, starts only runs
+// asked to stop: it reads no other run, and locks no instance whose copy the
+// sweep would then skip.
+func TestFirstDispatchOnlyStops(t *testing.T) {
+	ctx := context.Background()
+	mem := memstore.New()
+	reads := &runReads{Store: mem}
+	h := &host{st: reads, slots: make(admission, 1), agents: map[string]*agentConf{}, logger: slog.New(slog.DiscardHandler)}
+	w := &watcher{host: h, inflight: map[string]bool{}, notBefore: map[string]time.Time{}, refused: map[string]bool{},
+		expedited: map[string]bool{}, unslotted: map[string]bool{}, backoff: map[string]time.Duration{}}
+	if _, _, err := mem.CreateRun(ctx, store.Run{ID: "a.1", Instance: "a.1", AgentType: "reader", TriggerID: "1"}); err != nil {
+		t.Fatal(err)
+	}
+	w.dispatch(ctx, true) // the survey: nothing asked to stop
+	w.dispatch(ctx, true)
+	if n := reads.n.Load(); n != 0 || len(w.inflight) != 0 {
+		t.Fatalf("%d runs read, %d in flight", n, len(w.inflight))
 	}
 }
 

@@ -260,9 +260,10 @@ func (w *watcher) retryTimer() (<-chan time.Time, func()) {
 	return t.C, func() { t.Stop() }
 }
 
-// pass is one pass of the watch: claimable runs first, so unfinished work
-// resumes at once and a run asked to stop waits for no sweep (ADR 0032,
-// item 23); then pending outputs (item 11); then new files, and their runs.
+// pass is one pass of the watch: runs asked to stop first, so they wait for
+// no sweep (ADR 0032, item 23); then pending outputs (item 11), before any
+// other run locks an instance whose copy is pending; then claimable runs,
+// so unfinished work resumes; then new files, and their runs.
 func (w *watcher) pass(ctx context.Context) {
 	if w.storeUnusable.Load() {
 		w.logger.Error("standalone: the store must be reopened")
@@ -270,14 +271,15 @@ func (w *watcher) pass(ctx context.Context) {
 	}
 	going := func() bool { return !w.fatal && ctx.Err() == nil }
 	if going() {
-		w.dispatch(ctx)
+		w.dispatch(ctx, true)
 	}
 	if w.sink != nil && going() {
 		w.sink.sweep(ctx, w.host)
 	}
 	if going() {
+		w.dispatch(ctx, false) // after the sweep, which skips a locked instance
 		w.scanOnce(ctx)
-		w.dispatch(ctx)
+		w.dispatch(ctx, false)
 	}
 }
 
@@ -397,11 +399,12 @@ func (w *watcher) scanFolder(ctx context.Context, s *scanner) {
 // dispatch activates claimable runs up to the concurrency cap. A run with
 // a cancel request takes no slot (ADR 0032, item 23): its activation
 // commits cancelled before any step, so it never waits behind work that can
-// take hours, whatever holds the slots or waits for one.
-func (w *watcher) dispatch(ctx context.Context) {
+// take hours, whatever holds the slots or waits for one. With stopsOnly it
+// starts no other run.
+func (w *watcher) dispatch(ctx context.Context, stopsOnly bool) {
 	now := time.Now()
 	w.cutoff = now
-	if w.surveyed && !w.stopsPending(ctx) && len(w.inflight)-len(w.unslotted) >= w.concurrency() {
+	if w.surveyed && !w.stopsPending(ctx) && (stopsOnly || len(w.inflight)-len(w.unslotted) >= w.concurrency()) {
 		// Nothing can start but a run asked to stop, and none is waiting:
 		// no need to read the store. A request recorded by another way
 		// than Stop waits for a free slot, as before.
@@ -412,6 +415,9 @@ func (w *watcher) dispatch(ctx context.Context) {
 	for _, c := range claimable {
 		if w.fatal || ctx.Err() != nil {
 			return
+		}
+		if stopsOnly && !stopping[c.Run] {
+			continue
 		}
 		w.start(ctx, c, stopping[c.Run], now)
 	}
