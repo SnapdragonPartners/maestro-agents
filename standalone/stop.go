@@ -50,6 +50,9 @@ func (ws *Workspace) Stop(ctx context.Context, id string) (Stopped, error) {
 		// watch, woken, finds (ADR 0005, item 17).
 		_, ok, rerr := h.st.CancelRequest(dctx, run.ID)
 		if rerr != nil || !ok {
+			// Perhaps a stop: kept, so the watch reads it, and finds a
+			// store left unusable, within a second, whatever its slots.
+			h.stops.addUnread(run.ID)
 			h.wakeWatch()
 			return Stopped{}, fmt.Errorf("%w: stop run %s: %w; then %w", ErrUnknownOutcome, run.ID, err, readErr(rerr))
 		}

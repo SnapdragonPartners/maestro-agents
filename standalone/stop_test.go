@@ -3,6 +3,7 @@ package standalone
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"path/filepath"
 	"slices"
 	"sync/atomic"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/SnapdragonPartners/maestro-agents/agent"
 	"github.com/SnapdragonPartners/maestro-agents/store"
+	"github.com/SnapdragonPartners/maestro-agents/store/memstore"
 )
 
 // A run at work is told to stop at once, not at its next heartbeat, and
@@ -358,6 +360,66 @@ func TestPendingStops(t *testing.T) {
 	}
 }
 
+// unusableRunStore answers every read of a run as a store left unusable,
+// once broken is set.
+type unusableRunStore struct {
+	store.Store
+	broken atomic.Bool
+}
+
+func (s *unusableRunStore) Run(ctx context.Context, id string) (store.Run, error) {
+	if s.broken.Load() {
+		return store.Run{}, store.ErrUnusable
+	}
+	return s.Store.Run(ctx, id) //nolint:wrapcheck // a test double
+}
+
+// A pending stop's read that finds the store unusable stops the watch,
+// which looks at pending stops whatever its slots.
+func TestPendingStopFindsAnUnusableStore(t *testing.T) {
+	broken := &unusableRunStore{Store: memstore.New()}
+	broken.broken.Store(true)
+	w := &watcher{host: &host{st: broken}, refused: map[string]bool{}}
+	w.stops.addUnread("a.z") // as Stop keeps an unsure one
+	if w.stopsPending(context.Background()) || !w.fatal {
+		t.Fatalf("fatal = %v", w.fatal)
+	}
+}
+
+// runReads counts reads of run records.
+type runReads struct {
+	store.Store
+	n atomic.Int32
+}
+
+func (s *runReads) Run(ctx context.Context, id string) (store.Run, error) {
+	s.n.Add(1)
+	return s.Store.Run(ctx, id) //nolint:wrapcheck // a test double
+}
+
+// A pass that finds every slot taken by submissions reads no more runs that
+// need one.
+func TestFullSlotsEndThePassForWork(t *testing.T) {
+	ctx := context.Background()
+	mem := memstore.New()
+	reads := &runReads{Store: mem}
+	h := &host{st: reads, slots: make(admission, 1), agents: map[string]*agentConf{}, logger: slog.New(slog.DiscardHandler)}
+	h.slots <- struct{}{} // a submission's
+	w := &watcher{host: h, inflight: map[string]bool{}, notBefore: map[string]time.Time{}, refused: map[string]bool{},
+		expedited: map[string]bool{}, unslotted: map[string]bool{}, backoff: map[string]time.Duration{}, surveyed: true}
+	for _, id := range []string{"a.1", "a.2", "a.3"} {
+		if _, _, err := mem.CreateRun(ctx, store.Run{ID: id, Instance: id, AgentType: "reader", TriggerID: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.agents["a"] = &agentConf{name: "a", agentType: "reader"}
+	h.appConcurrency = 2
+	w.dispatch(ctx)
+	if n := reads.n.Load(); n != 1 {
+		t.Fatalf("%d runs read; want 1, the one that found the slots taken", n)
+	}
+}
+
 // countingStore counts reads of cancel requests.
 type countingStore struct {
 	store.Store
@@ -551,6 +613,9 @@ func TestStopRefusals(t *testing.T) {
 	ws.h.st = &cancelStore{Store: whole, lands: true, poisoned: true}
 	if _, err := ws.Stop(ctx, "a.z"); !errors.Is(err, ErrUnknownOutcome) || !errors.Is(err, store.ErrUnusable) {
 		t.Fatalf("a poisoned store = %v", err)
+	}
+	if !ws.h.stops.has("a.z") {
+		t.Fatal("an unsure stop is not kept for the watch to read")
 	}
 	ws.h.st = whole
 }

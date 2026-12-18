@@ -160,6 +160,9 @@ type watcher struct {
 	// then a stop recorded before the process started may be among them,
 	// so the watch looks every stopRecheck (ADR 0032, item 23).
 	surveyed bool
+	// slotsTaken is set in a pass that found every slot taken, so the rest
+	// of its runs that need one are not read for nothing.
+	slotsTaken bool
 }
 
 // watch runs the folder watch until ctx ends or the store must be
@@ -379,6 +382,7 @@ func (w *watcher) dispatch(ctx context.Context) {
 		// than Stop waits for a free slot, as before.
 		return
 	}
+	w.slotsTaken = false
 	claimable, stopping := w.claimable(ctx)
 	now := time.Now()
 	for _, c := range claimable {
@@ -399,6 +403,11 @@ func (w *watcher) stopsPending(ctx context.Context) bool {
 		switch {
 		case errors.Is(err, store.ErrNotFound), err == nil && (run.Status.Terminal() || w.refused[id]):
 			w.stops.drop(id)
+		case errors.Is(err, store.ErrUnusable):
+			// A stop's write may have left it so: the watch stops (ADR
+			// 0017, item 10).
+			w.fatal = true
+			return false
 		default:
 			pending = true
 		}
@@ -410,7 +419,7 @@ func (w *watcher) stopsPending(ctx context.Context) bool {
 // delay, its instance, or a slot, which a run asked to stop (free) does not
 // take.
 func (w *watcher) start(ctx context.Context, c store.Claimable, free bool, now time.Time) {
-	if !free && len(w.inflight)-len(w.unslotted) >= w.concurrency() || w.inflight[c.Instance] || w.refused[c.Run] {
+	if !free && (w.slotsTaken || len(w.inflight)-len(w.unslotted) >= w.concurrency()) || w.inflight[c.Instance] || w.refused[c.Run] {
 		return
 	}
 	wait, expedite := w.delayed(c, now, free)
@@ -426,7 +435,8 @@ func (w *watcher) start(ctx context.Context, c store.Claimable, free bool, now t
 	}
 	if !free && !w.slots.tryAcquire() {
 		// Every slot is taken by a submission or a response (ADR 0032,
-		// item 4): try again at the next tick.
+		// item 4): no other run needing one is tried this pass.
+		w.slotsTaken = true
 		w.locks.unlock(c.Instance)
 		return
 	}
