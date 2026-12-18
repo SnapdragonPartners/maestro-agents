@@ -143,16 +143,21 @@ types), and it is what Morris needs anyway to clear a run stuck
    an admin's Cancel (the run that asked is terminal, so cancelling it
    would change nothing). `agent.CloseRequest(ctx, s, req, cause, opts)`
    does it, and `agent.ExpireRequest` is `CloseRequest` with `expired`.
-   - **It checks before it writes.** The cause must be valid, and the
-     request must be one the store holds: `agent.FindRequest` reads the
-     asking run (found from the ID, ADR 0030 item 3) on the request's
-     instance and finds a `request_opened` entry with exactly that ID,
-     the same read that lists it as open (`RunRequests`, `OpenRequests`;
-     streamed where the store is a `store.RecordScanner`), so a host that
-     could list the request can verify it. Anything else is `ErrInvalid`
-     (or the read's error) with nothing written, so a bad call, a typo'd
-     ordinal included, never closes or consumes a request. The handler and
-     the request's content are not used: a closure does not depend on them.
+   - **It checks before it writes.** The cause must be valid. Then
+     `RunByTrigger(instance, request ID)`: a run already there is handled
+     as step 1 says (an answer's, or a closure to finish with its
+     payload's cause), without verifying the request again. Otherwise
+     the request must be open: the asking run (found from the ID, ADR
+     0030 item 3) must be on the request's instance and its status must
+     list exactly that ID among its open requests (ADR 0030 item 15; a
+     run opens at most 100, so the list is whole). The status comes from
+     the store's own `Status` when it has one (`agent.StatusReader`,
+     which `storehttp.Client` implements: the server computes it, so the
+     check is one bounded response however long the record), else from
+     `agent.Status`. Anything else is `ErrInvalid` (or the read's error)
+     with nothing written, so a bad call, a typo'd ordinal included,
+     never closes or consumes a request. The handler and the request's
+     content are not used: a closure does not depend on them.
    - Then, each step safe to repeat:
      1. `CreateRun` on the request's instance with the request's ID as
         the trigger ID, **the reserved agent type `agent.ClosureType`
@@ -303,7 +308,10 @@ types), and it is what Morris needs anyway to clear a run stuck
     request, before it submits or because a closure won the race to
     `CreateRun`, is reported as the request's run (its status and
     reason) with `ErrRequestClosed`, never activated and never taken for
-    a handler of the wrong type. A run that asks still
+    a handler of the wrong type. Before `Respond` returns `ErrBusy`, it
+    reads the request's trigger again: a closure created after its first
+    look (one the drain could not run) is reported the same way, so a
+    responder is never told to retry a request already closed. A run that asks still
     finishes; the expiry is never written to it.
 15. **No host here sets a deadline yet.** The standalone host and the app
     host pass no policy, so their requests have none, as before. A host
