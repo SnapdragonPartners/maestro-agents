@@ -203,10 +203,14 @@ types), and it is what Morris needs anyway to clear a run stuck
      `runnable` filter, authorized on the instance), and
      `agent.UnfinishedClosuresAll(ctx, reader)` lists them store-wide
      from `Reader.Claimable` (an unfinished closure is runnable with no
-     live owner once its caller is gone). A host that closes requests
-     sweeps, at start-up and periodically, every instance it may have
-     closed one on: it knows them (Morris's own run records name them),
-     or it has `Claimable`. Each goes to `EndCancelled`.
+     live owner once its caller is gone), for a host on its own store:
+     over the wire, `Claimable` is one response of every ready run,
+     which a busy store can push past the client's cap. So a host that
+     closes requests keeps a durable list of the instances it closes
+     them on (Morris's own run records are one), and sweeps those with
+     `UnfinishedClosures` at start-up and periodically; only a host on
+     its own store may sweep with `UnfinishedClosuresAll` instead. Each
+     goes to `EndCancelled`.
 9. **No worker runs a closure.**
    - Registration refuses a type whose name, or any of whose trigger
      kinds, begins `maestro-agents.` (the prefix ADR 0032 reserves for
@@ -257,17 +261,36 @@ types), and it is what Morris needs anyway to clear a run stuck
       by one step, not by bytes, and a single entry or checkpoint the
       store accepted can exceed the wire client's response cap, so
       reading them through the client could fail on every retry. When
-      the store is an `agent.CancelEnder` (`EndCancelled(ctx, run,
-      owner) (store.Run, []store.Entry, error)`), `EndCancelled` calls it
-      instead of doing the work itself, as `CloseRequest` uses the
-      server's status (item 8). `storehttp.Client` implements it with
-      `POST /v1/runs/{run}/end-cancelled` (`OpEndCancelled`, authorized
-      on the run's instance; ADR 0026), whose handler runs
-      `agent.EndCancelled` against its own store, so no record crosses
-      the wire; the response is the run and the entries it appended,
-      which the caller emits (item 11). Existing reads are unchanged. A
-      store server that predates the route answers 404, which the client
-      returns as `ErrUnsupported`; item 13's gate upgrades servers first.
+      the store is an `agent.CancelEnder` (`EndCancelled(ctx, run)
+      (agent.Ended, error)`), `EndCancelled` calls it instead of doing
+      the work itself, as `CloseRequest` uses the server's status (item
+      8). `storehttp.Client` implements it with
+      `POST /v1/runs/{run}/end-cancelled`, under these rules:
+      - **Authorization:** its own operation, `OpEndCancelled`, on the
+        run's instance, a control-plane grant a host gives as it gives
+        `OpRequestCancel` and `OpClaim`; it is never implied by a run
+        read.
+      - **Owner:** the server's, never the caller's: the claim is made
+        as `end-cancelled:<run>`, and only the fence that claim returns
+        reaches the commit and release, so a caller cannot act as an
+        owner its credential could not claim as.
+      - **Response:** `agent.Ended`, a bounded projection: the run's ID,
+        status and reason, and the entries it appended
+        (`activation_started` and `outcome`, small and of fixed shape),
+        never the run record with its trigger. The caller emits the
+        entries (item 11). A retry after a lost reply finds the run
+        terminal and returns the same projection without the entries,
+        whatever the trigger's size.
+      - **Errors:** refusals have classes of their own,
+        `no_cancel_request` (`ErrNoCancelRequest`) and
+        `not_activatable` (`ErrNotActivatable`, an envelope the server
+        cannot read), beside the existing ones (`not_found`,
+        `not_claimable`, `invalid`, `forbidden`); a store failure or an
+        unclassified answer is indeterminate, as for every route. A 404
+        with no error class (the route is absent: a server older than
+        this) is `ErrUnsupported`; a classified `not_found` is the
+        run's. Item 13's gate upgrades servers first.
+      The native path returns the same `agent.Ended`.
     - **It keeps the run's consumption.** It reads the latest checkpoint
       envelope for the run (the runtime's own fields: consumption,
       budgets, publications, requests; never the agent's data, which
@@ -339,7 +362,12 @@ types), and it is what Morris needs anyway to clear a run stuck
     exists (ADR 0032 item 19). Both hosts read the trigger again before
     any exit that would ask the responder to retry or call the outcome
     unknown (`ErrBusy`, `ErrUnknownOutcome`), and whenever a lookup
-    confirms a closure they return `ErrRequestClosed` directly. A run that asks still
+    confirms a closure they return `ErrRequestClosed` directly. The app
+    host maps it to a definite refusal on every answer surface: its
+    `/api/` routes answer 409 with the error class `request_closed`, its
+    request page says the request is closed (how an expiry is worded is
+    the page's), and a bundle renderer's answer call returns
+    `ErrRequestClosed` itself, never an untyped failure. A run that asks still
     finishes; the expiry is never written to it.
 15. **No host here sets a deadline yet.** The standalone host and the app
     host pass no policy, so their requests have none, as before. A host
