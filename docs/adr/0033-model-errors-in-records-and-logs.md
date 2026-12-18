@@ -73,11 +73,12 @@ the host supplies.
    which may be more restricted than its log, and keeping an event's
    `Detail` for the sink must not let it into the log. Without the
    option, or if the function panics, nothing of the text is logged.
-   The line is written only after the record that summarizes the error
-   has committed (the failure entry, or the outcome), so neither the log
-   function's time nor its panic can change what is recorded, and once
-   per model call, tracked by a flag on the call, never by comparing
-   error values. This amends ADR 0016 item 10, whose log lines carry no
+   The lines are queued as the errors are recorded and written only when
+   the activation has made its last durable decision (as `Activate`
+   returns, whatever it returns), so neither the log function's time
+   nor its panic can change what is recorded, a deadline included; and
+   once per model call, tracked by a flag on the call, never by
+   comparing error values. This amends ADR 0016 item 10, whose log lines carry no
    error text, for this one case, opt-in.
 4. **Telemetry projects the record, as before.** A `model_failure`
    event's `Detail` is the entry's message, so it now carries the
@@ -97,8 +98,9 @@ the host supplies.
 
 - A key a provider echoes, or a URL carrying one, never reaches a store,
   a run's status or the telemetry sink, whichever host runs the agent.
-- Whoever debugs a failed run finds the provider, kind and status in the
-  record, and the provider's explanation in the host's log if the host
+- Whoever debugs a failed run finds the kind and status in the record,
+  and the model route in the attempt's entry when an attempt was
+  recorded (a failure before any attempt has none), and the provider's explanation in the host's log if the host
   passed a log redactor that keeps it. Any other host's log has classes
   only.
 - Stores written before this keep whatever text they hold.
