@@ -179,14 +179,34 @@ types), and it is what Morris needs anyway to clear a run stuck
      2. `RequestCancel(run, cause)`, the payload's cause. If a request
         already stands, its first cause wins (ADR 0024 item 6).
      3. `agent.EndCancelled` (item 10), which commits the standing cause.
-   - A host that writes its own run record first (Morris) builds the run
-     with `agent.NewClosureRun(req, cause, at, runID)`, which makes the
+   - A host on its own store that writes its own run record first
+     builds the run with `agent.NewClosureRun(req, cause, at, runID)`
+     (over the wire it passes the run ID to the close route instead),
+     which makes the
      agent type, kind, trigger ID and payload and checks the cause (so no
      host hand-rolls a closure), verifies the request as above, creates
      it, and calls `EndCancelled`, which does step 2 when it is missing.
      `CloseRequest` does not check the deadline: when to expire is the
      host's decision (item 5), as a cancel is. The calls need the control
      plane's authority (`RequestCancel`), never a worker's.
+   - **Over the wire it runs on the store server.** Reading the winner
+     back (`RunByTrigger`, or `CreateRun` returning the run that won)
+     returns a whole run record, whose trigger holds an answer's request
+     and value and is not bounded by the client's response cap. So when
+     the store is an `agent.RequestCloser`, `CloseRequest` calls it, and
+     `storehttp.Client` implements it with
+     `POST /v1/instances/{instance}/requests/{request}/close` (body: the
+     cause, the host's run ID for the closure and its time), whose
+     handler runs `CloseRequest` and then `EndCancelled` against its own
+     store. It is authorized as `OpCloseRequest` on the instance, a
+     control-plane grant, and its owner, response and telemetry follow
+     item 10's route: the response is `agent.Closed`, of fixed size (the
+     request's run ID, its agent type, whether it is a closure, its
+     status and reason code, and whether this call made it), never a run
+     record; its errors are item 10's classes plus `invalid` for a bad
+     cause or a request not open. A host that writes its own run record
+     first (Morris) gives that record's run ID in the body. Only a host
+     on its own store calls `CreateRun` with `NewClosureRun` directly.
    - **Creating a closure is authorized as one.** Any run for a request's
      ID closes the request, so a credential that may create runs on an
      instance can already close its requests by answering them; a
@@ -271,16 +291,23 @@ types), and it is what Morris needs anyway to clear a run stuck
         `OpRequestCancel` and `OpClaim`; it is never implied by a run
         read.
       - **Owner:** the server's, never the caller's: the claim is made
-        as `end-cancelled:<run>`, and only the fence that claim returns
+        as `end-cancelled:` followed by the first 16 hex digits of the
+        SHA-256 of the run ID (30 bytes whatever the run ID's length,
+        within every store's owner limit), and only the fence that claim returns
         reaches the commit and release, so a caller cannot act as an
         owner its credential could not claim as.
-      - **Response:** `agent.Ended`, a bounded projection: the run's ID,
-        status and reason, and the entries it appended
-        (`activation_started` and `outcome`, small and of fixed shape),
-        never the run record with its trigger. The caller emits the
-        entries (item 11). A retry after a lost reply finds the run
-        terminal and returns the same projection without the entries,
-        whatever the trigger's size.
+      - **Response:** `agent.Ended`, an acknowledgement of fixed size:
+        the run's ID, status, reason code and whether this call ended it.
+        No record crosses the wire, neither the run with its trigger nor
+        the outcome entry with its consumption (whose model routes are
+        not bounded in bytes); the record keeps them in full. A retry
+        after a lost reply finds the run terminal and returns the same
+        acknowledgement.
+      - **Telemetry:** the server emits the two entries itself, after the
+        commit, through `agent.StoreSink` when its store is a
+        `store.Telemetry`, with `Detail` cleared (the server holds no
+        host redactor); otherwise none. A caller's `EndOptions.Sink` is
+        for the native path only.
       - **Errors:** refusals have classes of their own,
         `no_cancel_request` (`ErrNoCancelRequest`) and
         `not_activatable` (`ErrNotActivatable`, an envelope the server
@@ -315,8 +342,8 @@ types), and it is what Morris needs anyway to clear a run stuck
     as an activation's are (ADR 0016 items 1 to 3): `Detail` through
     `EndOptions.Redactor`, cleared without one. Without a sink nothing
     is emitted; a host using `agent.StoreSink` passes it. Over the wire
-    (item 10) the server returns the entries it appended, and the
-    caller's sink emits them; the server emits nothing.
+    (item 10) the server emits them to its store's telemetry, and the
+    caller's sink is not used.
 12. **A record without `run_started` is valid.** A run ended by item 10
     before it ever started has no `run_started` entry, and its status
     reports the reason with no state or step. Everything that reads
@@ -367,7 +394,14 @@ types), and it is what Morris needs anyway to clear a run stuck
     `/api/` routes answer 409 with the error class `request_closed`, its
     request page says the request is closed (how an expiry is worded is
     the page's), and a bundle renderer's answer call returns
-    `ErrRequestClosed` itself, never an untyped failure. A run that asks still
+    `ErrRequestClosed` itself, never an untyped failure. **A closed
+    request stays readable.** `Workspace.Request` reads a request whose
+    run is a closure as closed, not as an error and not as answered:
+    `RequestStatus` gains `ClosedBy` (the closure's run) and
+    `ClosedReason` (its cause, once the closure has ended), with
+    `AnsweredBy` empty and `Answerable` false. The request page and a
+    renderer's request read show it as closed, whether the closure came
+    before they read it or after. A run that asks still
     finishes; the expiry is never written to it.
 15. **No host here sets a deadline yet.** The standalone host and the app
     host pass no policy, so their requests have none, as before. A host
@@ -394,11 +428,16 @@ types), and it is what Morris needs anyway to clear a run stuck
   run in such a host does not end in a special way; the in-run wait is
   #71 (item 15). **Item 18:** #34 is built as decided here.
 - **ADR 0026:** the authorizer's `Call` carries `AgentType` and
-  `TriggerKind` for `CreateRun` (item 8); the route
-  `POST /v1/runs/{run}/end-cancelled` and `OpEndCancelled`, the client an
-  `agent.CancelEnder` (item 10).
-- **ADR 0032, item 19:** `Workspace.Accept` refuses a closed request
-  with `ErrRequestClosed` (item 14).
+  `TriggerKind` for `CreateRun` (item 8); the routes
+  `POST /v1/runs/{run}/end-cancelled` (`OpEndCancelled`, the client an
+  `agent.CancelEnder`, item 10) and
+  `POST /v1/instances/{instance}/requests/{request}/close`
+  (`OpCloseRequest`, the client an `agent.RequestCloser`, item 8), each
+  answering with a fixed-size acknowledgement and emitting its entries
+  server-side.
+- **ADR 0032, items 19 to 22:** `Workspace.Accept` refuses a closed
+  request with `ErrRequestClosed`, `Workspace.Request` reads it as
+  closed, and the app's answer surfaces map it (item 14).
 - **ADR 0021 item 2 / ADR 0030 item 14:** `Respond` reports a closure
   with `ErrRequestClosed` (item 14).
 - **ADR 0027:** migration 000003, whose down migration refuses while
