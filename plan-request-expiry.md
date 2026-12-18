@@ -1,6 +1,6 @@
 # Plan: ADR 0034 (review-only; deleted before the first PR is opened)
 
-Two PRs, in this order (the human operator: #34's work first, #63 next).
+Two PRs, in this order (the human operator: #34's work first, #63 next), released together: no release is cut between them, since a deadline without the closure path to enforce it would hold a request open forever (ADR 0034 item 13). PR 1's notes and docs say `RequestExpiry` needs PR 2.
 
 ## PR 1: reasons, deadlines and the `expired` cause (#34)
 

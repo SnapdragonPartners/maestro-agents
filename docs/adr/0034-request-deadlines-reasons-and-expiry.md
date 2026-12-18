@@ -136,9 +136,11 @@ types), and it is what Morris needs anyway to clear a run stuck
    left before its cancel request, which no older binary could finish):
    dropping or rewriting them would lose the recorded cause, and an
    unfinished closure would block its instance, so a downgrade first
-   needs the host to finish or decide them. Stores without migrations
-   (memory, file) have no downgrade; the release notes say to run the
-   sweep before going back. The memory and file
+   needs the host to finish or decide them. The guard protects the
+   schema; it is not permission to go back to older binaries, which
+   item 13 rules out once any new shape has been written. Stores
+   without migrations (memory, file) have no downgrade, and item 13
+   alone decides whether a host may go back. The memory and file
    stores and the wire form accept the cause; `storetest` checks it.
 8. **Expiring or cancelling a request is a closure run, ended without an
    activation.** An open request is closed by any run for its ID as
@@ -336,10 +338,17 @@ types), and it is what Morris needs anyway to clear a run stuck
     refuses a closure run as of a type it lacks, as a new one does.) So a host, in this order: migrates (000003); upgrades every
     store server (every process serving `storehttp` or opening the
     store), every worker and every agent module; and only then passes
-    `RequestExpiry`, deploys types that declare reasons or periods, or
-    closes requests. The fields are written only by a runtime of this
+    `RequestExpiry`, deploys types that declare reasons or periods,
+    closes requests, or records `RequestCancel` with `expired` on any
+    run (an older worker refuses that cause, and the first cause stands). The fields are written only by a runtime of this
     version and only when a type or the host asks for them, so a host
     that does none of these writes nothing new.
+
+    **Deadlines and closures ship in one release.** A deadline that
+    nothing can enforce would keep a request open forever, so the
+    release that lets a host pass `RequestExpiry` also has
+    `CloseRequest`, `EndCancelled` and the sweep (the plan's two PRs are
+    released together, never the first alone).
 
     **Once enabled, it only rolls forward.** "Rolling back" here means a
     host going back to an older release of this library; no agent's work
