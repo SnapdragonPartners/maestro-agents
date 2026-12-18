@@ -174,9 +174,12 @@ func usageOf(u *llms.Usage) Usage {
 	}
 }
 
-// ModelFailureEntry is the payload of a model_failure entry: the attempt's
-// observed error (ADR 0004, item 2). Kind is the maestro-llms error kind of
-// a provider error, empty for any other error. Usage is the usage reported,
+// ModelFailureEntry is the payload of a model_failure entry: what the
+// runtime knows of the attempt's error, never its text (ADR 0004 item 2,
+// ADR 0033 item 1). Message is the error's summary; Kind is a provider
+// error's maestro-llms error kind, "unknown" for a kind it does not
+// define, and empty for any other error; Status is a provider error's HTTP
+// status. Usage is the usage reported,
 // nil when none was: a provider error carries none, a response the runtime
 // cannot record does (ADR 0009).
 type ModelFailureEntry struct {

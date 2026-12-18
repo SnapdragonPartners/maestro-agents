@@ -39,6 +39,8 @@ type Controller struct {
 	redact   Redactor
 	creds    CredentialProvider
 	logger   *slog.Logger
+	// errorLog is WithModelErrorLog's function, nil for none.
+	errorLog func(string) string
 	retries  int
 	// telemetryTimeout bounds each Sink call: TelemetryTimeout, shortened
 	// only by tests.
@@ -198,6 +200,7 @@ func (c *Controller) Activate(ctx context.Context, in ActivationInput) (Outcome,
 		}
 	}
 	a.logEnd(e)
+	a.writeModelErrors()
 	return e.out, e.err
 }
 
@@ -213,6 +216,9 @@ type activation struct {
 	c      *Controller
 	// model is the model state running, if any.
 	model *modelRun
+	// modelErrors are the model errors to log when Activate returns (ADR
+	// 0033, item 3).
+	modelErrors []modelErrorLog
 	// tail is what the execution record holds past the checkpoint.
 	tail tailState
 	// start1 is the run's start while it is not yet committed.
@@ -265,6 +271,12 @@ type activation struct {
 type ending struct {
 	err error
 	out Outcome
+}
+
+// recorded reports whether the ending committed an outcome with the
+// reason: what a model error's log line waits for (ADR 0033, item 3).
+func (e *ending) recorded(reason string) bool {
+	return e != nil && e.err == nil && e.out.Reason.Code == reason
 }
 
 // durable returns the context for the controller's own store calls: not
@@ -935,9 +947,17 @@ func (a *activation) refuseBudget(ctx context.Context, r *budgetRefusal) *ending
 	if ctx.Err() != nil {
 		return a.endByCause(ctx)
 	}
-	return a.end(ctx, OutcomeEntry{
+	e := a.end(ctx, OutcomeEntry{
 		Status: store.StatusFailed, Reason: store.Reason{Code: r.code, Budget: r.budget}, Detail: r.detail,
 	})
+	if r.err != nil && e.recorded(ReasonModelError) {
+		state := ""
+		if a.model != nil {
+			state = a.model.st.name
+		}
+		a.queueModelError(state, r.err)
+	}
+	return e
 }
 
 // endByCause ends an activation whose context has ended, by the context's

@@ -241,6 +241,9 @@ func addSat(a, b int64) int64 {
 // budgetRefusal is an attempt the budgets refuse: the run fails with code,
 // naming budget.
 type budgetRefusal struct {
+	// err is the estimator's error behind a refusal, logged as a model
+	// error (ADR 0033); detail holds only its summary.
+	err                  error
 	code, budget, detail string
 }
 
@@ -254,7 +257,7 @@ type budgetRefusal struct {
 func (a *activation) admitTurn(req *llms.ChatRequest, c *ModelClient) *budgetRefusal {
 	b := &a.budgets
 	if b.Turns > 0 && a.used.Turns >= b.Turns {
-		return &budgetRefusal{ReasonBudgetExhausted, BudgetTurns, fmt.Sprintf("turn budget %d exhausted", b.Turns)}
+		return &budgetRefusal{code: ReasonBudgetExhausted, budget: BudgetTurns, detail: fmt.Sprintf("turn budget %d exhausted", b.Turns)}
 	}
 	if b.Tokens.Limit == 0 {
 		return nil
@@ -290,7 +293,7 @@ func (a *activation) admitTurn(req *llms.ChatRequest, c *ModelClient) *budgetRef
 		if b.Tokens.Estimated {
 			kind = "estimated"
 		}
-		return &budgetRefusal{ReasonBudgetExhausted, BudgetTokens, fmt.Sprintf(
+		return &budgetRefusal{code: ReasonBudgetExhausted, budget: BudgetTokens, detail: fmt.Sprintf(
 			"token budget %d: %d consumed, and the next request's input is %s at %d with a thinking budget of %d",
 			b.Tokens.Limit, a.used.Tokens, kind, input, thinking)}
 	}
@@ -321,18 +324,18 @@ func (a *activation) admitAttempt(req *llms.ChatRequest, c *ModelClient, retry b
 		}
 		tokens := int64(u.Tokens())
 		if tokens > left {
-			return Reservation{}, &budgetRefusal{ReasonBudgetExhausted, BudgetTokens, fmt.Sprintf(
+			return Reservation{}, &budgetRefusal{code: ReasonBudgetExhausted, budget: BudgetTokens, detail: fmt.Sprintf(
 				"token budget %d: %d consumed, and the next attempt's bound is %d", b.Tokens.Limit, a.used.Tokens, tokens)}
 		}
 		return Reservation{Tokens: tokens, MaxTokens: req.MaxTokens, Bound: true}, nil
 	}
 	est := c.est.EstimateChat(*req)
 	if b.Tokens.Limit > 0 && int64(est.InputTokens) >= left {
-		return Reservation{}, &budgetRefusal{ReasonBudgetExhausted, BudgetTokens, fmt.Sprintf(
+		return Reservation{}, &budgetRefusal{code: ReasonBudgetExhausted, budget: BudgetTokens, detail: fmt.Sprintf(
 			"token budget %d: %d consumed, and the next attempt's input is estimated at %d", b.Tokens.Limit, a.used.Tokens, est.InputTokens)}
 	}
 	if b.Tokens.Limit > 0 && retry && int64(est.Tokens()) > left {
-		return Reservation{}, &budgetRefusal{ReasonBudgetExhausted, BudgetTokens, fmt.Sprintf(
+		return Reservation{}, &budgetRefusal{code: ReasonBudgetExhausted, budget: BudgetTokens, detail: fmt.Sprintf(
 			"token budget %d: %d consumed, and the retry is estimated at %d", b.Tokens.Limit, a.used.Tokens, est.Tokens())}
 	}
 	return Reservation{Tokens: int64(est.Tokens()), MaxTokens: req.MaxTokens}, nil
@@ -344,16 +347,14 @@ func (a *activation) admitAttempt(req *llms.ChatRequest, c *ModelClient, retry b
 func (a *activation) bound(req *llms.ChatRequest, c *ModelClient) (ratelimit.UsageUnits, *budgetRefusal) {
 	bounder, ok := c.est.(middleware.InputBounder)
 	if !ok {
-		return ratelimit.UsageUnits{}, &budgetRefusal{ReasonBudgetUnenforceable, BudgetTokens,
-			"hard token budget: the model client's estimator gives no input bound (middleware.InputBounder); configure the budget as estimated"}
+		return ratelimit.UsageUnits{}, &budgetRefusal{code: ReasonBudgetUnenforceable, budget: BudgetTokens, detail: "hard token budget: the model client's estimator gives no input bound (middleware.InputBounder); configure the budget as estimated"}
 	}
 	u, ok, err := bounder.BoundChat(c.Model(), *req)
 	if err != nil {
-		return ratelimit.UsageUnits{}, &budgetRefusal{ReasonModelError, "", fmt.Sprintf("bound the request: %v", err)}
+		return ratelimit.UsageUnits{}, &budgetRefusal{err: err, code: ReasonModelError, detail: modelErrorSummary(&runtimeError{err: err, prefix: "bound the request"})}
 	}
 	if !ok {
-		return ratelimit.UsageUnits{}, &budgetRefusal{ReasonBudgetUnenforceable, BudgetTokens,
-			"hard token budget: no known-safe input bound for this request (an image or document, tools on a provider that does not document their overhead, a provider with no bound, or provider parameters); configure the budget as estimated"}
+		return ratelimit.UsageUnits{}, &budgetRefusal{code: ReasonBudgetUnenforceable, budget: BudgetTokens, detail: "hard token budget: no known-safe input bound for this request (an image or document, tools on a provider that does not document their overhead, a provider with no bound, or provider parameters); configure the budget as estimated"}
 	}
 	return u, nil
 }

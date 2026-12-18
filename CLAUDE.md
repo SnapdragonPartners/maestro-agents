@@ -47,8 +47,8 @@ and bundles and the multi-agent app host in process (`bundle`,
 `standalone.OpenWorkspace`, ADR 0032, #32 PR A), and its process
 (`apphost.Main`, `standalone.SetupWorkspace`, #32 PR B1), and its
 pages, `/api/` routes and bundle renderers (#32 PR B2), and stopping a
-run from its page (ADR 0032 item 23). Required before the next release:
-#65. After it, the external contract's remaining gaps are
+run from its page (ADR 0032 item 23), and model errors kept out of
+records as text (ADR 0033, #65). After them, the external contract's remaining gaps are
 schedule triggers (#33), the in-run wait with headless hosts (#34) and
 holding a tool call for approval (TOOL-4, the policy's `pending`
 verdict). Pluggable execution environments are #56, and a small example
@@ -542,6 +542,16 @@ Load-bearing decisions so far:
   through `Workspace.Stop` (item 23): the cancel request, cause
   `operator`, admitted as an answer is, and the activation's heartbeat
   made to beat at once
+- Model errors in records and logs (ADR 0033, Proposed, #65): an error
+  from the model client or its estimator is never kept as text: a
+  `model_failure` entry's message and a `model_error` outcome's detail
+  are `modelErrorSummary`'s (a provider error's normalized kind and
+  status, no route; else `canceled`, `deadline`, `network` or `other`;
+  the runtime's own words kept, `runtimeError`/`runtimeText`); its full
+  text reaches the host's log only through the opt-in
+  `WithModelErrorLog`, not the telemetry `Redactor`, written as
+  `Activate` returns so the log cannot change what is recorded; a
+  host's `Observer` and `Outer` layers are outside this
 
 ### Related repositories
 
