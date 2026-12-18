@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -289,6 +290,8 @@ func TestStopRecordedBeforeAStart(t *testing.T) {
 	}
 	reads.failing.Store(true)
 	defer runWS(t, ws)()
+	// Unread, it is kept as a stop, wherever it goes meanwhile.
+	eventually(t, "the unread run kept", func() bool { return slices.Contains(ws.h.stops.list(), stopped.ID) })
 	time.Sleep(300 * time.Millisecond)
 	reads.failing.Store(false)
 	eventually(t, "the stopped run ended", func() bool {
@@ -297,6 +300,36 @@ func TestStopRecordedBeforeAStart(t *testing.T) {
 	})
 	for range cap(ws.h.slots) {
 		ws.h.slots.release()
+	}
+}
+
+// A removed agent's stopped run is left alone: no pending stop for it, so
+// the watch does not look every second.
+func TestStopOfARemovedAgentsRun(t *testing.T) {
+	ctx := context.Background()
+	p := wsProgram(newWSAgent())
+	dir := t.TempDir()
+	writeWSConfig(t, dir, wsConfig(askAgents("1h")))
+	ws := openWS(t, p, dir)
+	run := store.Run{ID: "b.z", Instance: "b.z", AgentType: "other", TriggerID: "z", TriggerKind: agent.TriggerFolder}
+	if _, _, err := ws.h.st.CreateRun(ctx, run); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws.Stop(ctx, run.ID); err != nil {
+		t.Fatal(err)
+	}
+	_ = ws.Close()
+	agents := askAgents("1h")
+	delete(agents, "b")
+	writeWSConfig(t, dir, wsConfig(agents))
+	ws = openWS(t, p, dir)
+	defer runWS(t, ws)()
+	time.Sleep(2500 * time.Millisecond) // two rechecks, were there any
+	if n := len(ws.h.stops.list()); n != 0 {
+		t.Fatalf("%d pending stops for a run not served", n)
+	}
+	if st, err := ws.h.st.Run(ctx, run.ID); err != nil || st.Status != store.StatusRunnable {
+		t.Fatalf("the removed agent's run = %s, %v; want it left alone", st.Status, err)
 	}
 }
 

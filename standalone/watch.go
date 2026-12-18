@@ -156,10 +156,9 @@ type watcher struct {
 	// unfinished.
 	interrupted int
 	fatal       bool
-	// surveyed is true once a listing of the claimable runs has read every
-	// one's cancel request: until then a stop recorded before the process
-	// started may be among them, so the watch looks every stopRecheck (ADR
-	// 0032, item 23).
+	// surveyed is true once the claimable runs have been listed: until
+	// then a stop recorded before the process started may be among them,
+	// so the watch looks every stopRecheck (ADR 0032, item 23).
 	surveyed bool
 }
 
@@ -444,8 +443,10 @@ func (w *watcher) start(ctx context.Context, c store.Claimable, free bool, now t
 }
 
 // claimable lists the claimable runs, and those of them with a cancel
-// request, which it keeps as pending stops; none if it cannot list them. A
-// listing that read every request completes the survey.
+// request, which it keeps as pending stops, as it does a run whose request
+// it could not read, until a read says it has none; none if it cannot list
+// them. The first listing completes the survey: what it could not read is
+// pending.
 func (w *watcher) claimable(ctx context.Context) ([]store.Claimable, map[string]bool) {
 	runs, err := w.st.Claimable(ctx)
 	if err != nil {
@@ -454,19 +455,29 @@ func (w *watcher) claimable(ctx context.Context) ([]store.Claimable, map[string]
 		return nil, nil
 	}
 	stopping := map[string]bool{}
-	all := true
 	for _, c := range runs {
 		if w.fatal || ctx.Err() != nil {
 			return nil, nil
 		}
+		if w.refused[c.Run] {
+			continue // another configuration's, left alone
+		}
 		requested, known := w.cancelRequested(ctx, c.Run)
-		all = all && known
-		if requested {
+		switch {
+		case requested:
 			stopping[c.Run] = true
+			w.stops.add(c.Run)
+		case known:
+			// None: a pending entry for it was one unread. A request is
+			// never removed, so none of Stop's is dropped here.
+			w.stops.drop(c.Run)
+		default:
+			// Perhaps a stop: kept, so the watch looks again within a
+			// second, wherever the run is by then (ADR 0032, item 23).
 			w.stops.add(c.Run)
 		}
 	}
-	w.surveyed = w.surveyed || all
+	w.surveyed = true
 	return runs, stopping
 }
 
