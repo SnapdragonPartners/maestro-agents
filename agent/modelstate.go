@@ -487,7 +487,7 @@ func (r *modelRun) decide(ctx context.Context, out *toolloop.Outcome) (e *ending
 // log (one that reached no attempt) is queued now (ADR 0033).
 func (r *modelRun) failModel(ctx context.Context, prefix string, err error) *ending {
 	e := r.a.fail(ctx, ReasonModelError, fmt.Sprintf("state %q: %s%s", r.st.name, prefix, modelErrorSummary(err)))
-	if !r.failureLogged {
+	if !r.failureLogged && e.recorded(ReasonModelError) {
 		r.a.queueModelError(r.st.name, err)
 		r.failureLogged = true
 	}

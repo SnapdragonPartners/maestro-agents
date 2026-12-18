@@ -273,6 +273,12 @@ type ending struct {
 	out Outcome
 }
 
+// recorded reports whether the ending committed an outcome with the
+// reason: what a model error's log line waits for (ADR 0033, item 3).
+func (e *ending) recorded(reason string) bool {
+	return e != nil && e.err == nil && e.out.Reason.Code == reason
+}
+
 // durable returns the context for the controller's own store calls: not
 // cancelled with the activation (ADR 0003, item 17).
 func durable(ctx context.Context) context.Context { return context.WithoutCancel(ctx) }
@@ -944,7 +950,7 @@ func (a *activation) refuseBudget(ctx context.Context, r *budgetRefusal) *ending
 	e := a.end(ctx, OutcomeEntry{
 		Status: store.StatusFailed, Reason: store.Reason{Code: r.code, Budget: r.budget}, Detail: r.detail,
 	})
-	if r.err != nil {
+	if r.err != nil && e.recorded(ReasonModelError) {
 		state := ""
 		if a.model != nil {
 			state = a.model.st.name

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/url"
 	"strings"
@@ -248,6 +249,8 @@ func TestEstimatorErrorNotRecorded(t *testing.T) {
 	}{
 		"text":      {errors.New("estimator saw " + secret), "bound the request: other", secret},
 		"typed nil": {typedNil, "bound the request: unknown", ""},
+		// fmt writes the typed nil as <nil> when it wraps it: a detail, no text.
+		"wrapped typed nil": {fmt.Errorf("estimate: %w", typedNil), "bound the request: unknown", "estimate: <nil>"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := newErrorWorld(t, agent.WithModelErrorLog(keepAll))
@@ -295,5 +298,48 @@ func TestPanickingModelErrorLog(t *testing.T) {
 	}
 	if logs := w.logs.String(); !strings.Contains(logs, "agent: model call failed") || strings.Contains(logs, "detail=") {
 		t.Fatalf("logs:\n%s", logs)
+	}
+}
+
+// outcomeRefusing is a store that refuses every commit holding an outcome.
+type outcomeRefusing struct{ store.Store }
+
+func (s outcomeRefusing) Commit(ctx context.Context, f store.Fence, ops []store.Op) error {
+	for _, op := range ops {
+		if op.Kind == store.OpAppendEntry && op.AppendEntry != nil && op.AppendEntry.Kind == agent.EntryOutcome {
+			return errors.New("the disk is full")
+		}
+	}
+	return s.Store.Commit(ctx, f, ops) //nolint:wrapcheck // a test double
+}
+
+// A model error whose outcome the store refused was never recorded: the log
+// function never sees its text, before an attempt or from the estimator.
+func TestModelErrorNotLoggedWhenItsOutcomeIsRefused(t *testing.T) {
+	for name, tc := range map[string]struct {
+		cfg agent.ModelClientConfig
+		b   agent.Budgets
+	}{
+		"before an attempt": {agent.ModelClientConfig{Limiter: &leakyLimiter{}}, agent.Budgets{}},
+		"estimator":         {agent.ModelClientConfig{Estimator: failingBounder{err: errors.New("saw " + secret)}}, agent.Budgets{Tokens: agent.TokenBudget{Limit: 1_000_000}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var seen []string
+			logFn := func(text string) string { seen = append(seen, text); return text }
+			base := newBackend(t, "memstore").open()
+			createLedgerRun(t, base)
+			var logs bytes.Buffer
+			c := agent.NewController(outcomeRefusing{base}, registry(t, ledgerType(&execLog{})),
+				agent.WithModelErrorLog(logFn), agent.WithLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+			client := scripted(ledgerScript)
+			client.ModelRef = llms.ModelRef{Provider: llms.ProviderAnthropic, Name: "scripted"}
+			mc := newModelClient(t, client, tc.cfg)
+			if _, err := activateClient(context.Background(), c, claim(t, base), mc, 0, tc.b); !errors.Is(err, agent.ErrStoreFailure) {
+				t.Fatalf("Activate = %v, want ErrStoreFailure", err)
+			}
+			if len(seen) != 0 || strings.Contains(logs.String(), "agent: model call failed") {
+				t.Fatalf("logged %q:\n%s", seen, logs.String())
+			}
+		})
 	}
 }

@@ -127,17 +127,22 @@ func modelErrorSummary(err error) (s string) {
 			s = modelErrorOther
 		}
 	}()
-	if pe, ok := err.(*llms.ProviderError); ok && pe == nil { //nolint:errorlint // a typed nil at the top, before walking the chain through it
-		return string(llms.ErrorKindUnknown)
-	}
-	// The outermost runtime wrapper first: its prefix, then what it wraps.
-	var re *runtimeError
-	if errors.As(err, &re) && re != nil {
-		return re.prefix + ": " + modelErrorSummary(re.err)
-	}
-	var rt *runtimeText
-	if errors.As(err, &rt) && rt != nil && rt.err != nil {
-		return rt.Error()
+	// The runtime's own wrappers are where it puts them, at the top: found
+	// without walking an outside error's chain, which a typed nil's Unwrap
+	// could break (ADR 0033, item 2).
+	switch e := err.(type) { //nolint:errorlint // the runtime's wrappers are never wrapped
+	case *runtimeError:
+		if e != nil {
+			return e.prefix + ": " + modelErrorSummary(e.err)
+		}
+	case *runtimeText:
+		if e != nil && e.err != nil {
+			return e.Error()
+		}
+	case *llms.ProviderError:
+		if e == nil {
+			return string(llms.ErrorKindUnknown)
+		}
 	}
 	if kind, status, ok := providerError(err); ok {
 		if status != 0 {
