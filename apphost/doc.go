@@ -17,5 +17,6 @@
 //
 // What the pages show, an agent wrote, perhaps from a document somebody
 // sent: the templates escape all of it, and a file it made is only ever a
-// download. Every answer to a request goes through process.answer.
+// download. Every answer to a request goes through process.answer,
+// and every request to stop a run through process.cancelRun.
 package apphost

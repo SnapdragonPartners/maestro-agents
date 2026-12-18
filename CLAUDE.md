@@ -46,9 +46,9 @@ package, `Host.Respond`, ADR 0030), and input sources (`agent.Input`,
 and bundles and the multi-agent app host in process (`bundle`,
 `standalone.OpenWorkspace`, ADR 0032, #32 PR A), and its process
 (`apphost.Main`, `standalone.SetupWorkspace`, #32 PR B1), and its
-pages, `/api/` routes and bundle renderers (#32 PR B2). Required before
-the next release: stopping a run from its page, and #65. After them, the
-external contract's remaining gaps are
+pages, `/api/` routes and bundle renderers (#32 PR B2), and stopping a
+run from its page (ADR 0032 item 23). Required before the next release:
+#65. After it, the external contract's remaining gaps are
 schedule triggers (#33), the in-run wait with headless hosts (#34) and
 holding a tool call for approval (TOOL-4, the policy's `pending`
 verdict). Pluggable execution environments are #56, and a small example
@@ -538,7 +538,10 @@ Load-bearing decisions so far:
   judge; a renderer is mounted at `/agents/<bundle>/` behind the same
   checks, without the session's credentials, answering only from a
   checked unsafe request it is handling, its response headers enforced
-  by `guardedWriter`
+  by `guardedWriter`; a run is stopped from its page or by the API
+  through `Workspace.Stop` (item 23): the cancel request, cause
+  `operator`, admitted as an answer is, and the activation's heartbeat
+  made to beat at once
 
 ### Related repositories
 

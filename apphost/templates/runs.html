@@ -21,10 +21,20 @@
 <dt>Last activity</dt><dd>{{stamp .LastActivity}}</dd>
 <dt>Run</dt><dd><code>{{.Run}}</code></dd>
 </dl>
-{{with .Requests}}<h2>Waiting for you</h2>
+{{if .CanStop}}<p><a href="/runs/{{.Run}}/stop">Stop this run</a></p>
+{{end}}{{with .Requests}}<h2>Waiting for you</h2>
 <ul>{{range .}}<li><a href="/requests/{{.ID}}">{{.Title}}</a></li>
 {{end}}</ul>
 {{end}}{{with .Artifacts}}<h2>Files</h2>
 <ul>{{range .}}<li><a href="/runs/{{$run}}/artifacts/{{.Digest}}?name={{.Name}}" download>{{.Name}}</a> <span class="note">{{size .Size}}</span></li>
 {{end}}</ul>
 {{end}}{{end}}{{template "foot" .}}{{end}}
+
+{{define "stop"}}{{template "head" .}}{{template "nav"}}
+{{$csrf := .CSRF}}{{with .Data}}<p>{{.Agent}} is working on {{with .Input}}<strong>{{.}}</strong>{{else}}an answer{{end}}. It stops as soon as it safely can, and what it has already done stays done.</p>
+<p>This cannot be undone. {{if .Input}}Putting the same file in the Inbox again does not start it again.{{else}}The answer it was given cannot be given again.{{end}}</p>
+<form method="post" action="/runs/{{.Run}}/stop">
+<input type="hidden" name="csrf" value="{{$csrf}}">
+<button type="submit">Stop this run</button> <a href="/runs/{{.Run}}">Let it go on</a>
+</form>
+{{end}}{{template "foot" .}}{{end}}

@@ -24,7 +24,7 @@ const (
 
 // The refusals of an answer before the workspace sees it.
 var (
-	errStopping   = errors.New("the app is closing: open it again to answer")
+	errStopping   = errors.New("the app is closing: open it again first")
 	errNoOperator = errors.New("say who is answering")
 	errOperator   = errors.New("the name is too long or has a character that cannot be shown")
 	errValueSize  = errors.New("the answer is larger than the 1 MiB this app takes")
@@ -51,11 +51,11 @@ func (h *process) answer(ctx context.Context, sess *session, a standalone.Answer
 	case len(a.Value) > maxValue:
 		return standalone.Accepted{}, errValueSize
 	}
-	ws := h.admitAnswer()
+	ws := h.admit()
 	if ws == nil {
 		return standalone.Accepted{}, errStopping
 	}
-	defer h.answers.Done()
+	defer h.writes.Done()
 	acc, err := ws.Accept(ctx, a)
 	if err == nil && acc.Created && sess != nil {
 		h.srv.sessions.setOperator(sess, a.Operator)
@@ -63,16 +63,27 @@ func (h *process) answer(ctx context.Context, sess *session, a standalone.Answer
 	return acc, err //nolint:wrapcheck // failure maps it
 }
 
-// admitAnswer counts an answer in, or returns nil when the process is not
-// running or has been told to stop: the signal ends runCtx, and the watch,
-// before stop sets the state.
-func (h *process) admitAnswer() *standalone.Workspace {
+// cancelRun asks a run to stop, for a page or the API, admitted as an answer
+// is. It needs no name: nothing records who asked.
+func (h *process) cancelRun(ctx context.Context, run string) (standalone.Stopped, error) {
+	ws := h.admit()
+	if ws == nil {
+		return standalone.Stopped{}, errStopping
+	}
+	defer h.writes.Done()
+	return ws.Stop(ctx, run) //nolint:wrapcheck // failure maps it
+}
+
+// admit counts in an answer or a request to stop a run, or returns nil when
+// the process is not running or has been told to stop: the signal ends
+// runCtx, and the watch, before stop sets the state.
+func (h *process) admit() *standalone.Workspace {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.state != stateRunning || h.runCtx.Err() != nil {
 		return nil
 	}
-	h.answers.Add(1)
+	h.writes.Add(1)
 	return h.ws.Load()
 }
 
@@ -96,9 +107,9 @@ func (s *server) failure(err error) (int, string) {
 	case errors.Is(err, errStopping):
 		return http.StatusServiceUnavailable, err.Error()
 	case errors.Is(err, store.ErrUnusable) && errors.Is(err, standalone.ErrUnknownOutcome):
-		return http.StatusServiceUnavailable, "the answer may or may not have been recorded: open the app again to see"
+		return http.StatusServiceUnavailable, "it may or may not have been recorded: open the app again to see"
 	case errors.Is(err, standalone.ErrUnknownOutcome):
-		return http.StatusServiceUnavailable, "the answer may or may not have been recorded: reload the request to see"
+		return http.StatusServiceUnavailable, "it may or may not have been recorded: reload the page to see"
 	case errors.Is(err, standalone.ErrBusy):
 		return http.StatusConflict, "the agent is still working on this item: try again in a moment"
 	case errors.Is(err, agent.ErrInvalidResponse):

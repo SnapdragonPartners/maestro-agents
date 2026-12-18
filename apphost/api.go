@@ -49,6 +49,12 @@ func limitOf(q url.Values, def int) (int, error) {
 	return min(n, maxPerPage), nil
 }
 
+// runStatuses are the statuses runs are listed by, in the order a page
+// offers them.
+func runStatuses() []store.Status {
+	return []store.Status{store.StatusRunnable, store.StatusSucceeded, store.StatusFailed, store.StatusCancelled}
+}
+
 // runList is a page of an agent's runs, newest first.
 type runList struct {
 	// Next is the cursor of the page after this, empty on the last.
@@ -66,7 +72,7 @@ func (s *server) runs(ws *standalone.Workspace, r *request, q url.Values) (*runL
 	rq := store.RunQuery{Newest: true, Limit: limit, After: q.Get("after")}
 	if q.Has("status") {
 		st := store.Status(q.Get("status"))
-		if !st.Valid() {
+		if !slices.Contains(runStatuses(), st) {
 			return nil, &refusal{"no such status", http.StatusBadRequest}
 		}
 		rq.Status = []store.Status{st}
@@ -121,6 +127,24 @@ func (s *server) apiRun(w http.ResponseWriter, r *request) {
 		return
 	}
 	s.json(w, http.StatusOK, st)
+}
+
+// apiStop asks a run to stop: 202, since it has yet to end, or 200 when it
+// had already ended. The run is in the path, so no body is read.
+func (s *server) apiStop(w http.ResponseWriter, r *request) {
+	if s.workspace(w, r) == nil {
+		return
+	}
+	st, err := s.h.cancelRun(r.Context(), r.ids["run"])
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	status := http.StatusAccepted
+	if st.Ended {
+		status = http.StatusOK
+	}
+	s.json(w, status, st)
 }
 
 func (s *server) apiRequests(w http.ResponseWriter, r *request) {

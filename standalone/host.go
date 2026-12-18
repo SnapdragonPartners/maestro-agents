@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/SnapdragonPartners/maestro-agents/agent"
@@ -58,12 +59,21 @@ type host struct {
 	// 20 and 21); nil for ADR 0017's host.
 	requests *requestIndex
 	wake     chan struct{}
+	// stops are the runs asked to stop by Stop and not yet seen ended
+	// (ADR 0032, item 23).
+	stops pendingStops
+	// beats holds, by instance, the channel that makes its activation's
+	// heartbeat beat at once (beatNow).
+	beats sync.Map
 	// locks serializes activations per instance in the process.
 	locks instanceLocks
 	// appPrincipal and appConcurrency are the app host's shared settings.
 	appPrincipal string
 	owner        string
 	oneOnce      sync.Once
+	// storeUnusable is set by a caller outside the watch that found the
+	// store must be reopened, so the watch stops (ADR 0017, item 10).
+	storeUnusable atomic.Bool
 	// maxInput bounds an input file.
 	maxInput       int64
 	appConcurrency int
@@ -142,6 +152,14 @@ func (h *host) makeFileRun(ctx context.Context, in *input, kind string, a *agent
 // activate claims a run's instance and activates the run (ADR 0017, items
 // 14, 17 and 18). It always returns a result.
 func (h *host) activate(ctx context.Context, run *store.Run) *result {
+	return h.activateRun(ctx, run, true)
+}
+
+// activateRun is activate, copying a terminal run's publications into
+// Outputs if copy is true; otherwise the next sweep copies them, one at a
+// time (ADR 0032, item 11), as for an activation that took no slot (item
+// 23).
+func (h *host) activateRun(ctx context.Context, run *store.Run, copyOut bool) *result {
 	dctx := context.WithoutCancel(ctx)
 	a, ok := h.agentOf(run.Instance)
 	if !ok || !h.serves(run.Instance, run.AgentType) {
@@ -189,7 +207,7 @@ func (h *host) activate(ctx context.Context, run *store.Run) *result {
 	}
 	h.logger.Info("standalone: run activated", "run", run.ID, "status", out.Status, "reason", out.Reason.Code,
 		"budget", out.Reason.Budget, "steps", out.Steps)
-	if h.sink != nil {
+	if h.sink != nil && copyOut {
 		h.sink.afterActivation(ctx, h, run, out.Status)
 	}
 	return &result{Run: run.ID, Instance: run.Instance, Outcome: out, Status: out.Status, Reason: out.Reason}
@@ -222,42 +240,38 @@ func (h *host) afterError(ctx context.Context, run *store.Run, err error, fence 
 // startHeartbeat renews the claim's lease until ctx ends; the host ends
 // it when the activation returns. A heartbeat that returns a cancel
 // request cancels the activation with the request's cause (ADR 0024, item
-// 6) and goes on renewing the lease until the activation's final commit.
+// 6; beatNow makes it look at once, and again soon if that beat fails) and
+// goes on renewing the lease until the activation's final commit.
 // Its channel delivers one value when it has stopped: the
 // store.ErrUnusable that stopped it, after cancelling the activation (ADR
 // 0017, item 10), or nil.
 func (h *host) startHeartbeat(ctx context.Context, cancel context.CancelCauseFunc, f store.Fence) <-chan error {
 	done := make(chan error, 1)
+	// Before the activation reads its run's cancel request: one recorded
+	// after that read finds the channel here.
+	now := make(chan struct{}, 1)
+	h.beats.Store(f.Instance, now)
 	go func() {
 		var fatal error
 		defer func() { done <- fatal }()
+		defer h.beats.CompareAndDelete(f.Instance, now)
 		t := time.NewTicker(h.heartbeat)
 		defer t.Stop()
 		requested := false
 		for {
+			urgent := false
 			select {
 			case <-ctx.Done():
 				return
 			case <-t.C:
+			case <-now:
+				urgent = true
 			}
 			_, req, err := h.st.Heartbeat(context.WithoutCancel(ctx), f, leaseDuration)
 			switch {
 			case err == nil && req != nil && !requested:
-				// A cancel request: the activation commits cancelled
-				// with its cause at its next safe point (ADR 0024,
-				// item 6; ADR 0017, item 18 as amended). A cause
-				// outside the three is the store breaking its
-				// contract: never a cancellation or a shutdown; the
-				// run's next activation ends with ErrStoreFailure.
 				requested = true
-				cause := agent.CancelCause(req.Cause)
-				if cause == nil {
-					h.logger.Error("standalone: cancel request with an unknown cause; the store broke its contract",
-						"instance", f.Instance, "run", req.Run)
-					continue
-				}
-				h.logger.Info("standalone: cancel requested", "instance", f.Instance, "run", req.Run, "cause", string(req.Cause))
-				cancel(fmt.Errorf("cancel request: %w", cause))
+				h.cancelFor(req, f, cancel)
 			case err == nil:
 			case errors.Is(err, store.ErrOwnership):
 				if h.releasedByUs(ctx, f) {
@@ -273,10 +287,31 @@ func (h *host) startHeartbeat(ctx context.Context, cancel context.CancelCauseFun
 				return
 			default:
 				h.logger.Warn("standalone: heartbeat failed", "instance", f.Instance, "error_class", errorClass(err))
+				if urgent {
+					// A beat for a stop: tried again soon, not at the
+					// next tick (ADR 0032, item 23).
+					time.AfterFunc(stopRecheck, func() { nudge(now) })
+				}
 			}
 		}
 	}()
 	return done
+}
+
+// cancelFor cancels an activation for the cancel request its heartbeat
+// found: it commits cancelled with the request's cause at its next safe
+// point (ADR 0024, item 6; ADR 0017, item 18 as amended). A cause outside
+// the three is the store breaking its contract: never a cancellation or a
+// shutdown; the run's next activation ends with ErrStoreFailure.
+func (h *host) cancelFor(req *store.CancelRequest, f store.Fence, cancel context.CancelCauseFunc) {
+	cause := agent.CancelCause(req.Cause)
+	if cause == nil {
+		h.logger.Error("standalone: cancel request with an unknown cause; the store broke its contract",
+			"instance", f.Instance, "run", req.Run)
+		return
+	}
+	h.logger.Info("standalone: cancel requested", "instance", f.Instance, "run", req.Run, "cause", string(req.Cause))
+	cancel(fmt.Errorf("cancel request: %w", cause))
 }
 
 // releasedByUs reports whether the instance has no owner at the fence's

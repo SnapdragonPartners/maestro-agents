@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -910,6 +911,53 @@ func TestHeartbeatCancelRequest(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the heartbeat did not stop")
+	}
+}
+
+// failingBeatStore fails heartbeats while fails is above zero.
+type failingBeatStore struct {
+	store.Store
+	fails atomic.Int32
+}
+
+func (f *failingBeatStore) Heartbeat(ctx context.Context, fence store.Fence, lease time.Duration) (store.Ownership, *store.CancelRequest, error) {
+	if f.fails.Add(-1) >= 0 {
+		return store.Ownership{}, nil, errors.New("transient")
+	}
+	return f.Store.Heartbeat(ctx, fence, lease) //nolint:wrapcheck // a test double
+}
+
+// A beat for a stop that fails is beaten again a second later, not at the
+// next tick (ADR 0032, item 23).
+func TestHeartbeatForAStopRetried(t *testing.T) {
+	ctx := context.Background()
+	mem := memstore.New()
+	st := &failingBeatStore{Store: mem}
+	h := &host{st: st, heartbeat: time.Hour, logger: slog.New(slog.DiscardHandler)}
+	if _, _, err := mem.CreateRun(ctx, store.Run{ID: "r1", Instance: "i1", AgentType: "probe", TriggerID: "t1"}); err != nil {
+		t.Fatal(err)
+	}
+	own, err := mem.Claim(ctx, "i1", "me", leaseDuration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	life, stop := context.WithCancel(ctx)
+	defer stop()
+	_ = h.startHeartbeat(life, cancel, own.Fence())
+	if _, _, err = mem.RequestCancel(ctx, "r1", store.CancelOperator); err != nil {
+		t.Fatal(err)
+	}
+	st.fails.Store(1)
+	h.beatNow("i1")
+	select {
+	case <-actx.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("the stop was not delivered after a failed beat")
+	}
+	if !errors.Is(context.Cause(actx), agent.ErrOperator) {
+		t.Fatalf("cause = %v", context.Cause(actx))
 	}
 }
 

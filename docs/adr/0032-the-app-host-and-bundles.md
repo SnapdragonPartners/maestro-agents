@@ -595,9 +595,48 @@ multi-user deployment does not use it.
     as ADR 0022 item 7 has it: reading needs no name, and the app's
     sign-in link opens a new session each time.
 
-**Required before the release, after PR B2:** stopping a run from its
-page (a human operator's decision, 2026-12-17), over the cancel request
-of ADR 0024 item 6.
+### Stopping a run (after PR B2)
+
+23. **A person can stop a run from its page**, which a human operator
+    required before the release (2026-12-17). It is ADR 0024 item 6's
+    cancel request with the cause `operator`, recorded by
+    `Workspace.Stop` and admitted as an answer is (item 20), so a stop
+    is recorded or refused, never lost to the process ending. A request
+    recorded is not yet a run stopped: an activation already committing
+    the run's end is not called back, and the run keeps that outcome.
+    - **It takes effect at once.** An activation learns of a request
+      from its heartbeat, which beats every 20 seconds; a stop makes
+      that heartbeat beat immediately, and wakes the watch to claim a
+      run nothing is executing, which it activates **without a slot**:
+      such an activation commits `cancelled` before any step, so it
+      makes no model call, and it never waits behind work that holds or
+      awaits the slots (item 4's cap is on work, and this is none). Its
+      earlier steps' publications are copied by the next sweep, one at
+      a time, not by the activation. The host keeps each run it was asked
+      to stop, finds a cancel request for, or cannot read the request
+      of, until it sees that run ended or reads that it has none (after
+      a restart, from the requests themselves, listed every second until
+      the first listing succeeds; after it, only the requests of runs
+      kept or waiting out a retry delay are read), runs it does not
+      serve aside; a request whose recording fails is read back, and a
+      store it left unusable is reported as one to reopen; and a heartbeat beaten for a stop that
+      fails beats again a second later; while any run is kept the
+      watch looks at least every second, whatever its slots and poll
+      interval: a stop it cannot carry out at once (its instance held,
+      a read or a claim that failed, a lease not yet expired, a retry
+      delay running) is carried out within a second of becoming
+      possible. The watch also wakes when any retry delay is over. It does wait for the watch's own pass in progress, a scan
+      of the inboxes or a sweep of pending copies, which a run's work
+      never extends; a pass a stop wakes dispatches before it sweeps. Another process's host still learns
+      at its next heartbeat, which the app host, the store's only
+      opener, never needs.
+    - **The page asks first**, on a page of its own: a stop cannot be
+      undone, since a file is worked on once per store (item 8) and a
+      request is answered once. The API does not ask.
+    - **No name is asked for.** The cancel request has no place for one,
+      and nothing is decided in the person's name, as an answer is.
+    - A bundle's renderer cannot stop a run; it can link to the run's
+      page.
 
 ### Amendments
 

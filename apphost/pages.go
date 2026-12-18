@@ -112,25 +112,66 @@ func (s *server) runsPage(w http.ResponseWriter, r *request) {
 	}
 	s.render(w, http.StatusOK, "runs", &view{Title: "Runs", Data: runsView{
 		runList: page, Agent: q.Get("agent"), Status: q.Get("status"), Agents: agents,
-		Statuses: []store.Status{store.StatusRunnable, store.StatusSucceeded, store.StatusFailed, store.StatusCancelled},
+		Statuses: runStatuses(),
 	}})
 }
 
-func (s *server) runPage(w http.ResponseWriter, r *request) {
+// runView is a run's page.
+type runView struct {
+	standalone.RunStatus
+	// CanStop is false for a run that has ended or is being stopped.
+	CanStop bool
+}
+
+// run reads the run a page is about, or answers the request itself and
+// returns nil.
+func (s *server) run(w http.ResponseWriter, r *request) *runView {
 	ws := s.workspace(w, r)
 	if ws == nil {
-		return
+		return nil
 	}
 	st, err := ws.Status(r.Context(), r.ids["run"])
 	if err != nil {
 		s.failPage(w, err)
+		return nil
+	}
+	return &runView{RunStatus: st, CanStop: !ended(st.Phase) && st.Phase != agent.PhaseStopping}
+}
+
+func (s *server) runPage(w http.ResponseWriter, r *request) {
+	v := s.run(w, r)
+	if v == nil {
 		return
 	}
-	title := st.Input
+	title := v.Input
 	if title == "" {
 		title = "Run"
 	}
-	s.render(w, http.StatusOK, "run", &view{Title: title, Refresh: !ended(st.Phase), Data: &st})
+	s.render(w, http.StatusOK, "run", &view{Title: title, Refresh: !ended(v.Phase), Data: v})
+}
+
+// stopPage asks whether to stop a run, which cannot be undone.
+func (s *server) stopPage(w http.ResponseWriter, r *request) {
+	v := s.run(w, r)
+	switch {
+	case v == nil:
+	case !v.CanStop:
+		redirect(w, "/runs/"+v.Run) // which says why
+	default:
+		s.render(w, http.StatusOK, "stop", &view{Title: "Stop this run?", CSRF: r.sess.csrf, Data: v})
+	}
+}
+
+func (s *server) stopSubmit(w http.ResponseWriter, r *request) {
+	if s.workspace(w, r) == nil {
+		return
+	}
+	st, err := s.h.cancelRun(r.Context(), r.ids["run"])
+	if err != nil {
+		s.failPage(w, err)
+		return
+	}
+	redirect(w, "/runs/"+st.Run)
 }
 
 func ended(p agent.Phase) bool {

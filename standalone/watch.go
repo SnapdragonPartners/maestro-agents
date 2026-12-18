@@ -147,12 +147,25 @@ type watcher struct {
 	// request: once each, so a cancellation that fails backs off as any
 	// other activation does (Codex round 1 on 85a8abb).
 	expedited map[string]bool
+	// unslotted holds the instances activated for a cancel request, which
+	// take no slot.
+	unslotted map[string]bool
 	results   chan *result
-	scans     []*scanner
+	// cutoff is the time the last dispatch judged retry delays by: a delay
+	// over after it has yet to be acted on.
+	cutoff time.Time
+	scans  []*scanner
 	// interrupted counts activations a shutdown or a store failure left
 	// unfinished.
 	interrupted int
 	fatal       bool
+	// surveyed is true once the claimable runs have been listed: until
+	// then a stop recorded before the process started may be among them,
+	// so the watch looks every stopRecheck (ADR 0032, item 23).
+	surveyed bool
+	// slotsTaken is set in a pass that found every slot taken, so the rest
+	// of its runs that need one are not read for nothing.
+	slotsTaken bool
 }
 
 // watch runs the folder watch until ctx ends or the store must be
@@ -166,6 +179,7 @@ func (h *host) watch(ctx context.Context) int {
 		backoff:   map[string]time.Duration{},
 		refused:   map[string]bool{},
 		expedited: map[string]bool{},
+		unslotted: map[string]bool{},
 		results:   make(chan *result),
 	}
 	wctx, stop := context.WithCancelCause(ctx)
@@ -178,14 +192,7 @@ func (h *host) watch(ctx context.Context) int {
 		h.logger.Info("standalone: watching", "agents", len(h.agents), "folders", len(w.scans), "concurrency", h.concurrency())
 	}
 	for {
-		if w.sink != nil && !w.fatal && wctx.Err() == nil {
-			w.sink.sweep(wctx, h) // pending outputs, at start-up and every poll (ADR 0032, item 11)
-		}
-		if !w.fatal && wctx.Err() == nil {
-			w.dispatch(wctx) // claimable runs first: unfinished work resumes at once
-			w.scanOnce(wctx)
-			w.dispatch(wctx)
-		}
+		w.pass(wctx)
 		if w.fatal || wctx.Err() != nil {
 			stop(nil)
 			for len(w.inflight) > 0 {
@@ -193,13 +200,86 @@ func (h *host) watch(ctx context.Context) int {
 			}
 			return w.exitCode()
 		}
+		retry, stopRetry := w.retryTimer()
+		recheck, stopRecheckTimer := w.recheckTimer()
 		select {
 		case <-wctx.Done():
 		case r := <-w.results:
 			w.done(r, wctx.Err() != nil)
+			w.drain(wctx.Err() != nil)
 		case <-tick.C:
 		case <-w.wake: // a run was accepted, or a lock or slot came free
+		case <-retry: // a retry delay is over
+		case <-recheck: // a stop is pending
 		}
+		stopRetry()
+		stopRecheckTimer()
+	}
+}
+
+// drain records every result already waiting, so a batch of activations
+// ending together (stops, which take no slot) frees its instances before
+// the next pass rather than one a pass (ADR 0032, item 23).
+func (w *watcher) drain(shuttingDown bool) {
+	for {
+		select {
+		case r := <-w.results:
+			w.done(r, shuttingDown)
+		default:
+			return
+		}
+	}
+}
+
+// recheckTimer fires after stopRecheck while a stop is pending or the
+// first survey is not done, and never otherwise.
+func (w *watcher) recheckTimer() (<-chan time.Time, func()) {
+	if w.surveyed && len(w.stops.list()) == 0 {
+		return nil, func() {}
+	}
+	t := time.NewTimer(stopRecheck)
+	return t.C, func() { t.Stop() }
+}
+
+// retryTimer fires when the first retry delay still running is over, so a
+// run waits out its delay and no longer, however long the poll interval
+// (ADR 0032, item 23); it never fires when none is running.
+func (w *watcher) retryTimer() (<-chan time.Time, func()) {
+	var first time.Time
+	for _, at := range w.notBefore {
+		// After the last dispatch's time, which judged the rest: one that
+		// has passed since fires at once.
+		if at.After(w.cutoff) && (first.IsZero() || at.Before(first)) {
+			first = at
+		}
+	}
+	if first.IsZero() {
+		return nil, func() {}
+	}
+	t := time.NewTimer(max(time.Until(first), 0))
+	return t.C, func() { t.Stop() }
+}
+
+// pass is one pass of the watch: runs asked to stop first, so they wait for
+// no sweep (ADR 0032, item 23); then pending outputs (item 11), before any
+// other run locks an instance whose copy is pending; then claimable runs,
+// so unfinished work resumes; then new files, and their runs.
+func (w *watcher) pass(ctx context.Context) {
+	if w.storeUnusable.Load() {
+		w.logger.Error("standalone: the store must be reopened")
+		w.fatal = true
+	}
+	going := func() bool { return !w.fatal && ctx.Err() == nil }
+	if going() {
+		w.dispatch(ctx, true)
+	}
+	if w.sink != nil && going() {
+		w.sink.sweep(ctx, w.host)
+	}
+	if going() {
+		w.dispatch(ctx, false) // after the sweep, which skips a locked instance
+		w.scanOnce(ctx)
+		w.dispatch(ctx, false)
 	}
 }
 
@@ -316,53 +396,153 @@ func (w *watcher) scanFolder(ctx context.Context, s *scanner) {
 	}
 }
 
-// dispatch activates claimable runs up to the concurrency cap.
-func (w *watcher) dispatch(ctx context.Context) {
-	if len(w.inflight) >= w.concurrency() {
+// dispatch activates claimable runs up to the concurrency cap. A run with
+// a cancel request takes no slot (ADR 0032, item 23): its activation
+// commits cancelled before any step, so it never waits behind work that can
+// take hours, whatever holds the slots or waits for one. With stopsOnly it
+// starts no other run.
+func (w *watcher) dispatch(ctx context.Context, stopsOnly bool) {
+	now := time.Now()
+	w.cutoff = now
+	if w.surveyed && !w.stopsPending(ctx) && (stopsOnly || len(w.inflight)-len(w.unslotted) >= w.concurrency()) {
+		// Nothing can start but a run asked to stop, and none is waiting:
+		// no need to read the store. A request recorded by another way
+		// than Stop waits for a free slot, as before.
 		return
 	}
-	claimable, err := w.st.Claimable(ctx)
+	w.slotsTaken = false
+	claimable, stopping := w.claimable(ctx)
+	for _, c := range claimable {
+		if w.fatal || ctx.Err() != nil {
+			return
+		}
+		if stopsOnly && !stopping[c.Run] {
+			continue
+		}
+		w.start(ctx, c, stopping[c.Run], now)
+	}
+}
+
+// stopsPending forgets the pending stops whose runs have ended, or are no
+// runs of this host's, and reports whether any remain. A run it cannot
+// read stays.
+func (w *watcher) stopsPending(ctx context.Context) bool {
+	pending := false
+	for _, id := range w.stops.list() {
+		run, err := w.st.Run(ctx, id)
+		switch {
+		case errors.Is(err, store.ErrNotFound), err == nil && (run.Status.Terminal() || w.refused[id]):
+			w.stops.drop(id)
+		case err == nil && w.stops.unread(id):
+			// Read its request here, claimable or not: a run at work is
+			// not listed, and its marker would outlive the doubt.
+			_, ok, rerr := w.st.CancelRequest(ctx, id)
+			switch {
+			case errors.Is(rerr, store.ErrUnusable):
+				w.fatal = true
+				return false
+			case rerr != nil:
+				pending = true
+			case ok:
+				w.stops.add(id)
+				pending = true
+			default:
+				w.stops.dropUnread(id)
+			}
+		case errors.Is(err, store.ErrUnusable):
+			// A stop's write may have left it so: the watch stops (ADR
+			// 0017, item 10).
+			w.fatal = true
+			return false
+		default:
+			pending = true
+		}
+	}
+	return pending
+}
+
+// start activates one claimable run, unless it must wait: for its retry
+// delay, its instance, or a slot, which a run asked to stop (free) does not
+// take.
+func (w *watcher) start(ctx context.Context, c store.Claimable, free bool, now time.Time) {
+	if !free && (w.slotsTaken || len(w.inflight)-len(w.unslotted) >= w.concurrency()) || w.inflight[c.Instance] || w.refused[c.Run] {
+		return
+	}
+	wait, expedite := w.delayed(c, now, free)
+	if wait {
+		return
+	}
+	run, ok := w.claimableRun(ctx, c)
+	if !ok {
+		return
+	}
+	if !w.locks.tryLock(c.Instance) {
+		return // a submission is running on it (ADR 0021, item 3)
+	}
+	if !free && !w.slots.tryAcquire() {
+		// Every slot is taken by a submission or a response (ADR 0032,
+		// item 4): no other run needing one is tried this pass.
+		w.slotsTaken = true
+		w.locks.unlock(c.Instance)
+		return
+	}
+	if expedite {
+		// Spent only once the activation starts: a run left waiting for a
+		// lock keeps its bypass (ADR 0024, item 6).
+		w.expedited[c.Run] = true
+	}
+	if free {
+		w.unslotted[c.Instance] = true
+	}
+	w.inflight[c.Instance] = true
+	go func() { w.results <- w.activateRun(ctx, &run, !free) }()
+}
+
+// claimable lists the claimable runs, and those of them with a cancel
+// request, which it keeps as pending stops, as it does a run whose request
+// it could not read, until a read says it has none; none if it cannot list
+// them. The first listing reads every run's request, the survey that finds
+// stops recorded before the process started; later ones read only those of
+// runs kept already and of runs waiting out a retry delay, which a request
+// lets past it once (ADR 0024, item 6). Any other run is started as work, and
+// its activation, which reads the request itself, commits cancelled if it
+// has one.
+func (w *watcher) claimable(ctx context.Context) ([]store.Claimable, map[string]bool) {
+	runs, err := w.st.Claimable(ctx)
 	if err != nil {
 		w.logger.Error("standalone: cannot list claimable runs", "error_class", errorClass(err))
 		w.fatal = w.fatal || errors.Is(err, store.ErrUnusable)
-		return
+		return nil, nil
 	}
-	now := time.Now()
-	for _, c := range claimable {
-		if len(w.inflight) >= w.concurrency() || ctx.Err() != nil {
-			return
+	stopping := map[string]bool{}
+	now := w.cutoff
+	for _, c := range runs {
+		if w.fatal || ctx.Err() != nil {
+			return nil, nil
 		}
-		if w.inflight[c.Instance] || w.refused[c.Run] {
+		if w.refused[c.Run] {
+			continue // another configuration's, left alone
+		}
+		if w.surveyed && !w.stops.has(c.Run) && !now.Before(w.notBefore[c.Instance]) {
 			continue
 		}
-		wait, expedite := w.delayed(ctx, c, now)
-		if wait {
-			continue
+		requested, known := w.cancelRequested(ctx, c.Run)
+		switch {
+		case requested:
+			stopping[c.Run] = true
+			w.stops.add(c.Run)
+		case known:
+			// None, as of a read that may have begun before a stop was
+			// recorded: only an entry for an unread request goes.
+			w.stops.dropUnread(c.Run)
+		default:
+			// Perhaps a stop: kept, so the watch looks again within a
+			// second, wherever the run is by then (ADR 0032, item 23).
+			w.stops.addUnread(c.Run)
 		}
-		run, ok := w.claimableRun(ctx, c)
-		if w.fatal {
-			return
-		}
-		if !ok {
-			continue
-		}
-		if !w.locks.tryLock(c.Instance) {
-			continue // a submission is running on it (ADR 0021, item 3)
-		}
-		if !w.slots.tryAcquire() {
-			// Every slot is taken by a submission or a response (ADR 0032,
-			// item 4): try again at the next tick.
-			w.locks.unlock(c.Instance)
-			return
-		}
-		if expedite {
-			// Spent only once the activation starts: a run left waiting
-			// for a lock or a slot keeps its bypass (ADR 0024, item 6).
-			w.expedited[c.Run] = true
-		}
-		w.inflight[c.Instance] = true
-		go func() { w.results <- w.activate(ctx, &run) }()
 	}
+	w.surveyed = true
+	return runs, stopping
 }
 
 // claimableRun reads a claimable run, reporting false for one it cannot
@@ -392,27 +572,28 @@ func (w *watcher) claimableRun(ctx context.Context, c store.Claimable) (store.Ru
 // activation starts; after that the delay holds, so a cancellation that
 // keeps failing backs off like any other activation (Codex round 1 on
 // 85a8abb).
-func (w *watcher) delayed(ctx context.Context, c store.Claimable, now time.Time) (wait, expedite bool) {
+func (w *watcher) delayed(c store.Claimable, now time.Time, requested bool) (wait, expedite bool) {
 	if !now.Before(w.notBefore[c.Instance]) {
 		return false, false
 	}
-	if w.expedited[c.Run] || !w.cancelRequested(ctx, c.Run) {
+	if w.expedited[c.Run] || !requested {
 		return true, false
 	}
 	return false, true
 }
 
 // cancelRequested reports whether a run has a cancel request: such a run
-// is claimed at once, past its retry delay, once, so its activation
-// commits cancelled (ADR 0024, item 6). A failed read counts as none; the run is
-// claimed after its delay all the same.
-func (w *watcher) cancelRequested(ctx context.Context, run string) bool {
+// takes no slot, and is claimed past its retry delay once, so its activation
+// commits cancelled (ADR 0024, item 6). A failed read counts as none for
+// this pass; a stop pending is looked at again within stopRecheck.
+func (w *watcher) cancelRequested(ctx context.Context, run string) (requested, known bool) {
 	_, ok, err := w.st.CancelRequest(ctx, run)
 	if err != nil {
 		w.logger.Warn("standalone: cannot read a run's cancel request", "run", run, "error_class", errorClass(err))
 		w.fatal = w.fatal || errors.Is(err, store.ErrUnusable)
+		return false, false
 	}
-	return ok && err == nil
+	return ok, true
 }
 
 // done records an activation's result. During a shutdown, a run left
@@ -421,7 +602,11 @@ func (w *watcher) cancelRequested(ctx context.Context, run string) bool {
 func (w *watcher) done(r *result, shuttingDown bool) {
 	instance := r.Instance
 	delete(w.inflight, instance)
-	w.slots.release()
+	if w.unslotted[instance] {
+		delete(w.unslotted, instance)
+	} else {
+		w.slots.release()
+	}
 	w.locks.unlock(instance)
 	if r.Fatal {
 		w.fatal = true
