@@ -358,6 +358,50 @@ func TestPendingStops(t *testing.T) {
 	}
 }
 
+// countingStore counts reads of cancel requests.
+type countingStore struct {
+	store.Store
+	reads atomic.Int32
+}
+
+func (s *countingStore) CancelRequest(ctx context.Context, run string) (store.CancelRequest, bool, error) {
+	s.reads.Add(1)
+	return s.Store.CancelRequest(ctx, run) //nolint:wrapcheck // a test double
+}
+
+// After its first survey the watch reads no queued run's cancel request
+// unless it has a reason to: no stop pending, no retry delay.
+func TestNoSurveyAfterTheFirst(t *testing.T) {
+	ctx := context.Background()
+	p := wsProgram(newWSAgent())
+	dir := t.TempDir()
+	writeWSConfig(t, dir, wsConfig(askAgents("100ms")))
+	ws := openWS(t, p, dir)
+	count := &countingStore{Store: ws.h.st}
+	ws.h.st = count
+	for _, id := range []string{"a.w", "a.x", "a.y"} {
+		if _, _, err := ws.h.st.CreateRun(ctx, store.Run{ID: id, Instance: id, AgentType: "reader", TriggerID: id, TriggerKind: agent.TriggerFolder}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range cap(ws.h.slots) { // queued for good
+		if err := ws.h.slots.acquire(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	defer runWS(t, ws)()
+	eventually(t, "the survey", func() bool { return count.reads.Load() >= 3 })
+	time.Sleep(200 * time.Millisecond)
+	before := count.reads.Load()
+	time.Sleep(500 * time.Millisecond) // polls
+	if n := count.reads.Load() - before; n != 0 {
+		t.Fatalf("%d reads of cancel requests after the survey", n)
+	}
+	for range cap(ws.h.slots) {
+		ws.h.slots.release()
+	}
+}
+
 // A stop retried after failed claims is retried when its delay is over,
 // not at the hourly poll.
 func TestStopRetriedAtItsDelay(t *testing.T) {
@@ -434,10 +478,18 @@ func TestStoppedRunTakesNoSlot(t *testing.T) {
 	})
 }
 
-// cancelStore fails the next cancel request, after recording it if lands.
+// cancelStore fails the next cancel request, after recording it if lands,
+// and makes reads of requests fail as a store left unusable if poisoned.
 type cancelStore struct {
 	store.Store
-	lands bool
+	lands, poisoned bool
+}
+
+func (s *cancelStore) CancelRequest(ctx context.Context, run string) (store.CancelRequest, bool, error) {
+	if s.poisoned {
+		return store.CancelRequest{}, false, store.ErrUnusable
+	}
+	return s.Store.CancelRequest(ctx, run) //nolint:wrapcheck // a test double
 }
 
 func (s *cancelStore) RequestCancel(ctx context.Context, run string, cause store.CancelCause) (store.CancelRequest, bool, error) {
@@ -475,13 +527,30 @@ func TestStopRefusals(t *testing.T) {
 	if _, _, err := ws.h.st.CreateRun(ctx, store.Run{ID: "a.x", Instance: "a.x", AgentType: "reader", TriggerID: "x"}); err != nil {
 		t.Fatal(err)
 	}
+	for _, id := range []string{"a.y", "a.z"} {
+		if _, _, err := ws.h.st.CreateRun(ctx, store.Run{ID: id, Instance: id, AgentType: "reader", TriggerID: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	whole := ws.h.st
-	ws.h.st = &cancelStore{Store: whole, lands: true}
-	if _, err := ws.Stop(ctx, "a.x"); !errors.Is(err, ErrUnknownOutcome) {
+	// A write that failed and did not land.
+	ws.h.st = &cancelStore{Store: whole}
+	if _, err := ws.Stop(ctx, "a.x"); !errors.Is(err, ErrUnknownOutcome) || errors.Is(err, store.ErrUnusable) {
 		t.Fatalf("an unsure store = %v", err)
 	}
 	ws.h.st = whole
 	if st, err := ws.Stop(ctx, "a.x"); err != nil || st.Ended {
 		t.Fatalf("asked again = %+v, %v", st, err)
 	}
+	// One that landed, as the read back says.
+	ws.h.st = &cancelStore{Store: whole, lands: true}
+	if st, err := ws.Stop(ctx, "a.y"); err != nil || st != (Stopped{Run: "a.y"}) || !ws.h.stops.has("a.y") {
+		t.Fatalf("a write that landed = %+v, %v", st, err)
+	}
+	// One that left the store unusable: reported so.
+	ws.h.st = &cancelStore{Store: whole, lands: true, poisoned: true}
+	if _, err := ws.Stop(ctx, "a.z"); !errors.Is(err, ErrUnknownOutcome) || !errors.Is(err, store.ErrUnusable) {
+		t.Fatalf("a poisoned store = %v", err)
+	}
+	ws.h.st = whole
 }

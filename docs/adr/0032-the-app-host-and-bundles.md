@@ -616,7 +616,10 @@ multi-user deployment does not use it.
       to stop, finds a cancel request for, or cannot read the request
       of, until it sees that run ended or reads that it has none (after
       a restart, from the requests themselves, listed every second until
-      the first listing succeeds), runs it does not serve aside, and a heartbeat beaten for a stop that
+      the first listing succeeds; after it, only the requests of runs
+      kept or waiting out a retry delay are read), runs it does not
+      serve aside; a request whose recording fails is read back, and a
+      store it left unusable is reported as one to reopen; and a heartbeat beaten for a stop that
       fails beats again a second later; while any run is kept the
       watch looks at least every second, whatever its slots and poll
       interval: a stop it cannot carry out at once (its instance held,

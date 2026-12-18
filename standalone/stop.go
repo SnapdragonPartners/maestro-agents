@@ -28,7 +28,8 @@ type Stopped struct {
 //
 // ctx ends the read before the request is recorded, never its recording. An
 // error that leaves it unsure whether it was is ErrUnknownOutcome, and
-// asking again is safe.
+// asking again is safe; if it also wraps store.ErrUnusable, only the store
+// reopened can say.
 func (ws *Workspace) Stop(ctx context.Context, id string) (Stopped, error) {
 	h := ws.h
 	run, err := h.servedRun(ctx, id)
@@ -38,12 +39,21 @@ func (ws *Workspace) Stop(ctx context.Context, id string) (Stopped, error) {
 	if run.Status.Terminal() {
 		return Stopped{Run: run.ID, Ended: true}, nil
 	}
-	_, recorded, err := h.st.RequestCancel(context.WithoutCancel(ctx), run.ID, store.CancelOperator)
+	dctx := context.WithoutCancel(ctx)
+	_, recorded, err := h.st.RequestCancel(dctx, run.ID, store.CancelOperator)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		return Stopped{}, fmt.Errorf("%w: %q", ErrNoRun, id)
 	case err != nil:
-		return Stopped{}, fmt.Errorf("%w: stop run %s: %w", ErrUnknownOutcome, run.ID, err)
+		// The write may have landed: a read says. A store left unusable
+		// says so to the read too, which the caller then reports, and the
+		// watch, woken, finds (ADR 0005, item 17).
+		_, ok, rerr := h.st.CancelRequest(dctx, run.ID)
+		if rerr != nil || !ok {
+			h.wakeWatch()
+			return Stopped{}, fmt.Errorf("%w: stop run %s: %w; then %w", ErrUnknownOutcome, run.ID, err, readErr(rerr))
+		}
+		recorded = true
 	}
 	if recorded {
 		h.logger.Info("standalone: stop requested", "run", run.ID)
@@ -52,6 +62,14 @@ func (ws *Workspace) Stop(ctx context.Context, id string) (Stopped, error) {
 		h.wakeWatch()
 	}
 	return Stopped{Run: run.ID, Ended: !recorded}, nil
+}
+
+// readErr is a read's error, or what a read that found nothing says.
+func readErr(err error) error {
+	if err == nil {
+		return errors.New("no request was found")
+	}
+	return err
 }
 
 // pendingStops are the runs asked to stop and not yet seen ended. While
@@ -106,6 +124,14 @@ func (p *pendingStops) list() []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return sortedKeys(p.runs)
+}
+
+// has reports whether a run is kept.
+func (p *pendingStops) has(run string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	_, ok := p.runs[run]
+	return ok
 }
 
 // beatNow makes the heartbeat of an instance's activation, if there is one

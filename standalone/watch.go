@@ -445,8 +445,12 @@ func (w *watcher) start(ctx context.Context, c store.Claimable, free bool, now t
 // claimable lists the claimable runs, and those of them with a cancel
 // request, which it keeps as pending stops, as it does a run whose request
 // it could not read, until a read says it has none; none if it cannot list
-// them. The first listing completes the survey: what it could not read is
-// pending.
+// them. The first listing reads every run's request, the survey that finds
+// stops recorded before the process started; later ones read only those of
+// runs kept already and of runs waiting out a retry delay, which a request
+// lets past it once (ADR 0024, item 6). Any other run is started as work, and
+// its activation, which reads the request itself, commits cancelled if it
+// has one.
 func (w *watcher) claimable(ctx context.Context) ([]store.Claimable, map[string]bool) {
 	runs, err := w.st.Claimable(ctx)
 	if err != nil {
@@ -455,12 +459,16 @@ func (w *watcher) claimable(ctx context.Context) ([]store.Claimable, map[string]
 		return nil, nil
 	}
 	stopping := map[string]bool{}
+	now := time.Now()
 	for _, c := range runs {
 		if w.fatal || ctx.Err() != nil {
 			return nil, nil
 		}
 		if w.refused[c.Run] {
 			continue // another configuration's, left alone
+		}
+		if w.surveyed && !w.stops.has(c.Run) && !now.Before(w.notBefore[c.Instance]) {
+			continue
 		}
 		requested, known := w.cancelRequested(ctx, c.Run)
 		switch {
