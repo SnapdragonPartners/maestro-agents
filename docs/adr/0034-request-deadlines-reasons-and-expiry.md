@@ -38,8 +38,10 @@ The human operator and Morris agreed (2026-12-18):
   request". The true in-run pause (the stored `waiting` status, delivered
   input) moves to its own issue, #71: only holding a tool call for
   approval mid-conversation (TOOL-4) needs it, and nothing does yet.
-- An expiry is the request's handler run, created by the host with an
-  `expired` cancel request and ended without an activation (#63). The
+- An expiry is a run for the request's ID, created by the host with an
+  `expired` cancel request and ended without an activation (#63). (The
+  ADR makes it a run of a reserved type rather than of the handler, item
+  9, and uses the same path for an admin's Cancel, cause `operator`.) The
   store's one run per (instance, trigger ID) decides whether the answer or
   the expiry came first.
 - The runtime records the deadline, the manifest's period capped by the
@@ -133,71 +135,73 @@ types), and it is what Morris needs anyway to clear a run stuck
    rewriting them would lose the recorded cause, so a downgrade first
    needs the host to decide what they become. The memory and file
    stores and the wire form accept the cause; `storetest` checks it.
-8. **Expiring or cancelling a request is its handler run, closed without
-   an activation.** An open request is closed by a run for its ID as
-   trigger ID (ADR 0030 item 10), so a host that ends it without an
-   answer makes that run itself and ends it at once, with the cause
-   recorded from the start: `expired` for an expiry, `operator` for an
-   admin's Cancel (the run that asked is terminal, so cancelling it
+8. **Expiring or cancelling a request is a closure run, ended without an
+   activation.** An open request is closed by any run for its ID as
+   trigger ID on its instance (ADR 0030 item 10), so a host that ends it
+   without an answer makes that run itself and ends it at once, with the
+   cause recorded from the start: `expired` for an expiry, `operator` for
+   an admin's Cancel (the run that asked is terminal, so cancelling it
    would change nothing). `agent.CloseRequest(ctx, s, req, cause, opts)`
    does it, and `agent.ExpireRequest` is `CloseRequest` with `expired`.
-   It is safe to repeat at any point:
-   1. `CreateRun` for the request's instance with the request's ID as
-      the trigger ID, the handler as the agent type, trigger kind
-      `agent.ClosedKind` (`maestro-agents.request-closed`), and the
-      payload `agent.RequestClosure` (`{"request": <the request's ID>,
-      "cause": <the cause>, "at": <host's time>}`), so the intended cause
-      is durable with the run before any cancel request exists. If a run
-      already exists for that trigger, the store's one run per (instance,
-      trigger ID) has decided which came first: an answer's run, or a
-      terminal closure, is returned unchanged; an unfinished closure (an
-      earlier call stopped after step 1 or 2) goes on to steps 2 and 3
-      with the cause its payload records. `ErrInstanceBusy` (another run
-      is unfinished on the instance) leaves the request open, and the
-      host tries again, as for an answer.
-   2. `RequestCancel(run, cause)`, the payload's cause. If a request
-      already stands, its first cause wins (ADR 0024 item 6).
-   3. `agent.EndCancelled` (item 10), which commits the standing cause.
-
-   A host that writes its own run record first (Morris) does step 1
-   itself, with its own principal and record and the same kind and
-   payload, and calls `EndCancelled`, which does step 2 when it is
-   missing. `CloseRequest` does not check the deadline: when to expire
-   is the host's decision (item 5), as a cancel is. The calls need the
-   control plane's authority (`RequestCancel`), never a worker's.
-
-   **An unfinished closure is found again from the store.** A request
-   whose closure run exists is no longer open, so `OpenRequests` does not
-   list it. An unfinished closure is a runnable run whose instance has
-   no live owner once its caller is gone, so `Reader.Claimable`, which
-   every store and the wire form serve store-wide, lists it.
-   `agent.UnfinishedClosures(ctx, reader)` reads `Claimable` and returns
-   the runs that are closures (item 9's test); a host that closes
-   requests sweeps them at start-up and periodically, and passes each to
-   `EndCancelled`.
-9. **A closure is recognized by its record, never by its kind alone.**
-   - Registration refuses a type declaring any trigger kind beginning
-     `maestro-agents.` (the prefix ADR 0032 reserves for the host's own
-     records), so no type registered after this can make one.
-   - A run is a closure only if its trigger kind is `ClosedKind`, its
-     payload decodes strictly as a `RequestClosure` whose `request` is
-     the run's trigger ID and whose cause is valid, and that request is
-     one the store holds: its run (found from the ID, ADR 0030 item 3)
-     is on the same instance and opened it with the run's agent type as
-     handler. A run that fails any of these is an ordinary run: a legacy
-     run of a type that declared the kind is refused as its type no
-     longer registers (`ErrNotActivatable`, nothing written), never
-     cancelled.
-   - **A worker finishes a closure only from a standing cancel
-     request.** An activation whose run is a closure, before loading its
-     type or checking its trigger kind against a manifest, commits
-     `cancelled` with the standing request's cause through `EndCancelled`'s
-     commit (item 10). With no request yet, it writes nothing and is
-     refused (`ErrNotActivatable`): recording the cause is the control
-     plane's (Morris's workers may read cancel requests, not record
-     them), and the host's sweep finishes the run. The handler never
-     sees a `RequestClosure` payload, and a handler type need not
-     declare the kind.
+   - **It checks before it writes.** The cause must be valid, the request
+     ID well-formed (ADR 0030 item 3), and the run it names must exist on
+     the request's instance (one run read). Anything else is
+     `ErrInvalid` with nothing written, so a bad call never closes a
+     request. The handler and the request's content are not consulted: a
+     closure does not depend on them.
+   - Then, each step safe to repeat:
+     1. `CreateRun` on the request's instance with the request's ID as
+        the trigger ID, **the reserved agent type `agent.ClosureType`
+        (`maestro-agents.request-closed`)** as its agent type and trigger
+        kind, and the payload `agent.RequestClosure` (`{"request": <the
+        request's ID>, "cause": <the cause>, "at": <host's time>}`), so
+        the intended cause is durable with the run before any cancel
+        request exists. If a run already exists for that trigger, the
+        store's one run per (instance, trigger ID) has decided which came
+        first: an answer's run, or a terminal closure, is returned
+        unchanged; an unfinished closure (an earlier call stopped after
+        step 1 or 2) goes on with the cause its payload records.
+        `ErrInstanceBusy` (another run is unfinished on the instance)
+        leaves the request open, and the host tries again, as for an
+        answer.
+     2. `RequestCancel(run, cause)`, the payload's cause. If a request
+        already stands, its first cause wins (ADR 0024 item 6).
+     3. `agent.EndCancelled` (item 10), which commits the standing cause.
+   - A host that writes its own run record first (Morris) does step 1
+     itself, with its own record and the same agent type, kind and
+     payload, and calls `EndCancelled`, which does step 2 when it is
+     missing. `CloseRequest` does not check the deadline: when to expire
+     is the host's decision (item 5), as a cancel is. The calls need the
+     control plane's authority (`RequestCancel`), never a worker's.
+   - **An unfinished closure is found again from the store.** A request
+     whose closure run exists is no longer open, so `OpenRequests` does
+     not list it. `agent.UnfinishedClosures(ctx, reader, instance)` lists
+     an instance's non-terminal closure runs (`Reader.Runs` with the
+     `runnable` filter, authorized on the instance), and
+     `agent.UnfinishedClosuresAll(ctx, reader)` lists them store-wide
+     from `Reader.Claimable` (an unfinished closure is runnable with no
+     live owner once its caller is gone). A host that closes requests
+     sweeps, at start-up and periodically, every instance it may have
+     closed one on: it knows them (Morris's own run records name them),
+     or it has `Claimable`. Each goes to `EndCancelled`.
+9. **No worker runs a closure.**
+   - Registration refuses a type whose name, or any of whose trigger
+     kinds, begins `maestro-agents.` (the prefix ADR 0032 reserves for
+     the host's own records). A closure run names the reserved type, so
+     every worker refuses to activate it as it refuses any run of a type
+     it lacks (`ErrNotActivatable`, nothing written), whatever its
+     record holds; only `EndCancelled`, with the control plane's
+     authority, ends it. Nothing has to be looked up to tell a closure
+     from an ordinary run, and the handler never sees a
+     `RequestClosure` payload.
+   - **Upgrade check.** A store written before this could hold a run of a
+     type named with the prefix, which `EndCancelled` would take for a
+     closure only if its payload also decodes as a `RequestClosure` with
+     a valid cause naming the run's own trigger ID. Before upgrading, a
+     host confirms that no type it registers has a name or trigger kind
+     beginning `maestro-agents.` (registration would now refuse it) and
+     that no non-terminal run names such a type; the release notes say
+     so. No reference host or known agent module uses the prefix.
 ### Ending a cancelled run without an activation (#63)
 
 10. **`agent.EndCancelled(ctx, s, run, opts)` ends a run that has a
@@ -205,11 +209,14 @@ types), and it is what Morris needs anyway to clear a run stuck
     decoding its agent data.** It takes only a `store.Store`, so a
     service with no registry (Morris's web service, over the wire
     client or its own store) can call it, with the control plane's
-    authority. `EndOptions` carries the owner name for the claim, and an
+    authority. A run is a closure for it when its agent type is
+    `ClosureType` and its payload decodes strictly as a
+    `RequestClosure` with a valid cause naming the run's trigger ID. `EndOptions` carries the owner name for the claim, and an
     optional `Sink`, `Redactor` and `*slog.Logger` (item 11).
     - It reads the run. A terminal run is returned as it is. A closure
-      with no cancel request gets one, with its payload's cause; any
-      other run without one is refused (`ErrNoCancelRequest`), and so is
+      with no cancel request gets one, with its payload's cause; a run of
+      `ClosureType` whose payload is not such a closure is refused
+      (`ErrInvalid`); any other run without a request is refused (`ErrNoCancelRequest`), and so is
       a `waiting` run (none exists before #71).
     - It claims the instance with a short lease, under the usual
       fencing: a live lease is refused as a claim is
@@ -242,9 +249,7 @@ types), and it is what Morris needs anyway to clear a run stuck
     `EndOptions.Sink` set, the two entries are emitted after the commit
     as an activation's are (ADR 0016 items 1 to 3): `Detail` through
     `EndOptions.Redactor`, cleared without one. Without a sink nothing
-    is emitted; a host using `agent.StoreSink` passes it. The worker
-    path (item 9) emits through its controller's sink and redactor, as
-    any activation does.
+    is emitted; a host using `agent.StoreSink` passes it.
 12. **A record without `run_started` is valid.** A run ended by item 10
     before it ever started has no `run_started` entry, and its status
     reports the reason with no state or step. Everything that reads
@@ -259,9 +264,8 @@ types), and it is what Morris needs anyway to clear a run stuck
     old binaries keep running during a rolling upgrade: an old store
     (or a wire handler over one) refuses the cause `expired` before it
     reaches the database; an old handler's strict `DecodeResponse`
-    refuses a request carrying `reason` or `expires_at`; an old
-    controller fails a closure run it claims as an undeclared trigger
-    kind. So a host, in this order: migrates (000003); upgrades every
+    refuses a request carrying `reason` or `expires_at`. (An old worker
+    refuses a closure run as of a type it lacks, as a new one does.) So a host, in this order: migrates (000003); upgrades every
     store server (every process serving `storehttp` or opening the
     store), every worker and every agent module; and only then passes
     `RequestExpiry`, deploys types that declare reasons or periods, or
@@ -294,8 +298,8 @@ types), and it is what Morris needs anyway to clear a run stuck
   both (items 2, 4 and 6); `EndCancelled` folds the tail as recovery
   does, without the type (item 10).
 - **ADR 0011:** a manifest lists `request_reasons` and each request
-  kind's `expiry_seconds` (items 1 and 3); trigger kinds beginning
-  `maestro-agents.` are reserved (item 9).
+  kind's `expiry_seconds` (items 1 and 3); type names and trigger kinds
+  beginning `maestro-agents.` are reserved (item 9).
 - **ADR 0016, items 1 to 3:** `EndCancelled`'s entries are emitted only
   through the sink its caller passes (item 11).
 - **ADR 0024, item 6:** a fourth cancellation cause, `expired` (item 7).
@@ -338,15 +342,17 @@ types), and it is what Morris needs anyway to clear a run stuck
   summary could not carry the deadline, and a status would need a
   second read per request to compute it. A coarse deadline from the
   worker's clock costs only its skew.
-- **A trigger kind `expired` without a prefix, or a kind alone as the
-  test.** Trigger kinds are open, so an existing type could declare one,
-  and its queued runs would be cancelled after an upgrade; item 9 also
-  requires the payload and the request it names.
-- **A worker recording the cause.** Workers may hold only the
-  activation's permissions (Morris's may read cancel requests, not
-  record them), and a worker supplying `expired` could pre-empt an
-  admin's `operator`; the cause is in the closure's payload from its
-  creation instead.
+- **A trigger kind `expired` without a prefix.** Trigger kinds and type
+  names are open, so an existing type could use one; the reserved prefix
+  and the upgrade check (item 9) close that.
+- **A worker recording the cause, or finishing a closure.** Workers may
+  hold only the activation's permissions (Morris's may read cancel
+  requests, not record them), and recognizing a closure from a worker
+  would need the asking run's record, unbounded over the wire. The
+  closure names a type no worker has, and its cause is in its payload
+  from its creation.
+- **The handler as the closure run's type.** Workers would then claim
+  it, and telling it from an answer's run would need a lookup.
 - **Cancelling the run that asked.** It is terminal, so the store
   ignores the request, and the request stays open.
 - **A down migration that drops or rewrites `expired` causes.** It
