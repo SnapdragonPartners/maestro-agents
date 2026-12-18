@@ -341,43 +341,25 @@ types), and it is what Morris needs anyway to clear a run stuck
     version and only when a type or the host asks for them, so a host
     that does none of these writes nothing new.
 
-    **Rolling back runs the order backwards,** in four steps:
-    1. *Gate.* The host closes every path that admits a new shape: no
-       `RequestExpiry`; no types declaring reasons or periods; no new
-       closure (no `CreateRun` of `ClosureType`, whichever API built the
-       run: `CloseRequest`, `NewClosureRun` or the host's own); no
-       `RequestCancel` with `expired` except the drain's (step 2); and no
-       answer to a request that carries `reason` or `expires_at` (its
-       response would embed them). It lets writes in flight on those
-       paths settle. The gate stays closed until step 4 is done.
-    2. *Drain.* It finishes what already holds a new shape: every
-       non-terminal handler run whose response embeds `reason` or
-       `expires_at` (an older worker's strict `DecodeResponse` would
-       refuse it, and a resubmission finds the same run); every
-       unfinished closure, recording its cancel request with the cause its
-       payload holds, never another (the first cause would fix it
-       forever); and every run with an `expired` cancel request. It lets
-       those writes settle.
-    3. *Check.* Without regard to leases (a closer that crashed after its
-       claim leaves a closure no ready-run listing shows), it lists every
-       non-terminal run naming `maestro-agents.request-closed`, every
-       non-terminal run with an `expired` cancel request (item 7 allows
-       the cause on any run, and an older worker refuses it), and every
-       non-terminal handler run with an extended response, by
-       `Reader.Runs` per instance, `store.RunLister` where the store has
-       it, or the queries the release notes give for Postgres, and goes
-       on only when all three are empty.
-    4. *Replace.* It replaces workers, answer writers and store servers
-       with the older version; with that, no process can write a new
-       shape, and the gate has nothing left to hold. Runs that reached a terminal state are
-    kept as they are: an older reader reads only their status. **The schema stays
-    at 3 unless no `expired` cancel request was ever recorded.** A
-    cancel request outlives its run, so any expiry leaves one; older
-    binaries run against schema 3 (a store accepts a newer schema, ADR
-    0027), so a rollback replaces binaries only. A host checks before
-    migrating down that no `expired` row and no unfinished closure
-    exists (the queries are in the release notes); item 7's down
-    migration refuses otherwise.
+    **Once enabled, it only rolls forward.** "Rolling back" here means a
+    host going back to an older release of this library; no agent's work
+    or record is undone either way. The human operator decided
+    (2026-12-18):
+    - *Before a host has written a new shape* (it has not passed
+      `RequestExpiry`, deployed a type declaring reasons or periods,
+      closed a request or recorded an `expired` cancel), going back is
+      replacing binaries, as for any release: nothing an older version
+      cannot read exists. The schema may stay at 3 (a store accepts a
+      newer schema, ADR 0027), or migrate down, which item 7's guard
+      allows while no `expired` cancel request and no unfinished
+      closure exists.
+    - *After it has*, going back to an older release is not supported:
+      older binaries cannot read a closure, an `expired` cause, a
+      response embedding `reason` or `expires_at`, or a request's
+      deadline, and a request with a deadline would never expire. A
+      problem is fixed by a newer release. The release notes say so
+      plainly, and item 7's down migration still refuses while any
+      `expired` cancel request or unfinished closure exists.
 
 ### What does not change
 
@@ -501,7 +483,8 @@ types), and it is what Morris needs anyway to clear a run stuck
 - Existing agents and manifests are unchanged: reasons and periods are
   optional, and the manifest omits them when empty. A type declaring a
   trigger kind beginning `maestro-agents.` no longer registers.
-- A rolling upgrade follows item 13's order.
+- A rolling upgrade follows item 13's order; once a host has used the
+  new shapes, it only rolls forward (item 13).
 - A host that never expires requests sees no change.
 
 ## Rejected alternatives
