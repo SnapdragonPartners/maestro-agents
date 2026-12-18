@@ -154,6 +154,10 @@ type ActivationInput struct {
 	// MaxSteps is how many steps this activation may complete before it
 	// stops with the run runnable (STM-7). Zero is no limit.
 	MaxSteps int
+	// RequestExpiry is the host's deadline policy for the requests this
+	// activation opens (ADR 0034, item 3); its zero value sets none. A
+	// negative field refuses the activation (ErrNotActivatable).
+	RequestExpiry RequestExpiry
 }
 
 // Activate runs the run named by in.Scope from its last step boundary
@@ -263,6 +267,8 @@ type activation struct {
 	steps      int
 	maxSteps   int
 	activeBase time.Duration
+	// expiry is the host's deadline policy for requests (ADR 0034).
+	expiry RequestExpiry
 	// own reports whether the run has a checkpoint.
 	own bool
 }
@@ -297,14 +303,25 @@ func commitErr(err error) *ending {
 	return &ending{err: storeFailure(err)}
 }
 
+// checkInput refuses an activation input that names no run or owner, or
+// carries a negative deadline policy, before anything is read.
+func checkInput(in *ActivationInput) error {
+	switch {
+	case in.Scope.Kind != store.ScopeRun || in.Scope.ID == "":
+		return refuse("scope %+v is not a run", in.Scope)
+	case in.Fence.Instance == "" || in.Fence.Owner == "":
+		return refuse("fence %+v names no instance or owner", in.Fence)
+	case in.RequestExpiry.Default < 0 || in.RequestExpiry.Max < 0:
+		return refuse("request expiry %+v is negative", in.RequestExpiry)
+	}
+	return nil
+}
+
 // begin reads the run, its latest checkpoint and the record's tail, and
 // refuses an activation it cannot run before writing anything.
 func (c *Controller) begin(ctx context.Context, in *ActivationInput) (*activation, error) {
-	if in.Scope.Kind != store.ScopeRun || in.Scope.ID == "" {
-		return nil, refuse("scope %+v is not a run", in.Scope)
-	}
-	if in.Fence.Instance == "" || in.Fence.Owner == "" {
-		return nil, refuse("fence %+v names no instance or owner", in.Fence)
+	if err := checkInput(in); err != nil {
+		return nil, err
 	}
 	run, err := c.activatableRun(ctx, in)
 	if err != nil {
@@ -317,6 +334,7 @@ func (c *Controller) begin(ctx context.Context, in *ActivationInput) (*activatio
 	a := &activation{
 		c: c, m: m, fence: in.Fence, run: run, scope: in.Scope, nextCk: 1, client: in.Client, maxSteps: max(in.MaxSteps, 0),
 		namespace: in.Namespace, principal: in.Principal, sources: in.ToolSources, inputs: in.Inputs,
+		expiry: in.RequestExpiry,
 		// A run not yet started takes the agent type's defaults for the
 		// budgets the host leaves unset (ADR 0011, item 7), here, before
 		// the activation's clocks are installed from them; a started run
@@ -357,7 +375,7 @@ func (c *Controller) begin(ctx context.Context, in *ActivationInput) (*activatio
 }
 
 // readCancel reads the run's cancel request (ADR 0024, item 6). A cause
-// that is not one of the three is the store breaking its contract.
+// that is not one of the four is the store breaking its contract.
 func (a *activation) readCancel(ctx context.Context) error {
 	req, ok, err := a.c.store.CancelRequest(durable(ctx), a.run.ID)
 	switch {
@@ -973,6 +991,8 @@ func (a *activation) endByCause(ctx context.Context) *ending {
 		out = OutcomeEntry{Status: store.StatusCancelled, Reason: store.Reason{Code: ReasonOperator}}
 	case errors.Is(cause, ErrUnauthorized):
 		out = OutcomeEntry{Status: store.StatusCancelled, Reason: store.Reason{Code: ReasonUnauthorized}}
+	case errors.Is(cause, ErrExpired):
+		out = OutcomeEntry{Status: store.StatusCancelled, Reason: store.Reason{Code: ReasonExpired}}
 	case errors.As(cause, &budget):
 		out = OutcomeEntry{Status: store.StatusFailed, Reason: store.Reason{Code: ReasonBudgetExhausted, Budget: budget.Budget}}
 	}

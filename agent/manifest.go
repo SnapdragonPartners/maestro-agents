@@ -63,7 +63,10 @@ type Manifest struct {
 	// Requests are the kinds of request the type opens and their
 	// handlers (ADR 0030), in declaration order.
 	Requests []RequestKind `json:"requests,omitempty"`
-	Format   int           `json:"format"`
+	// RequestReasons are the reasons the type's requests may give (ADR
+	// 0034), in declaration order.
+	RequestReasons []RequestReason `json:"request_reasons,omitempty"`
+	Format         int             `json:"format"`
 }
 
 // The kinds of state a manifest lists.
@@ -148,7 +151,8 @@ func (t *Type[D]) manifest(l *loaded) *Manifest {
 	m := &Manifest{
 		Format: ManifestFormat, Name: t.Name, Version: t.Version, Initial: t.Initial,
 		Triggers: append([]string(nil), t.Triggers...), Config: compactJSON(t.Config),
-		Requests: append([]RequestKind(nil), t.Requests...),
+		Requests:       append([]RequestKind(nil), t.Requests...),
+		RequestReasons: append([]RequestReason(nil), t.RequestReasons...),
 	}
 	for _, s := range l.ordered {
 		m.Skills = append(m.Skills, s.manifest())

@@ -48,8 +48,11 @@ and bundles and the multi-agent app host in process (`bundle`,
 (`apphost.Main`, `standalone.SetupWorkspace`, #32 PR B1), and its
 pages, `/api/` routes and bundle renderers (#32 PR B2), and stopping a
 run from its page (ADR 0032 item 23), and model errors kept out of
-records as text (ADR 0033, #65). After them, the external contract's remaining gaps are
-schedule triggers (#33), the in-run wait with headless hosts (#34) and
+records as text (ADR 0033, #65), and request reasons and deadlines
+with the `expired` cause (ADR 0034 PR 1, #34; closing requests and
+ending runs without an activation, #63, follow in PR 2, released
+together). After them, the external contract's remaining gaps are
+schedule triggers (#33), the in-run pause (#71) and
 holding a tool call for approval (TOOL-4, the policy's `pending`
 verdict). Pluggable execution environments are #56, and a small example
 agent to exercise the standalone host end to end is #39. The
@@ -552,6 +555,25 @@ Load-bearing decisions so far:
   `WithModelErrorLog`, not the telemetry `Redactor`, written as
   `Activate` returns so the log cannot change what is recorded; a
   host's `Observer` and `Outer` layers are outside this
+- Request deadlines, reasons and expiry (ADR 0034, Proposed, #34 and
+  #63): the wait stays ADR 0030's between-runs flow; a type declares
+  `RequestReasons` (`[a-z0-9_]{1,64}` codes with content-free
+  descriptions, in the manifest) and a request may name one, checked;
+  `RequestKind.Expiry` asks a period and the host's
+  `ActivationInput.RequestExpiry{Default, Max}` (zero: none) decides,
+  the runtime writing `Request.ExpiresAt` from the activation's clock
+  into the entry and the checkpoint summary (`RequestStatus` gains
+  `reason`, `expires_at`) and enforcing nothing; `expired` is a fourth
+  cancel cause and reason (`store.CancelExpired`, `agent.ErrExpired`,
+  `ReasonExpired`; pgstore migration 000003, `SchemaVersion` 3, its
+  down refusing while an `expired` row or an unfinished closure
+  exists); type names and trigger kinds beginning `maestro-agents.`
+  are reserved (`agent.ReservedPrefix`); an expiry or an admin's
+  cancel is a closure, a run of the reserved type
+  `maestro-agents.request-closed` for the request's ID with its cause
+  in its payload, ended without an activation by `EndCancelled` (PR
+  2); the upgrade gate is migrate, then store servers, workers and
+  agent modules, then enable; once enabled, roll forward only
 
 ### Related repositories
 

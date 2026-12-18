@@ -46,6 +46,15 @@ const (
 	MaxRequestTitle = 200
 	// MaxRequestPrompt is the longest prompt, in bytes.
 	MaxRequestPrompt = 4096
+	// MaxRequestExpiry is the longest period a request kind may ask for
+	// (ADR 0034, item 3).
+	MaxRequestExpiry = 365 * 24 * time.Hour
+	// MaxReasonCode is the longest request reason code, in bytes (ADR
+	// 0034, item 1).
+	MaxReasonCode = 64
+	// MaxReasonDescription is the longest request reason description, in
+	// bytes.
+	MaxReasonDescription = 200
 )
 
 var (
@@ -58,10 +67,76 @@ var (
 )
 
 // RequestKind is one kind of request an agent type may open, and the
-// submitted agent type that handles its responses (ADR 0030).
+// submitted agent type that handles its responses (ADR 0030). Expiry is the
+// period a request of the kind asks to stay open for, in whole seconds,
+// zero for none: the host's policy (RequestExpiry) decides whether it gets
+// a deadline at all, and caps it (ADR 0034, item 3). The manifest lists it
+// as expiry_seconds, omitted when zero.
 type RequestKind struct {
-	Kind    string `json:"kind"`
-	Handler string `json:"handler"`
+	Kind    string        `json:"kind"`
+	Handler string        `json:"handler"`
+	Expiry  time.Duration `json:"-"`
+}
+
+// requestKindJSON is RequestKind as a manifest encodes it.
+type requestKindJSON struct {
+	Kind          string `json:"kind"`
+	Handler       string `json:"handler"`
+	ExpirySeconds int64  `json:"expiry_seconds,omitempty"`
+}
+
+// MarshalJSON encodes the kind with its expiry in seconds.
+func (k RequestKind) MarshalJSON() ([]byte, error) {
+	b, err := json.Marshal(requestKindJSON{Kind: k.Kind, Handler: k.Handler, ExpirySeconds: int64(k.Expiry / time.Second)})
+	if err != nil {
+		return nil, fmt.Errorf("agent: encode request kind %q: %w", k.Kind, err)
+	}
+	return b, nil
+}
+
+// UnmarshalJSON decodes what MarshalJSON writes.
+func (k *RequestKind) UnmarshalJSON(b []byte) error {
+	var j requestKindJSON
+	if err := strictjson.Decode(b, &j); err != nil {
+		return fmt.Errorf("agent: decode request kind: %w", err)
+	}
+	if j.ExpirySeconds < 0 || j.ExpirySeconds > int64(MaxRequestExpiry/time.Second) {
+		return fmt.Errorf("agent: request kind %q: expiry_seconds %d out of range", j.Kind, j.ExpirySeconds)
+	}
+	*k = RequestKind{Kind: j.Kind, Handler: j.Handler, Expiry: time.Duration(j.ExpirySeconds) * time.Second}
+	return nil
+}
+
+// RequestReason is a reason an agent type's requests may give for asking
+// (ADR 0034, item 1): a code a request names, and a short description, free
+// of any run's content, that a host shows in place of the request.
+type RequestReason struct {
+	Code        string `json:"code"`
+	Description string `json:"description"`
+}
+
+// RequestExpiry is a host's deadline policy for the requests an activation
+// opens (ADR 0034, item 3). Its zero value sets no deadline. Otherwise a
+// request's period is its kind's Expiry, or Default when the kind sets
+// none, capped at Max when Max is not zero; a period of zero sets none.
+type RequestExpiry struct {
+	Default time.Duration
+	Max     time.Duration
+}
+
+// period is the period a request of a kind asking for asked gets.
+func (p RequestExpiry) period(asked time.Duration) time.Duration {
+	if p == (RequestExpiry{}) {
+		return 0
+	}
+	d := asked
+	if d == 0 {
+		d = p.Default
+	}
+	if p.Max > 0 && d > p.Max {
+		d = p.Max
+	}
+	return d
 }
 
 // Request is a run's request for something from a person or an agent (ADR
@@ -74,6 +149,12 @@ type Request struct {
 	// OpenedAt is when the request's entry was committed, by the store's
 	// clock; zero in the entry itself.
 	OpenedAt time.Time `json:"opened_at,omitzero"`
+	// ExpiresAt is the request's deadline, set by the runtime when it
+	// opens the request from the activation's clock and the period the
+	// host's policy gives it, replacing whatever the agent set; zero for
+	// none (ADR 0034, item 4). The host expires it; the runtime enforces
+	// nothing.
+	ExpiresAt time.Time `json:"expires_at,omitzero"`
 	// ID is "<run>.<step>.<n>", n the request's position among those its
 	// step opened: unique in the store and stable across recovery. It is
 	// also the handler's run's trigger ID.
@@ -87,6 +168,10 @@ type Request struct {
 	Prompt string `json:"prompt"`
 	// Handler is the submitted agent type that runs on the response.
 	Handler string `json:"handler"`
+	// Reason is one of the codes the agent type declares
+	// (Type.RequestReasons), or empty; nothing else is accepted, so it
+	// never carries content (ADR 0034, item 2).
+	Reason string `json:"reason,omitempty"`
 	// ResponseSchema is the authority on what may be answered: a JSON
 	// Schema in the subset ADR 0011 item 6 lists. No renderer may offer
 	// more than it accepts.
@@ -181,7 +266,7 @@ func checkStrictJSON(raw json.RawMessage) error {
 
 // status is the request as a status lists it.
 func (r *Request) status() RequestStatus {
-	return RequestStatus{ID: r.ID, Kind: r.Kind, Title: r.Title, Handler: r.Handler}
+	return RequestStatus{ID: r.ID, Kind: r.Kind, Title: r.Title, Handler: r.Handler, Reason: r.Reason, ExpiresAt: r.ExpiresAt}
 }
 
 // requestRun returns the run a request ID names: everything before its
@@ -230,9 +315,14 @@ func (a *activation) prepareRequests(step uint64, reqs []Request, pubs []Publica
 		}
 	}
 	out := make([]Request, len(reqs))
+	now := time.Now()
 	for i := range reqs {
 		r := reqs[i]
 		r.ID, r.Run, r.Instance, r.BlocksVersion, r.OpenedAt = prefix+strconv.Itoa(n+i), a.run.ID, a.run.Instance, blocks.Version, time.Time{}
+		r.ExpiresAt = time.Time{}
+		if d := a.expiry.period(a.m.expiry[r.Kind]); d > 0 {
+			r.ExpiresAt = now.Add(d).UTC().Truncate(time.Second)
+		}
 		r.Body = slices.Clone(r.Body)
 		if r.Body == nil {
 			r.Body = []blocks.Block{}
@@ -245,10 +335,22 @@ func (a *activation) prepareRequests(step uint64, reqs []Request, pubs []Publica
 	return out, nil
 }
 
+// checkDeclared checks that the type declares a request's kind with its
+// handler (ADR 0030) and its reason, if any (ADR 0034, item 2).
+func (m *machine) checkDeclared(r *Request) error {
+	if h, ok := m.requests[r.Kind]; !ok || h != r.Handler {
+		return fmt.Errorf("%w: kind %q with handler %q is not one the agent type declares", ErrInvalidRequest, r.Kind, r.Handler)
+	}
+	if r.Reason != "" && !m.reasons[r.Reason] {
+		return fmt.Errorf("%w: reason %q is not one the agent type declares (ADR 0034)", ErrInvalidRequest, r.Reason)
+	}
+	return nil
+}
+
 // checkRequest checks one request as ADR 0030 lists.
 func (a *activation) checkRequest(r *Request, pubs []Publication) error {
-	if h, ok := a.m.requests[r.Kind]; !ok || h != r.Handler {
-		return fmt.Errorf("%w: kind %q with handler %q is not one the agent type declares", ErrInvalidRequest, r.Kind, r.Handler)
+	if err := a.m.checkDeclared(r); err != nil {
+		return err
 	}
 	if err := checkRequestText("title", r.Title, MaxRequestTitle, false); err != nil {
 		return err

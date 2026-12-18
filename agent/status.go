@@ -144,10 +144,16 @@ func (u *TimeUse) UnmarshalJSON(data []byte) error {
 // RequestStatus is a request as a status lists it (ADR 0024 item 11, ADR
 // 0030); FindRequest reads the whole request by its ID.
 type RequestStatus struct {
-	ID      string `json:"id"`
-	Kind    string `json:"kind"`
-	Title   string `json:"title"`
-	Handler string `json:"handler"`
+	// ExpiresAt is the request's deadline, zero for none (ADR 0034, item
+	// 4).
+	ExpiresAt time.Time `json:"expires_at,omitzero"`
+	ID        string    `json:"id"`
+	Kind      string    `json:"kind"`
+	Title     string    `json:"title"`
+	Handler   string    `json:"handler"`
+	// Reason is the request's reason code, empty for none (ADR 0034,
+	// item 2); the agent type's manifest describes it.
+	Reason string `json:"reason,omitempty"`
 }
 
 // ArtifactStatus is a published artifact as a status lists it (ADR 0024

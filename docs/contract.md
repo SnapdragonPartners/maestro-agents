@@ -160,17 +160,20 @@ depend on the status:
 | Status | Reason codes |
 |---|---|
 | `runnable` | none (an empty reason: created, not yet activated), `step_limit`, `shutdown` |
-| `waiting` | the awaited input (STM-8, planned, #34); no run enters `waiting` before then |
+| `waiting` | the awaited input (STM-8, planned, #71); no run enters `waiting` before then |
 | `succeeded` | `changed`, `no_change` |
 | `failed` | `budget_exhausted`, `budget_unenforceable`, `model_error`, `tool_error`, `invalid_output`, `wrap_up_failed`, `object_conflict`, `state_error`, `config_error` |
-| `cancelled` | `operator`, `superseded`, `unauthorized` |
+| `cancelled` | `operator`, `superseded`, `unauthorized`, `expired` |
 
 There is no stored `running` status. Section 2 derives one.
 
 ### Stopping a run (exists, ADR 0024 item 6)
 
 `RequestCancel(ctx, run, cause)` records a cancel request, with the cause
-`operator`, `superseded` or `unauthorized`. Use `unauthorized` when the
+`operator`, `superseded`, `unauthorized` or `expired` (a request's
+deadline passed, [ADR 0034](adr/0034-request-deadlines-reasons-and-expiry.md);
+the run ends with the reason `expired`, so a host tells an expiry from
+a cancel). Use `unauthorized` when the
 run's principal no longer holds the authority the run started under (a
 host that re-checks it at each lease); the run ends `cancelled` with
 that reason, never as stopped by an operator. A host that finds the
@@ -319,7 +322,8 @@ Key order carries no meaning. The fields:
   committed, by the store's clock (`store.Entry.At`), or the run
   record's latest change if that is later.
 - `requests`: the run's open requests (section 4: `id`, `kind`,
-  `title`, `handler`), in record order: those no handler's run answers
+  `title`, `handler`, and `reason` and `expires_at` when set, ADR
+  0034), in record order: those no handler's run answers
   yet. A run that succeeded may still have open requests: that is the
   between-runs wait.
 - `artifacts`: the run's published artifacts (`name`, `media_type`,
@@ -333,7 +337,7 @@ Key order carries no meaning. The fields:
 |---|---|
 | `queued` | `runnable`, and no live lease on the instance |
 | `running` | `runnable`, and a live lease, judged by the store's clock (`store.Ownership.AsOf`, the store's reading when it returned the record), never the reader's |
-| `waiting` | `waiting` for input (STM-8, planned, #34; not produced before then) |
+| `waiting` | `waiting` for input (STM-8, planned, #71; not produced before then) |
 | `stopping` | a cancel request, not yet terminal (whatever else holds) |
 | `succeeded`, `failed`, `cancelled` | terminal, with RUN-3's reason |
 
@@ -434,6 +438,11 @@ A new phase or reason is a contract change and comes with an ADR.
   content. **Schedule `Store.Sweep(ctx, grace)`**: it removes uploads no
   commit linked, `grace` longer than any upload's way to its commit.
   Apply migration 000002 first (schema version 2).
+- **Schema version 3** (ADR 0034): migration 000003 admits the cancel
+  cause `expired`. Its down migration refuses while a cancel request
+  has that cause or a request closure is unfinished; that guard
+  protects the schema and is not permission to go back to older
+  binaries once a host has used deadlines or closures.
 - **A put_artifact can conflict** in a store with uploads: a link made
   without content needs the committing instance's own upload, even for
   a digest another instance stored, so naming a digest never reads
@@ -567,7 +576,9 @@ data, the display blocks below. The decisions are
   "handler": "addepar-review",
   "response_schema": { /* JSON Schema, the manifest subset (ADR 0011) */ },
   "body": [ /* display blocks, below */ ],
-  "blocks_version": 1
+  "blocks_version": 1,
+  "reason": "unmatched_account",
+  "expires_at": "2026-11-20T18:04:11Z"
 }
 ```
 
@@ -594,6 +605,19 @@ data, the display blocks below. The decisions are
   the runtime refuses any other, and a host checks that it can submit
   each handler (the standalone host refuses a configuration whose
   handler is not in `Program.Submitted`).
+- **`reason`** (optional, ADR 0034) is one of the codes the type
+  declares (`Type.RequestReasons`, the manifest's `request_reasons`,
+  each `{"code", "description"}`); the runtime refuses any other, so it
+  never carries content. A host that must not show the request (a
+  notice to admins, say) shows the code's description from the
+  manifest instead.
+- **`expires_at`** (absent for none, ADR 0034) is the request's
+  deadline, set by the runtime when it opens: the activation's clock
+  plus the period the host's policy gives the request's kind
+  (`ActivationInput.RequestExpiry{Default, Max}`, whose zero value sets
+  none; a kind asks for a period with `RequestKind.Expiry`, the
+  manifest's `expiry_seconds`, capped at `Max`). The runtime enforces
+  nothing: the host expires a request whose deadline has passed.
 
 Agent code opens a request in `Transition.Requests` (a code state) or
 `Result.Requests` (an `atomic_local` tool), as it publishes an artifact
@@ -632,7 +656,7 @@ carries the typed name in `operator`, as attribution only.
    record, committed with the step. The run's status lists the request.
 2. **Wait.**
    - *Between runs*: the run finishes, and its requests stay open.
-   - *In the run* (STM-8, planned, #34): the run is `waiting`.
+   - *In the run* (STM-8, planned, #71): the run is `waiting`.
 3. **Answer, once.** The host checks the value with
    `agent.CheckResponse(&req, value)` (the schema, and no key repeated
    in any object, which the handler's strict decode would refuse), then
@@ -683,9 +707,15 @@ Postgres and the wire form do not:
   `agent.Status` use it when the store has it, and otherwise read the
   record whole.
 
-**Headless hosts** (planned, #34) will declare it when configured. Until
-the in-run wait exists, a host with nobody to answer leaves requests
-open and visible in the status, which is all a declaration would do.
+**Deadlines and hosts with nobody to answer** (ADR 0034). There is no
+headless declaration: a host with nobody to answer passes a deadline
+policy, and its requests carry `expires_at`. Closing a request without
+an answer (an expiry, or an admin's cancel) is a run for its ID made by
+the host, ended without an activation (`agent.CloseRequest`, in the
+same release; the run that asked has already finished). A host passes
+`RequestExpiry` only once that is available and every store server and
+worker runs this release, and once it has, it only rolls forward
+(ADR 0034 item 13). The in-run pause is #71.
 
 ### Display blocks, version 1
 

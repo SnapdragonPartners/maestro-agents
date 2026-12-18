@@ -91,7 +91,7 @@ type ControlPlane interface {
 	// first, and the run keeps its outcome, or lands after the request,
 	// which its owner then finds at the next heartbeat or activation. It
 	// changes neither the run record nor its version. A cause that is not
-	// one of the three returns [ErrInvalid]; an unknown run returns
+	// one of the four returns [ErrInvalid]; an unknown run returns
 	// [ErrNotFound].
 	RequestCancel(ctx context.Context, run string, cause CancelCause) (req CancelRequest, recorded bool, err error)
 }

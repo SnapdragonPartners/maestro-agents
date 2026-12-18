@@ -254,7 +254,7 @@ type Event struct {
 // (RUN-2, RUN-3).
 type CancelCause string
 
-// The three cancellation causes.
+// The four cancellation causes.
 const (
 	// CancelOperator: an operator stopped the run.
 	CancelOperator CancelCause = "operator"
@@ -263,12 +263,15 @@ const (
 	// CancelUnauthorized: the run's principal no longer holds the
 	// authority the run started under.
 	CancelUnauthorized CancelCause = "unauthorized"
+	// CancelExpired: a request's deadline passed, and the host ended the
+	// run that closes it (ADR 0034, item 7).
+	CancelExpired CancelCause = "expired"
 )
 
-// Valid reports whether c is one of the three causes.
+// Valid reports whether c is one of the four causes.
 func (c CancelCause) Valid() bool {
 	switch c {
-	case CancelOperator, CancelSuperseded, CancelUnauthorized:
+	case CancelOperator, CancelSuperseded, CancelUnauthorized, CancelExpired:
 		return true
 	}
 	return false

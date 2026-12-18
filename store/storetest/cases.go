@@ -52,6 +52,7 @@ func cases() []testCase {
 		{name: "ConflictReportsCommittedVersion", fn: testConflictReportsCommittedVersion},
 		{name: "InvalidUTF8", fn: testInvalidUTF8},
 		{name: "CancelRequest", fn: testCancelRequest},
+		{name: "CancelRequestExpired", fn: testCancelRequestExpired},
 		{name: "CancelRequestTerminalRun", fn: testCancelRequestTerminalRun},
 		{name: "CancelRequestBeforeFinalCommit", fn: testCancelRequestBeforeFinalCommit},
 		{name: "CancelRequestRacesFinalCommit", fn: testCancelRequestRacesFinalCommit},
