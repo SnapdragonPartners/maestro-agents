@@ -131,9 +131,14 @@ types), and it is what Morris needs anyway to clear a run stuck
    check on the cause widens in migration 000003 (`SchemaVersion` 3,
    expand-only: the constraint is replaced by one that admits the four
    causes). Its down migration refuses, with an error naming the rows,
-   while any cancel request has the cause `expired`: dropping or
-   rewriting them would lose the recorded cause, so a downgrade first
-   needs the host to decide what they become. The memory and file
+   while any cancel request has the cause `expired`, or any non-terminal
+   run names the agent type `maestro-agents.request-closed` (a closure
+   left before its cancel request, which no older binary could finish):
+   dropping or rewriting them would lose the recorded cause, and an
+   unfinished closure would block its instance, so a downgrade first
+   needs the host to finish or decide them. Stores without migrations
+   (memory, file) have no downgrade; the release notes say to run the
+   sweep before going back. The memory and file
    stores and the wire form accept the cause; `storetest` checks it.
 8. **Expiring or cancelling a request is a closure run, ended without an
    activation.** An open request is closed by any run for its ID as
@@ -200,12 +205,16 @@ types), and it is what Morris needs anyway to clear a run stuck
    - **A closure made but not yet ended is reported as such.**
      `CloseRequest` returns `agent.Closed` (the request's run, whether it
      is a closure, and whether this call made it, with the run's status
-     and reason). When the closure exists but `EndCancelled` could not
-     finish (a live lease on the instance, `store.ErrNotClaimable`, or a
-     store failure after the cancel request was recorded), the result has
-     `Pending` set and no error: the request is closed and can no longer
-     be answered, and the sweep (below) ends the run. Only when
-     `CreateRun`'s result is unknown is the error indeterminate. The same
+     and reason). Once the closure's existence is known (`CreateRun`
+     confirmed it, or a read found it), every exit returns it, with no
+     error: if anything after that did not finish (`RequestCancel`
+     failing or losing its answer, a live lease on the instance,
+     `store.ErrNotClaimable`, a store failure while ending), the result
+     has `Pending` set and `Progress`, the error that stopped it, kept
+     for the log. The request is closed and can no longer be answered,
+     and the sweep (below) finishes the closure, recording its cancel
+     request if it is missing. Only when `CreateRun`'s result is unknown
+     is the error indeterminate, and a caller rereads (ADR 0003 item 14). The same
      holds for `EndCancelled` itself: a cancel request it recorded before
      a refused claim is reported (`Ended.Pending`), never as a refusal
      that applied nothing.
@@ -365,11 +374,20 @@ types), and it is what Morris needs anyway to clear a run stuck
     `AnsweredBy` empty and `Answerable` false. The request page and a
     renderer show it as closed, whether the closure came before they
     read it or after. The classification is one function,
-    `agent.RequestState(ctx, reader, req)` (`open`, `answered` with the
-    answer's run, or `closed` with the closure's run and cause), over a
-    `store.Reader`; `Workspace.Request` uses it, and so can a bundle
+    `agent.RequestState(ctx, reader, req)`, over a `store.Reader`, with
+    four results: `open` (no run for its ID); `answered` (a run of the
+    request's handler, the answer's run); `closed` (a closure, its run
+    and, once ended, its cause); and `taken` (a run of another type was
+    made under its ID, as `Submission.TriggerID` allows: not open, not
+    answerable, and never reported as answered or closed); `Workspace.Request` uses it, and so can a bundle
     renderer, which holds a reader (`RendererEnv.Store`) but not the
-    workspace. A run that asks still
+    workspace. **The app host's open-request index drops a closed
+    request without a restart.** A closure runs no activation, so the
+    index (ADR 0032 item 19) also drops an entry whenever a read finds a
+    run for its trigger (`Request`, `Accept`, `Respond`), and
+    `Workspace.OpenRequests` checks each entry it returns with
+    `RunByTrigger` (one read per entry of a bounded page), dropping those
+    taken, answered or closed, a pending closure included. A run that asks still
     finishes; the expiry is never written to it.
 15. **No host here sets a deadline yet.** The standalone host and the app
     host pass no policy, so their requests have none, as before. A host
