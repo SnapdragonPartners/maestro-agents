@@ -245,6 +245,10 @@ func (w *watcher) retryTimer() (<-chan time.Time, func()) {
 // resumes at once and a run asked to stop waits for no sweep (ADR 0032,
 // item 23); then pending outputs (item 11); then new files, and their runs.
 func (w *watcher) pass(ctx context.Context) {
+	if w.storeUnusable.Load() {
+		w.logger.Error("standalone: the store must be reopened")
+		w.fatal = true
+	}
 	going := func() bool { return !w.fatal && ctx.Err() == nil }
 	if going() {
 		w.dispatch(ctx)

@@ -374,6 +374,36 @@ func (s *unusableRunStore) Run(ctx context.Context, id string) (store.Run, error
 	return s.Store.Run(ctx, id) //nolint:wrapcheck // a test double
 }
 
+// A watch told the store is unusable stops at its next pass, whatever its
+// slots.
+func TestWatchToldTheStoreIsUnusable(t *testing.T) {
+	w := newWSAgent()
+	p := wsProgram(w)
+	dir := t.TempDir()
+	cfg := wsConfig(askAgents("1h"))
+	cfg["concurrency"] = 1
+	writeWSConfig(t, dir, cfg)
+	ws := openWS(t, p, dir)
+	if _, _, err := ws.h.st.CreateRun(context.Background(), store.Run{ID: "a.b", Instance: "a.b", AgentType: "reader", TriggerID: "b", TriggerKind: agent.TriggerFolder}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan int, 1)
+	go func() { code, _ := ws.Run(ctx); done <- code }()
+	time.Sleep(200 * time.Millisecond)
+	ws.h.storeUnusable.Store(true)
+	ws.h.wakeWatch()
+	select {
+	case code := <-done:
+		if code != ExitIncomplete {
+			t.Fatalf("exit %d", code)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the watch did not stop")
+	}
+}
+
 // A pending stop's read that finds the store unusable stops the watch,
 // which looks at pending stops whatever its slots.
 func TestPendingStopFindsAnUnusableStore(t *testing.T) {
@@ -600,6 +630,9 @@ func TestStopRefusals(t *testing.T) {
 	if _, err := ws.Stop(ctx, "a.x"); !errors.Is(err, ErrUnknownOutcome) || errors.Is(err, store.ErrUnusable) {
 		t.Fatalf("an unsure store = %v", err)
 	}
+	if ws.h.stops.has("a.x") {
+		t.Fatal("a write the read back says did not land is kept")
+	}
 	ws.h.st = whole
 	if st, err := ws.Stop(ctx, "a.x"); err != nil || st.Ended {
 		t.Fatalf("asked again = %+v, %v", st, err)
@@ -614,8 +647,9 @@ func TestStopRefusals(t *testing.T) {
 	if _, err := ws.Stop(ctx, "a.z"); !errors.Is(err, ErrUnknownOutcome) || !errors.Is(err, store.ErrUnusable) {
 		t.Fatalf("a poisoned store = %v", err)
 	}
-	if !ws.h.stops.has("a.z") {
-		t.Fatal("an unsure stop is not kept for the watch to read")
+	if !ws.h.storeUnusable.Load() {
+		t.Fatal("the watch is not told the store is unusable")
 	}
+	ws.h.storeUnusable.Store(false)
 	ws.h.st = whole
 }

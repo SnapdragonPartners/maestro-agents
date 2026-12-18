@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/SnapdragonPartners/maestro-agents/agent"
@@ -70,6 +71,9 @@ type host struct {
 	appPrincipal string
 	owner        string
 	oneOnce      sync.Once
+	// storeUnusable is set by a caller outside the watch that found the
+	// store must be reopened, so the watch stops (ADR 0017, item 10).
+	storeUnusable atomic.Bool
 	// maxInput bounds an input file.
 	maxInput       int64
 	appConcurrency int
