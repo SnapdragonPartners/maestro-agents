@@ -239,8 +239,8 @@ Load-bearing decisions so far:
   host checks the namespace and principal itself; and cancel requests:
   `ControlPlane.RequestCancel(run, cause)` records a `store.CancelRequest`,
   a record of its own beside the run record, unfenced, first cause
-  standing (`operator`, `superseded` or `unauthorized`, the third a new
-  RUN-3 reason), ignored by a terminal run; `Heartbeat` returns the active
+  standing (`operator`, `superseded`, `unauthorized`, the third a new
+  RUN-3 reason, or `expired`, ADR 0034), ignored by a terminal run; `Heartbeat` returns the active
   run's request, and the host cancels with `agent.CancelCause`; an
   activation that finds one at its start commits `cancelled` before any
   step; and the derived status: `agent.Status(ctx, reader, run)` a

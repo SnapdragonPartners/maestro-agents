@@ -136,7 +136,8 @@ acts under. Morris passes the user who clicked Confirm.
    - a heartbeat that returns a cancel request cancels it with
      `context.WithCancelCause` and the matching cause,
      `agent.CancelCause(req.Cause)`: `agent.ErrOperator`,
-     `agent.ErrSuperseded` or `agent.ErrUnauthorized`.
+     `agent.ErrSuperseded`, `agent.ErrUnauthorized` or `agent.ErrExpired`
+     (ADR 0034).
 4. **Read the result.**
    - An `Outcome` means its commit is confirmed. The activation released
      the claim in that commit.
