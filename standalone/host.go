@@ -236,7 +236,8 @@ func (h *host) afterError(ctx context.Context, run *store.Run, err error, fence 
 // startHeartbeat renews the claim's lease until ctx ends; the host ends
 // it when the activation returns. A heartbeat that returns a cancel
 // request cancels the activation with the request's cause (ADR 0024, item
-// 6; beatNow makes it look at once) and goes on renewing the lease until the activation's final commit.
+// 6; beatNow makes it look at once, and again soon if that beat fails) and
+// goes on renewing the lease until the activation's final commit.
 // Its channel delivers one value when it has stopped: the
 // store.ErrUnusable that stopped it, after cancelling the activation (ADR
 // 0017, item 10), or nil.
@@ -254,30 +255,19 @@ func (h *host) startHeartbeat(ctx context.Context, cancel context.CancelCauseFun
 		defer t.Stop()
 		requested := false
 		for {
+			urgent := false
 			select {
 			case <-ctx.Done():
 				return
 			case <-t.C:
 			case <-now:
+				urgent = true
 			}
 			_, req, err := h.st.Heartbeat(context.WithoutCancel(ctx), f, leaseDuration)
 			switch {
 			case err == nil && req != nil && !requested:
-				// A cancel request: the activation commits cancelled
-				// with its cause at its next safe point (ADR 0024,
-				// item 6; ADR 0017, item 18 as amended). A cause
-				// outside the three is the store breaking its
-				// contract: never a cancellation or a shutdown; the
-				// run's next activation ends with ErrStoreFailure.
 				requested = true
-				cause := agent.CancelCause(req.Cause)
-				if cause == nil {
-					h.logger.Error("standalone: cancel request with an unknown cause; the store broke its contract",
-						"instance", f.Instance, "run", req.Run)
-					continue
-				}
-				h.logger.Info("standalone: cancel requested", "instance", f.Instance, "run", req.Run, "cause", string(req.Cause))
-				cancel(fmt.Errorf("cancel request: %w", cause))
+				h.cancelFor(req, f, cancel)
 			case err == nil:
 			case errors.Is(err, store.ErrOwnership):
 				if h.releasedByUs(ctx, f) {
@@ -293,10 +283,31 @@ func (h *host) startHeartbeat(ctx context.Context, cancel context.CancelCauseFun
 				return
 			default:
 				h.logger.Warn("standalone: heartbeat failed", "instance", f.Instance, "error_class", errorClass(err))
+				if urgent {
+					// A beat for a stop: tried again soon, not at the
+					// next tick (ADR 0032, item 23).
+					time.AfterFunc(stopRecheck, func() { nudge(now) })
+				}
 			}
 		}
 	}()
 	return done
+}
+
+// cancelFor cancels an activation for the cancel request its heartbeat
+// found: it commits cancelled with the request's cause at its next safe
+// point (ADR 0024, item 6; ADR 0017, item 18 as amended). A cause outside
+// the three is the store breaking its contract: never a cancellation or a
+// shutdown; the run's next activation ends with ErrStoreFailure.
+func (h *host) cancelFor(req *store.CancelRequest, f store.Fence, cancel context.CancelCauseFunc) {
+	cause := agent.CancelCause(req.Cause)
+	if cause == nil {
+		h.logger.Error("standalone: cancel request with an unknown cause; the store broke its contract",
+			"instance", f.Instance, "run", req.Run)
+		return
+	}
+	h.logger.Info("standalone: cancel requested", "instance", f.Instance, "run", req.Run, "cause", string(req.Cause))
+	cancel(fmt.Errorf("cancel request: %w", cause))
 }
 
 // releasedByUs reports whether the instance has no owner at the fence's

@@ -93,9 +93,14 @@ func (p *pendingStops) list() []string {
 // activation whose heartbeat has not started reads the request itself.
 func (h *host) beatNow(instance string) {
 	if c, ok := h.beats.Load(instance); ok {
-		select {
-		case c.(chan struct{}) <- struct{}{}: //nolint:forcetypeassert // startHeartbeat's
-		default: // one is pending
-		}
+		nudge(c.(chan struct{})) //nolint:forcetypeassert // startHeartbeat's
+	}
+}
+
+// nudge sends on a channel of one pending wake, unless one is pending.
+func nudge(c chan struct{}) {
+	select {
+	case c <- struct{}{}:
+	default:
 	}
 }

@@ -613,7 +613,10 @@ multi-user deployment does not use it.
       awaits the slots (item 4's cap is on work, and this is none). Its
       earlier steps' publications are copied by the next sweep, one at
       a time, not by the activation. The host keeps each run it was asked
-      to stop until it sees that run ended, and while any is kept the
+      to stop, or finds a cancel request for, until it sees that run
+      ended (after a restart, from the requests themselves, read every
+      second until all are read), and a heartbeat beaten for a stop that
+      fails beats again a second later; while any run is kept the
       watch looks at least every second, whatever its slots and poll
       interval: a stop it cannot carry out at once (its instance held,
       a read or a claim that failed, a lease not yet expired, a retry
