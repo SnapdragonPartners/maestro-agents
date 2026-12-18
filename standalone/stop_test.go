@@ -3,6 +3,7 @@ package standalone
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"path/filepath"
 	"slices"
@@ -485,6 +486,55 @@ func TestStopFindsAnUnusableStoreFirst(t *testing.T) {
 	ws.h.st = broken
 	if _, err := ws.Stop(context.Background(), "a.z"); !errors.Is(err, store.ErrUnusable) || !ws.h.storeUnusable.Load() {
 		t.Fatalf("Stop = %v, told %v", err, ws.h.storeUnusable.Load())
+	}
+}
+
+// listings counts listings of claimable runs.
+type listings struct {
+	store.Store
+	n atomic.Int32
+}
+
+func (s *listings) Claimable(ctx context.Context) ([]store.Claimable, error) {
+	s.n.Add(1)
+	return s.Store.Claimable(ctx) //nolint:wrapcheck // a test double
+}
+
+// A batch of stops ending together is recorded together: not one listing
+// of the claimable runs per run.
+func TestBatchOfStopsDrained(t *testing.T) {
+	ctx := context.Background()
+	p := wsProgram(newWSAgent())
+	dir := t.TempDir()
+	writeWSConfig(t, dir, wsConfig(askAgents("1h")))
+	ws := openWS(t, p, dir)
+	const n = 40
+	var ids []string
+	for i := range n {
+		id := fmt.Sprintf("a.%02d", i)
+		ids = append(ids, id)
+		if _, _, err := ws.h.st.CreateRun(ctx, store.Run{ID: id, Instance: id, AgentType: "reader", TriggerID: id, TriggerKind: agent.TriggerFolder}); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := ws.h.st.RequestCancel(ctx, id, store.CancelOperator); err != nil {
+			t.Fatal(err)
+		}
+	}
+	count := &listings{Store: ws.h.st}
+	ws.h.st = count
+	defer runWS(t, ws)()
+	eventually(t, "every run stopped and its instance free", func() bool {
+		for _, id := range ids {
+			run, err := ws.h.st.Run(ctx, id)
+			if err != nil || !run.Status.Terminal() || !ws.h.locks.tryLock(id) {
+				return false
+			}
+			ws.h.locks.unlock(id)
+		}
+		return true
+	})
+	if got := count.n.Load(); got > n/2 {
+		t.Fatalf("%d listings for %d stops", got, n)
 	}
 }
 

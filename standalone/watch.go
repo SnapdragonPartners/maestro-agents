@@ -203,6 +203,7 @@ func (h *host) watch(ctx context.Context) int {
 		case <-wctx.Done():
 		case r := <-w.results:
 			w.done(r, wctx.Err() != nil)
+			w.drain(wctx.Err() != nil)
 		case <-tick.C:
 		case <-w.wake: // a run was accepted, or a lock or slot came free
 		case <-retry: // a retry delay is over
@@ -210,6 +211,20 @@ func (h *host) watch(ctx context.Context) int {
 		}
 		stopRetry()
 		stopRecheckTimer()
+	}
+}
+
+// drain records every result already waiting, so a batch of activations
+// ending together (stops, which take no slot) frees its instances before
+// the next pass rather than one a pass (ADR 0032, item 23).
+func (w *watcher) drain(shuttingDown bool) {
+	for {
+		select {
+		case r := <-w.results:
+			w.done(r, shuttingDown)
+		default:
+			return
+		}
 	}
 }
 
