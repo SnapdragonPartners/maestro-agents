@@ -77,7 +77,8 @@ type Event struct {
 	Namespace   string `json:"namespace,omitempty"`
 
 	// Detail is free text that may quote content: an outcome's detail, a
-	// model failure's message, a permission's reason, a published
+	// model failure's message (a summary, never the error's text, ADR
+	// 0033), a permission's reason, a published
 	// artifact's name or a request's title. It is cleared
 	// before the event leaves unless the host's Redactor keeps it (ADR
 	// 0016, item 3).

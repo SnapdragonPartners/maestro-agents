@@ -108,6 +108,16 @@ the host supplies.
    host's model client reports as its model, metadata the host
    configures and vouches for, as it does its `Outer` layers.
 
+8. **What this amends.** ADR 0004 item 2 describes a `model_failure` as
+   the attempt's observed error, "its `maestro-llms` error kind, status
+   and message": it now holds item 1's summary as its message and the
+   normalized kind and status. ADR 0004 item 14's replay returns the
+   recorded provider errors: what it can return is an error of the
+   recorded kind and status, without the provider's text. ADR 0008 item
+   12 speaks of "an error's text in a `model_failure` entry or an
+   outcome's detail": for a model error, that text is now item 1's
+   summary, encoded as before. ADR 0016 item 10 is amended by item 3.
+
 ## Consequences
 
 - A key a provider echoes, or a URL carrying one, never reaches a store
@@ -140,6 +150,7 @@ the host supplies.
 
 ## References
 
-- [ADR 0008](0008-model-states.md), [ADR 0014](0014-model-client-and-attempt-admission.md),
+- [ADR 0004](0004-execution-record-and-recovery.md) (items 2 and 14),
+  [ADR 0008](0008-model-states.md) (item 12), [ADR 0014](0014-model-client-and-attempt-admission.md),
   [ADR 0016](0016-telemetry-logging-and-credentials.md) (items 3 and 10),
   [ADR 0024](0024-the-external-contract.md) (item 7); issue #65.

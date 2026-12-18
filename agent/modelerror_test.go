@@ -108,6 +108,25 @@ func (w *errorWorld) noLeak(t *testing.T, out agent.Outcome) {
 	check("the telemetry", w.sink.events)
 }
 
+// modelErrorLine is the one "agent: model call failed" line in the log,
+// failing unless there is exactly one and it names the run, the instance,
+// the state and the class.
+func (w *errorWorld) modelErrorLine(t *testing.T, class string) string {
+	t.Helper()
+	logs := w.logs.String()
+	var lines []string
+	for l := range strings.Lines(logs) {
+		if strings.Contains(l, `msg="agent: model call failed"`) {
+			lines = append(lines, l)
+		}
+	}
+	want := " run=r1 instance=" + inst + " state=work error_class=" + class
+	if len(lines) != 1 || !strings.Contains(lines[0], want) {
+		t.Fatalf("want one line with %q, logs:\n%s", want, logs)
+	}
+	return lines[0]
+}
+
 // failureEntries are the run's model_failure entries.
 func failureEntries(t *testing.T, s store.Store) []agent.ModelFailureEntry {
 	t.Helper()
@@ -146,9 +165,8 @@ func TestProviderErrorTextNotRecorded(t *testing.T) {
 				t.Fatalf("failures = %+v", fs)
 			}
 			w.noLeak(t, out)
-			logs := w.logs.String()
-			if strings.Count(logs, "agent: model call failed") != 1 || !strings.Contains(logs, "bad key "+secret) {
-				t.Fatalf("logs:\n%s", logs)
+			if line := w.modelErrorLine(t, "provider"); !strings.Contains(line, "bad key "+secret) {
+				t.Fatalf("line: %s", line)
 			}
 		})
 	}
@@ -168,8 +186,8 @@ func TestNetworkErrorTextNotRecorded(t *testing.T) {
 	}
 	w.noLeak(t, out)
 	// No log function: the class alone.
-	if logs := w.logs.String(); strings.Contains(logs, secret) || !strings.Contains(logs, "error_class=network") {
-		t.Fatalf("logs:\n%s", logs)
+	if line := w.modelErrorLine(t, "network"); strings.Contains(w.logs.String(), secret) || strings.Contains(line, "detail=") {
+		t.Fatalf("logs:\n%s", w.logs.String())
 	}
 }
 
@@ -222,8 +240,8 @@ func TestErrorBeforeAnAttemptNotRecorded(t *testing.T) {
 		t.Fatalf("status = %+v, %v", st, err)
 	}
 	w.noLeak(t, out)
-	if logs := w.logs.String(); strings.Count(logs, "agent: model call failed") != 1 || !strings.Contains(logs, secret) {
-		t.Fatalf("logs:\n%s", logs)
+	if line := w.modelErrorLine(t, "other"); !strings.Contains(line, secret) {
+		t.Fatalf("line: %s", line)
 	}
 }
 
@@ -245,12 +263,13 @@ func TestEstimatorErrorNotRecorded(t *testing.T) {
 	for name, tc := range map[string]struct {
 		err    error
 		detail string
+		class  string
 		logged string
 	}{
-		"text":      {errors.New("estimator saw " + secret), "bound the request: other", secret},
-		"typed nil": {typedNil, "bound the request: unknown", ""},
+		"text":      {errors.New("estimator saw " + secret), "bound the request: other", "other", secret},
+		"typed nil": {typedNil, "bound the request: unknown", "provider", ""},
 		// fmt writes the typed nil as <nil> when it wraps it: a detail, no text.
-		"wrapped typed nil": {fmt.Errorf("estimate: %w", typedNil), "bound the request: unknown", "estimate: <nil>"},
+		"wrapped typed nil": {fmt.Errorf("estimate: %w", typedNil), "bound the request: unknown", "provider", "estimate: <nil>"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := newErrorWorld(t, agent.WithModelErrorLog(keepAll))
@@ -265,10 +284,9 @@ func TestEstimatorErrorNotRecorded(t *testing.T) {
 				t.Fatalf("outcome = %+v", out)
 			}
 			w.noLeak(t, out)
-			logs := w.logs.String()
-			if strings.Count(logs, "agent: model call failed") != 1 || tc.logged != "" && !strings.Contains(logs, tc.logged) ||
-				tc.logged == "" && strings.Contains(logs, "detail=") {
-				t.Fatalf("logs:\n%s", logs)
+			line := w.modelErrorLine(t, tc.class)
+			if tc.logged != "" && !strings.Contains(line, tc.logged) || tc.logged == "" && strings.Contains(line, "detail=") {
+				t.Fatalf("line: %s", line)
 			}
 		})
 	}
@@ -296,8 +314,8 @@ func TestPanickingModelErrorLog(t *testing.T) {
 	if err != nil || out.Reason.Code != agent.ReasonModelError {
 		t.Fatalf("outcome = %+v, %v", out, err)
 	}
-	if logs := w.logs.String(); !strings.Contains(logs, "agent: model call failed") || strings.Contains(logs, "detail=") {
-		t.Fatalf("logs:\n%s", logs)
+	if line := w.modelErrorLine(t, "provider"); strings.Contains(line, "detail=") {
+		t.Fatalf("line: %s", line)
 	}
 }
 
