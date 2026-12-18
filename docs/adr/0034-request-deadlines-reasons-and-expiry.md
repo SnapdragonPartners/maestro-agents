@@ -341,13 +341,15 @@ types), and it is what Morris needs anyway to clear a run stuck
     version and only when a type or the host asks for them, so a host
     that does none of these writes nothing new.
 
-    **Rolling back runs the order backwards.** A host first stops writing
-    the new shapes (no `RequestExpiry`, no types declaring reasons or
-    periods, no closing) and stops admitting answers to a request that
-    carries `reason` or `expires_at` (its response would embed them),
-    lets answer writes in flight settle, and keeps that hold until every
-    process that writes answers runs the older version too; then it
-    drains what already holds them: every
+    **Rolling back runs the order backwards.** A host first closes a
+    gate on every path that writes a new shape: no `RequestExpiry`, no
+    types declaring reasons or periods, no `CloseRequest` and no
+    `RequestCancel` with `expired` (direct or through a closure), and no
+    answer to a request that carries `reason` or `expires_at` (its
+    response would embed them). It lets writes in flight on those paths
+    settle, and keeps the gate closed through the replacement of
+    binaries, until every process that could write them runs the older
+    version. Then it drains what already holds them: every
     non-terminal run whose trigger is a response whose request carries
     `reason` or `expires_at` (its handler's strict `DecodeResponse` in an
     older worker would refuse it, and a resubmission finds the same run),
