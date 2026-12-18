@@ -59,12 +59,12 @@ template.
 | [0018](0018-the-intake-agent-type-and-the-vertical-slice.md) | The intake agent type and the vertical slice | Amended by ADR-0019, ADR-0021; moved to morris-agents (addepar ADR 0002) |
 | [0019](0019-the-extraction-agent-reads-the-pdf.md) | The extraction agent reads the PDF | Accepted; moved to morris-agents (addepar ADR 0003) |
 | [0020](0020-the-scoring-harness.md) | The scoring harness | Amended by ADR-0021; harness here, intake comparator moved to morris-agents (addepar ADR 0004) |
-| [0021](0021-review-writes-approval-and-export.md) | Review writes, approval and export | Amended by ADR-0022, ADR-0023, ADR-0030; host items here, review and export moved to morris-agents (addepar ADR 0005) |
+| [0021](0021-review-writes-approval-and-export.md) | Review writes, approval and export | Amended by ADR-0022, ADR-0023, ADR-0030, ADR-0034; host items here, review and export moved to morris-agents (addepar ADR 0005) |
 | [0022](0022-the-review-ui.md) | The review UI: `addepar serve` | Accepted; amended by ADR-0032 (items 5 and 6, with #32 PR B1; item 7, with #32 PR B2); `Host.Watch` and items 5 to 8 here, review UI moved to morris-agents (addepar ADR 0006) |
 | [0023](0023-public-strictjson-and-regularfile.md) | Public `strictjson` and `regularfile` for agents in other modules | Amended by ADR-0031 |
 | [0024](0024-the-external-contract.md) | The external contract | Proposed; amended by ADR-0026, ADR-0027, ADR-0028, ADR-0029, ADR-0030, ADR-0031, ADR-0032, ADR-0034 |
 | [0025](0025-mcp-served-tools.md) | MCP-served tools | Proposed |
-| [0026](0026-the-store-wire-form.md) | The store's wire form | Proposed; amended by ADR-0028, ADR-0029, ADR-0030 |
+| [0026](0026-the-store-wire-form.md) | The store's wire form | Proposed; amended by ADR-0028, ADR-0029, ADR-0030, ADR-0034 |
 | [0027](0027-the-postgres-store.md) | The Postgres store | Proposed; amended by ADR-0028, ADR-0034 |
 | [0028](0028-artifact-blobs-and-uploads.md) | Artifact content in a blob backend, and streamed uploads | Proposed; amended by ADR-0029, ADR-0032 |
 | [0029](0029-published-artifacts.md) | Published artifacts | Proposed |
