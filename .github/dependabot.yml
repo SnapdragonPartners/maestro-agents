@@ -22,9 +22,10 @@ updates:
       - dependency-name: "github.com/openai/openai-go*"
       - dependency-name: "google.golang.org/genai"
 
-  # The mcptools nested module (ADR 0025, item 8). Its maestro-agents and
-  # maestro-llms requirements are first-party and bumped by hand; the MCP
-  # SDK's version is owned by maestro-llms/mcp.
+  # The mcptools nested module (ADR 0025, item 8). As for the root, its
+  # first-party requirements (maestro-agents, maestro-llms, maestro-llms/mcp)
+  # are kept out of the group and arrive as their own PRs for review; the
+  # MCP SDK's version is owned by maestro-llms/mcp and never bumped here.
   - package-ecosystem: gomod
     directory: "/mcptools"
     schedule:
