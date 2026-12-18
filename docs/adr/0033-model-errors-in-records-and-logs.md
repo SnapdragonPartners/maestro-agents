@@ -11,8 +11,9 @@ word in durable records (#65):
 - `recordFailure` (`agent/modelstate.go`) sets the `model_failure`
   entry's `Message` to `err.Error()` (ADR 0008, ADR 0014);
 - the model loop's endings put the same error in the run's outcome
-  `detail` (`ReasonModelError`), which the run's status shows
-  (ADR 0024, item 7).
+  `detail` (`ReasonModelError`), which `Activate` returns and the
+  standalone host's report shows (a run's status shows only the
+  reason's code, ADR 0024, item 7).
 
 A provider that repeats the API key, or part of it, in an error would
 leave the key in every store, for every host. No provider has been seen
@@ -51,7 +52,10 @@ the host supplies.
    - anything else: `other`.
 
    The class comes first (provider, then context, then network), so a
-   provider error wrapping a timeout reads as the provider's.
+   provider error wrapping a timeout reads as the provider's. Classifying
+   never fails: a typed-nil `*llms.ProviderError` is `unknown`, and a
+   panic while walking the chain (a nil receiver's `Unwrap`, say) makes
+   the class `other`, so an outcome is still committed.
 2. **Text the runtime writes itself keeps its words.** A runtime error
    that wraps an outside one (`cut off at the wrap-up point`, `bound the
    request`) keeps its own prefix, followed by the outside error's
@@ -94,10 +98,16 @@ the host supplies.
    them too. They are the host's code, as its log handler is: what they
    keep is the host's to decide.
 
+7. **The guarantee is about error text.** Model routes are recorded as
+   before: the attempt's entry and its telemetry event carry what the
+   host's model client reports as its model, metadata the host
+   configures and vouches for, as it does its `Outer` layers.
+
 ## Consequences
 
-- A key a provider echoes, or a URL carrying one, never reaches a store,
-  a run's status or the telemetry sink, whichever host runs the agent.
+- A key a provider echoes, or a URL carrying one, never reaches a store
+  or the telemetry sink through a model error's text, whichever host runs
+  the agent (item 7 says what else the host vouches for).
 - Whoever debugs a failed run finds the kind and status in the record,
   and the model route in the attempt's entry when an attempt was
   recorded (a failure before any attempt has none), and the provider's explanation in the host's log if the host

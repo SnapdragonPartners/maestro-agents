@@ -9,7 +9,9 @@ Review-only file, deleted before the push.
      its `Kind` if it is one of `maestro-llms`' `ErrorKind` constants, else
      `unknown`; empty for no provider error.
    - `modelErrorClass(err) string`: `provider`, `canceled`, `deadline`,
-     `network` (`net.Error` or `*url.Error`), `other`, in that order.
+     `network` (`net.Error` or `*url.Error`), `other`, in that order. A
+     typed-nil `*llms.ProviderError` is `unknown`; the classification runs
+     under `recover`, a panic (a nil receiver's `Unwrap`) giving `other`.
    - `modelErrorSummary(err) string`: a provider error is its normalized
      kind plus ` (status N)` when N is not zero, with no route (neither the
      error's strings nor `ModelClient.Model()`, which an outer layer
@@ -61,12 +63,15 @@ and the host's options; CLAUDE.md (load-bearing list, current state); the
   record, status, checkpoint or telemetry event; the entry has the
   normalized kind and the status, and the summary is only those (no route).
 - A hard token budget whose estimator's `BoundChat` fails with a credential:
-  the refusal's detail is `bound the request: other`, no credential.
+  the refusal's detail is `bound the request: other`, no credential; one
+  returning a typed-nil `*llms.ProviderError` commits `bound the request:
+  unknown` without panicking.
 - A response the runtime's checks refuse keeps its diagnostic text.
 - A client error before any attempt (an outer layer returning a
   credential-bearing error before admission, the `noAttempt` path): no attempt
-  recorded, outcome and status carry only the summary, the warning is logged
-  once, with detail only under `WithModelErrorLog`.
+  recorded; `Activate`'s outcome, its outcome entry and the standalone report
+  carry only the summary, `RunStatus` only the reason `model_error`; the
+  warning is logged once, with detail only under `WithModelErrorLog`.
 - A log function that sleeps past the activation's deadline does not change
   the recorded reason, for a provider failure that ends the run and for an
   estimator refusal; the queued lines are written after `Activate`'s outcome.
