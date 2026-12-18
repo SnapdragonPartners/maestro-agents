@@ -30,8 +30,16 @@ type Stopped struct {
 // error that leaves it unsure whether it was is ErrUnknownOutcome, and
 // asking again is safe; if it also wraps store.ErrUnusable, only the store
 // reopened can say.
-func (ws *Workspace) Stop(ctx context.Context, id string) (Stopped, error) {
+func (ws *Workspace) Stop(ctx context.Context, id string) (st Stopped, err error) {
 	h := ws.h
+	defer func() {
+		if errors.Is(err, store.ErrUnusable) {
+			// Whichever read or write found it: the watch stops,
+			// whatever its slots (ADR 0017, item 10).
+			h.storeUnusable.Store(true)
+			h.wakeWatch()
+		}
+	}()
 	run, err := h.servedRun(ctx, id)
 	if err != nil {
 		return Stopped{}, err
@@ -52,8 +60,7 @@ func (ws *Workspace) Stop(ctx context.Context, id string) (Stopped, error) {
 		if rerr != nil || !ok {
 			switch {
 			case errors.Is(err, store.ErrUnusable), errors.Is(rerr, store.ErrUnusable):
-				// The watch stops, whatever its slots (ADR 0017, item 10).
-				h.storeUnusable.Store(true)
+				// Reported, and the watch told, below.
 			case rerr != nil:
 				// Perhaps a stop: kept, so the watch reads it within a
 				// second, whatever its slots. A read that found none says
@@ -111,6 +118,15 @@ func (p *pendingStops) set(run string, recorded bool) {
 		p.runs = map[string]bool{}
 	}
 	p.runs[run] = p.runs[run] || recorded
+}
+
+// unread reports whether a run is kept only because its request could not
+// be read.
+func (p *pendingStops) unread(run string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	recorded, ok := p.runs[run]
+	return ok && !recorded
 }
 
 // dropUnread forgets a run kept only because its request could not be

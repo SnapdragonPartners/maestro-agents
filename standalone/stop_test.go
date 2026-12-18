@@ -450,6 +450,44 @@ func TestFullSlotsEndThePassForWork(t *testing.T) {
 	}
 }
 
+// An unread marker is resolved by reading the request, claimable or not:
+// one found is kept as a stop, none forgets it.
+func TestUnreadStopResolved(t *testing.T) {
+	ctx := context.Background()
+	mem := memstore.New()
+	for _, id := range []string{"a.1", "a.2"} {
+		if _, _, err := mem.CreateRun(ctx, store.Run{ID: id, Instance: id, AgentType: "reader", TriggerID: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := mem.RequestCancel(ctx, "a.2", store.CancelOperator); err != nil {
+		t.Fatal(err)
+	}
+	w := &watcher{host: &host{st: mem}, refused: map[string]bool{}}
+	w.stops.addUnread("a.1")
+	w.stops.addUnread("a.2")
+	if !w.stopsPending(ctx) || w.stops.has("a.1") || w.stops.unread("a.2") || !w.stops.has("a.2") {
+		t.Fatalf("pending = %v", w.stops.list())
+	}
+}
+
+// Stop that finds the store unusable at its first read tells the watch.
+func TestStopFindsAnUnusableStoreFirst(t *testing.T) {
+	p := wsProgram(newWSAgent())
+	dir := t.TempDir()
+	writeWSConfig(t, dir, wsConfig(askAgents("1h")))
+	ws := openWS(t, p, dir)
+	if _, _, err := ws.h.st.CreateRun(context.Background(), store.Run{ID: "a.z", Instance: "a.z", AgentType: "reader", TriggerID: "z"}); err != nil {
+		t.Fatal(err)
+	}
+	broken := &unusableRunStore{Store: ws.h.st}
+	broken.broken.Store(true)
+	ws.h.st = broken
+	if _, err := ws.Stop(context.Background(), "a.z"); !errors.Is(err, store.ErrUnusable) || !ws.h.storeUnusable.Load() {
+		t.Fatalf("Stop = %v, told %v", err, ws.h.storeUnusable.Load())
+	}
+}
+
 // countingStore counts reads of cancel requests.
 type countingStore struct {
 	store.Store

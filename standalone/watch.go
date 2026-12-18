@@ -407,6 +407,22 @@ func (w *watcher) stopsPending(ctx context.Context) bool {
 		switch {
 		case errors.Is(err, store.ErrNotFound), err == nil && (run.Status.Terminal() || w.refused[id]):
 			w.stops.drop(id)
+		case err == nil && w.stops.unread(id):
+			// Read its request here, claimable or not: a run at work is
+			// not listed, and its marker would outlive the doubt.
+			_, ok, rerr := w.st.CancelRequest(ctx, id)
+			switch {
+			case errors.Is(rerr, store.ErrUnusable):
+				w.fatal = true
+				return false
+			case rerr != nil:
+				pending = true
+			case ok:
+				w.stops.add(id)
+				pending = true
+			default:
+				w.stops.dropUnread(id)
+			}
 		case errors.Is(err, store.ErrUnusable):
 			// A stop's write may have left it so: the watch stops (ADR
 			// 0017, item 10).
