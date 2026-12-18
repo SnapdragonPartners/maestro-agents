@@ -27,20 +27,25 @@ error's class, never its text (ADR 0016, item 10). The records had no
 such rule.
 
 The human operator decided on 2026-12-17: no outside error text in run
-records, and the full message only in the host's log, through the host's
-redactor.
+records, and the full message only in the host's log, through a redactor
+the host supplies.
 
 ## Decision
 
 1. **A model error is recorded as what the runtime knows of it, never as
    its text.** One function, `modelErrorSummary`, makes the text that
    the `model_failure` entry's `message` and a `model_error` outcome's
-   `detail` carry for an error that came from the model client:
+   `detail` carry for an error that came from the model client or its
+   estimator:
    - a `maestro-llms` provider error (`*llms.ProviderError` anywhere in
-     the chain): the provider and model it names, its kind and its HTTP
-     status, written by the runtime (`anthropic/claude-x:
-     rate_limited (status 429)`); the entry's `kind` and `status` keep
-     the same values as now;
+     the chain): the model route the client was configured with (never
+     the error's own `Provider` and `Model` strings, which an adapter or
+     an outer layer can fill from upstream text), its kind and its HTTP
+     status (`anthropic/claude-x: rate_limited (status 429)`). The kind
+     is one of `maestro-llms`' `ErrorKind` constants, and any other
+     value is recorded as `unknown`; the entry's `kind` holds the same
+     normalized value, so telemetry's `ErrorKind` carries no outside
+     text either;
    - a cancelled or timed-out context: `canceled` or `deadline`;
    - a network error (`net.Error`, `*url.Error`): `network`;
    - anything else: `other`.
@@ -48,20 +53,28 @@ redactor.
    The class comes first (provider, then context, then network), so a
    provider error wrapping a timeout reads as the provider's.
 2. **Text the runtime writes itself keeps its words.** A runtime error
-   that wraps an outside one (`cut off at the wrap-up point`, `response
-   cannot be recorded`) keeps its own prefix, followed by the outside
-   error's summary. Errors made entirely by the runtime (a layer that
-   changed the request, a client that sent no attempt) are unchanged.
-3. **The full text goes only to the host's log, through its
-   redactor.** For each model error it records, the runtime logs one
-   warning, `agent: model call failed`, with run, instance, state, the
-   class and, as `detail`, the error's text as the host's `Redactor`
-   leaves it: the runtime builds the `model_failure` event the entry
-   projects to, puts the full text in its `Detail`, and passes it to
-   the redactor; what is left of `Detail` is logged. Without a
-   redactor, or if it panics, nothing of the text is logged. This
-   amends ADR 0016 item 10, whose log lines carry no error text, for
-   this one case and only through the redactor.
+   that wraps an outside one (`cut off at the wrap-up point`, `bound the
+   request`) keeps its own prefix, followed by the outside error's
+   summary. Errors made entirely by the runtime keep all their text: a
+   layer that changed the request, a client that sent no attempt, and
+   the runtime's own checks of a response (`response cannot be
+   recorded: tool call 0 has an ID or name that is not valid UTF-8`).
+   The paths are every place a model client's or estimator's error
+   reaches a record: the attempt's failure, the model loop's endings,
+   a call that reached no attempt, and a hard token budget's bound
+   (`activation.bound`).
+3. **The full text goes only to the host's log, and only through a
+   redactor the host gives for the log.** For each model error it
+   records, the runtime logs one warning, `agent: model call failed`,
+   with run, instance, state and the class, and, if the host passed
+   `WithModelErrorLog(func(text string) string)`, a `detail` that is
+   what that function returns for the error's full text. It is not the
+   telemetry `Redactor`: that one decides what reaches the host's sink,
+   which may be more restricted than its log, and keeping an event's
+   `Detail` for the sink must not let it into the log. Without the
+   option, or if the function panics, nothing of the text is logged.
+   This amends ADR 0016 item 10, whose log lines carry no error text,
+   for this one case, opt-in.
 4. **Telemetry projects the record, as before.** A `model_failure`
    event's `Detail` is the entry's message, so it now carries the
    summary rather than the text; the host's redactor still sees it
@@ -70,13 +83,20 @@ redactor.
    failure's message to decide anything: recovery charges a
    `model_failure`'s usage (ADR 0009) and ignores its message.
 
+6. **A host's own hooks are outside this.** A `ModelClientConfig.Observer`
+   (`maestro-llms`' metrics middleware) receives the client's errors as
+   they happen, retried ones included, and a host's `Outer` layers see
+   them too. They are the host's code, as its log handler is: what they
+   keep is the host's to decide.
+
 ## Consequences
 
 - A key a provider echoes, or a URL carrying one, never reaches a store,
   a run's status or the telemetry sink, whichever host runs the agent.
 - Whoever debugs a failed run finds the provider, kind and status in the
-  record, and the provider's explanation in the host's log if the host's
-  redactor keeps it. A host with no redactor sees classes only.
+  record, and the provider's explanation in the host's log if the host
+  passed a log redactor that keeps it. Any other host's log has classes
+  only.
 - Stores written before this keep whatever text they hold.
 
 ## Rejected alternatives
@@ -87,9 +107,15 @@ redactor.
   second safeguard.
 - **Keeping the text of errors that are not provider errors**: a
   network error can quote the request URL, which can carry the key.
-- **Logging the text without the redactor**: the log is as durable as
-  the store on many hosts, and ADR 0016 keeps free text behind the
+- **Logging the text without a redactor**: the log is as durable as
+  the store on many hosts, and ADR 0016 keeps free text behind a
   redactor everywhere else.
+- **Reusing the telemetry `Redactor` for the log**: a host may keep an
+  event's detail for a restricted sink and send its log somewhere
+  broader; the same callback would extend one permission to the other,
+  telemetry off or not.
+- **Trusting `ProviderError`'s strings**: they are set by whoever built
+  the error, an adapter or an outer layer included.
 
 ## References
 

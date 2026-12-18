@@ -5,55 +5,63 @@ Review-only file, deleted before the push.
 ## Code
 
 1. `agent/modelerror.go` (new):
-   - `modelErrorSummary(err error) string` and `modelErrorClass(err error) string`
-     (`provider`, `canceled`, `deadline`, `network`, `other`), ADR 0033 item 1.
-     Provider: `errors.As(err, *llms.ProviderError)`, text
-     `fmt.Sprintf("%s/%s: %s (status %d)", Provider, Model, Kind, StatusCode)`
-     (status omitted when zero). Context: `errors.Is(err, context.Canceled)`,
-     `context.DeadlineExceeded`. Network: `errors.As` for `net.Error` or
-     `*url.Error`.
-   - `runtimeError{prefix string; err error}` with `Error()` =
-     `prefix + ": " + err.Error()` and `Unwrap`, used where the runtime wraps
-     an outside error (item 2). `modelErrorSummary` of a `runtimeError` is
-     `prefix + ": " + modelErrorSummary(inner)`.
-   - `(a *activation) logModelError(state string, err error)`: one Warn line
-     with run, instance, state, `error_class`, and `detail` from
-     `a.redactText(EntryModelFailure, err.Error())`, which builds an `Event`
-     like the entry's projection, sets `Detail`, calls `a.c.redact` under
-     `recover`, and returns what is left ("" for none or a panic).
-2. `agent/modelstate.go`:
-   - `recordFailure`: `Message: modelErrorSummary(err)`; logs the error once.
-   - The two wrap sites (`cut off at the wrap-up point`, `response cannot be
-     recorded`) use `runtimeError`.
-   - The loop endings (`OutcomeCanceled`/`Deadline`, `LLMError`/
-     `ContextExceeded`, the fallback) and `noAttempt`'s ending use
-     `modelErrorSummary(out.Err)` in the detail. An error reaching an ending
-     without a recorded attempt (`noAttempt`: validation, an open circuit, the
-     limiter) is logged there; one already logged by `recordFailure` is not
-     logged twice (the run remembers the last error it logged).
-   - The `response cannot be recorded` ending uses the summary too.
-3. Telemetry: unchanged code; the event projects the entry, so it carries
-   the summary.
+   - `modelErrorKind(err) string`: for a `*llms.ProviderError` in the chain,
+     its `Kind` if it is one of `maestro-llms`' `ErrorKind` constants, else
+     `unknown`; empty for no provider error.
+   - `modelErrorClass(err) string`: `provider`, `canceled`, `deadline`,
+     `network` (`net.Error` or `*url.Error`), `other`, in that order.
+   - `modelErrorSummary(model ModelRef, err) string`: a provider error is
+     `<provider>/<model>: <kind>` plus ` (status N)` when N is not zero, from
+     the configured route (`ModelClient.Model()`), never the error's strings;
+     otherwise the class.
+   - `runtimeError{prefix string; err error}` (`Error`, `Unwrap`): the runtime
+     wrapping an outside error; summarized as `prefix + ": " + summary(err)`.
+   - `runtimeText{err error}`: an error the runtime made entirely (its
+     response checks); summarized as its whole text.
+   - `(c *Controller) logModelError(...)`: one Warn, `agent: model call
+     failed`, with run, instance, state, `error_class`, and `detail` only if
+     `WithModelErrorLog(func(string) string)` was given (called under
+     `recover`; a panic logs no detail).
+2. `agent/controller.go`/`telemetry.go`: the `WithModelErrorLog` option and
+   field.
+3. `agent/modelstate.go`:
+   - `recordFailure(ctx, err, usage)`: `Message` the summary, `Kind` the
+     normalized kind, `Status` the provider's status; logs once.
+   - `cut off at the wrap-up point` uses `runtimeError`; `response cannot be
+     recorded` wraps `runtimeText(checkResponse's error)`, both at the entry
+     and at the ending.
+   - The loop's endings and `noAttempt`'s use the summary; an error not yet
+     logged (`noAttempt`: validation, an open circuit, the limiter, or an
+     error ending the loop that `recordFailure` did not see) is logged there,
+     each error at most once (`modelRun.logged`, compared with `errors.Is`).
+4. `agent/budget.go`: `bound`'s refusal detail is `bound the request: ` plus
+   the summary, and the error is logged (it is the activation's, with the
+   state).
+5. Telemetry: no code change; events project the entry.
 
 ## Docs
 
-- ADR 0033 (this PR); ADR 0016's and ADR 0008's status lines name it; the
-  ADR index; `docs/contract.md` where it describes `model_failure` and the
-  outcome's detail; CLAUDE.md's load-bearing list and current state.
+ADR 0033; ADR 0008's, 0014's and 0016's status lines; the ADR index;
+`docs/contract.md` where it describes `model_failure`, the outcome's detail
+and the host's options; CLAUDE.md (load-bearing list, current state); the
+`standalone` host passes no `WithModelErrorLog` (its log keeps classes).
 
 ## Tests
 
-- A provider error quoting a credential (in its Message and in a wrapped
-  `*url.Error` whose URL has `?key=`), on an attempt that is retried and on
-  one that ends the run: the credential appears in no entry, run record,
-  status, checkpoint or telemetry event; the entry has kind and status.
-- Each class's summary (provider with and without status, canceled,
-  deadline, network, other, a runtime wrapper around each).
-- The log line: with a redactor that keeps Detail, the full text is logged
-  once per failure; with none, or one that panics, no text; never twice for
-  one error.
-- Existing modelstate and telemetry tests updated where they asserted the
-  old message.
+- A provider error quoting a credential in its Message, with a `Provider`,
+  `Model` and `Kind` set from outside text, and one wrapping a `*url.Error`
+  whose URL has `?key=`: on an attempt that is retried and on one that ends
+  the run, the credential and the outside strings appear in no entry, run
+  record, status, checkpoint or telemetry event; the entry has the
+  normalized kind and the status, and the summary names the configured
+  route.
+- A hard token budget whose estimator's `BoundChat` fails with a credential:
+  the refusal's detail is `bound the request: other`, no credential.
+- A response the runtime's checks refuse keeps its diagnostic text.
+- Each class's summary, and the kind normalization.
+- The log: with `WithModelErrorLog` the full text is logged once per error;
+  without it, or with a panicking one, no text; never twice for one error.
+- Existing tests that asserted the old message updated.
 
 ## Verification
 
