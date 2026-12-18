@@ -517,6 +517,24 @@ func TestDrainRecordsEveryWaitingResult(t *testing.T) {
 	}
 }
 
+// A retry delay that ended after the last dispatch judged the delays, but
+// before the wait, fires at once; one that dispatch saw over arms nothing.
+func TestRetryTimerAfterTheCutoff(t *testing.T) {
+	now := time.Now()
+	w := &watcher{notBefore: map[string]time.Time{"a": now.Add(-time.Millisecond)}, cutoff: now.Add(-time.Second)}
+	c, stop := w.retryTimer()
+	defer stop()
+	select {
+	case <-c:
+	case <-time.After(time.Second):
+		t.Fatal("a delay over since the dispatch did not fire")
+	}
+	w.cutoff = now
+	if c, _ := w.retryTimer(); c != nil {
+		t.Fatal("a delay the dispatch saw over armed a timer")
+	}
+}
+
 // countingStore counts reads of cancel requests.
 type countingStore struct {
 	store.Store

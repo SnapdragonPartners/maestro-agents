@@ -151,7 +151,10 @@ type watcher struct {
 	// take no slot.
 	unslotted map[string]bool
 	results   chan *result
-	scans     []*scanner
+	// cutoff is the time the last dispatch judged retry delays by: a delay
+	// over after it has yet to be acted on.
+	cutoff time.Time
+	scans  []*scanner
 	// interrupted counts activations a shutdown or a store failure left
 	// unfinished.
 	interrupted int
@@ -243,16 +246,17 @@ func (w *watcher) recheckTimer() (<-chan time.Time, func()) {
 // (ADR 0032, item 23); it never fires when none is running.
 func (w *watcher) retryTimer() (<-chan time.Time, func()) {
 	var first time.Time
-	now := time.Now()
 	for _, at := range w.notBefore {
-		if at.After(now) && (first.IsZero() || at.Before(first)) {
+		// After the last dispatch's time, which judged the rest: one that
+		// has passed since fires at once.
+		if at.After(w.cutoff) && (first.IsZero() || at.Before(first)) {
 			first = at
 		}
 	}
 	if first.IsZero() {
 		return nil, func() {}
 	}
-	t := time.NewTimer(first.Sub(now))
+	t := time.NewTimer(max(time.Until(first), 0))
 	return t.C, func() { t.Stop() }
 }
 
@@ -395,6 +399,8 @@ func (w *watcher) scanFolder(ctx context.Context, s *scanner) {
 // commits cancelled before any step, so it never waits behind work that can
 // take hours, whatever holds the slots or waits for one.
 func (w *watcher) dispatch(ctx context.Context) {
+	now := time.Now()
+	w.cutoff = now
 	if w.surveyed && !w.stopsPending(ctx) && len(w.inflight)-len(w.unslotted) >= w.concurrency() {
 		// Nothing can start but a run asked to stop, and none is waiting:
 		// no need to read the store. A request recorded by another way
@@ -403,7 +409,6 @@ func (w *watcher) dispatch(ctx context.Context) {
 	}
 	w.slotsTaken = false
 	claimable, stopping := w.claimable(ctx)
-	now := time.Now()
 	for _, c := range claimable {
 		if w.fatal || ctx.Err() != nil {
 			return
@@ -504,7 +509,7 @@ func (w *watcher) claimable(ctx context.Context) ([]store.Claimable, map[string]
 		return nil, nil
 	}
 	stopping := map[string]bool{}
-	now := time.Now()
+	now := w.cutoff
 	for _, c := range runs {
 		if w.fatal || ctx.Err() != nil {
 			return nil, nil
