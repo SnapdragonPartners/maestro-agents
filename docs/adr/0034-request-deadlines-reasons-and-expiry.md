@@ -356,11 +356,13 @@ types), and it is what Morris needs anyway to clear a run stuck
     and store servers. Whether the drain is done is checked without
     regard to leases, since a closer that crashed after its claim leaves
     a closure no ready-run listing shows: before replacing binaries, a
-    host lists every non-terminal run naming `maestro-agents.request-closed`
-    and every non-terminal handler run with an extended response, by
+    host lists every non-terminal run naming `maestro-agents.request-closed`,
+    every non-terminal run with an `expired` cancel request (item 7
+    allows the cause on any run, and an older worker refuses it), and
+    every non-terminal handler run with an extended response, by
     `Reader.Runs` per instance, `store.RunLister` where the store has
     it, or the query the release notes give for Postgres, and goes on
-    only when both are empty. Runs that reached a terminal state are
+    only when all three are empty. Runs that reached a terminal state are
     kept as they are: an older reader reads only their status. **The schema stays
     at 3 unless no `expired` cancel request was ever recorded.** A
     cancel request outlives its run, so any expiry leaves one; older
@@ -384,7 +386,11 @@ types), and it is what Morris needs anyway to clear a run stuck
     a handler of the wrong type. Before `Respond` returns `ErrBusy`, it
     reads the request's trigger again: a closure created after its first
     look (one the drain could not run) is reported the same way, so a
-    responder is never told to retry a request already closed. The app
+    responder is never told to retry a request already closed. Once a
+    host has found that it serves the request, it looks for a closure
+    before it checks that the handler is still available, so a closed
+    request whose handler was since removed is `ErrRequestClosed`, not
+    an invalid answer. The app
     host's `Workspace.Accept`, which its pages, API and renderers use,
     applies the same check: a closure found before it creates the run,
     or returned by `CreateRun` because it won, is `ErrRequestClosed`,
@@ -428,7 +434,10 @@ types), and it is what Morris needs anyway to clear a run stuck
     request, with no bound on the entries checked), and its cursor is the last entry it checked, not the
     last it returned, so a page may come back short, or empty, with more
     to follow; the app host's pages page by that cursor, never by the
-    last request shown. `GET /api/requests` gains `next`, that cursor,
+    last request shown. The index's `total` counts entries not yet
+    checked, so it is an estimate that may include requests closed
+    since: the home page shows it as "about N waiting", and the API
+    documents it so. `GET /api/requests` gains `next`, that cursor,
     to pass as `after` (an additive field, as `/api/runs` has); a caller
     that derived `after` from the last request returned must move to
     `next`, since a page can now be empty with `more` true, and the
