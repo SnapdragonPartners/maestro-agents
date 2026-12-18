@@ -301,7 +301,7 @@ func (h *host) startHeartbeat(ctx context.Context, cancel context.CancelCauseFun
 // cancelFor cancels an activation for the cancel request its heartbeat
 // found: it commits cancelled with the request's cause at its next safe
 // point (ADR 0024, item 6; ADR 0017, item 18 as amended). A cause outside
-// the three is the store breaking its contract: never a cancellation or a
+// the four is the store breaking its contract: never a cancellation or a
 // shutdown; the run's next activation ends with ErrStoreFailure.
 func (h *host) cancelFor(req *store.CancelRequest, f store.Fence, cancel context.CancelCauseFunc) {
 	cause := agent.CancelCause(req.Cause)

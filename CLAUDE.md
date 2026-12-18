@@ -271,7 +271,8 @@ Load-bearing decisions so far:
   responses (built, ADR 0030, below); and an agent module's `Bundle` and
   the app process contract (built, ADR 0032, below); plus planned gaps,
   each its own issue: schedule triggers (MODE-4, #33); and the in-run
-  wait with headless hosts (STM-8, #34)
+  pause (STM-8, #71), with no headless declaration (ADR 0034: a host
+  with nobody to answer passes a deadline policy)
 - MCP-served tools (TOOL-6, ADR 0025, Proposed): an agent type grants a
   served tool with `agent.ServedTool[D](source, name, effect, contract)`
   beside its own (its effect and contract the type's, never the

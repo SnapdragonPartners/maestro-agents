@@ -120,7 +120,7 @@ func TestCancelRequestAtStartBeatsDeadline(t *testing.T) {
 	})
 }
 
-// A request that is not one of the three causes is the store breaking its
+// A request that is not one of the four causes is the store breaking its
 // contract: the activation ends with a store failure before writing.
 type badCause struct{ store.Store }
 
