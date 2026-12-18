@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
+	"time"
 
 	"github.com/SnapdragonPartners/maestro-agents/store"
 )
@@ -46,10 +48,44 @@ func (ws *Workspace) Stop(ctx context.Context, id string) (Stopped, error) {
 	if recorded {
 		h.logger.Info("standalone: stop requested", "run", run.ID)
 		h.beatNow(run.Instance)
-		h.stopNoticed.Store(true)
+		h.stops.add(run.ID)
 		h.wakeWatch()
 	}
 	return Stopped{Run: run.ID, Ended: !recorded}, nil
+}
+
+// pendingStops are the runs asked to stop and not yet seen ended. While
+// there are any, the watch looks at the store at least every stopRecheck,
+// whatever its slots and poll interval, so a stop it could not carry out
+// at once (its instance held, a read or a claim that failed, a lease not
+// yet expired) is carried out soon after it can be (ADR 0032, item 23).
+type pendingStops struct {
+	runs map[string]bool
+	mu   sync.Mutex
+}
+
+// stopRecheck is how often the watch looks while stops are pending.
+const stopRecheck = time.Second
+
+func (p *pendingStops) add(run string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.runs == nil {
+		p.runs = map[string]bool{}
+	}
+	p.runs[run] = true
+}
+
+func (p *pendingStops) drop(run string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delete(p.runs, run)
+}
+
+func (p *pendingStops) list() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return sortedKeys(p.runs)
 }
 
 // beatNow makes the heartbeat of an instance's activation, if there is one

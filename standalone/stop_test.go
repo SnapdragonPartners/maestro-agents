@@ -227,6 +227,43 @@ func TestStopAfterAFailedRead(t *testing.T) {
 	}
 }
 
+// The same under an hourly poll with nothing at work: nothing else would
+// wake the watch.
+func TestStopAfterFailedReadsUnderAnHourlyPoll(t *testing.T) {
+	ctx := context.Background()
+	p := wsProgram(newWSAgent())
+	dir := t.TempDir()
+	writeWSConfig(t, dir, wsConfig(askAgents("1h")))
+	ws := openWS(t, p, dir)
+	reads := &cancelReadStore{Store: ws.h.st}
+	ws.h.st = reads
+	stopped := store.Run{ID: "a.z", Instance: "a.z", AgentType: "reader", TriggerID: "z", TriggerKind: agent.TriggerFolder}
+	if _, _, err := ws.h.st.CreateRun(ctx, stopped); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws.Stop(ctx, stopped.ID); err != nil {
+		t.Fatal(err)
+	}
+	// Every slot held, as submissions would, so only a stop can start it.
+	for range cap(ws.h.slots) {
+		if err := ws.h.slots.acquire(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reads.failing.Store(true)
+	defer runWS(t, ws)()
+	time.Sleep(300 * time.Millisecond) // the first passes cannot read it
+	reads.failing.Store(false)
+	eventually(t, "the stopped run ended", func() bool {
+		st, err := ws.Status(ctx, stopped.ID)
+		return err == nil && st.Phase == agent.PhaseCancelled
+	})
+	eventually(t, "the stop forgotten", func() bool { return len(ws.h.stops.list()) == 0 })
+	for range cap(ws.h.slots) {
+		ws.h.slots.release()
+	}
+}
+
 // A stop retried after failed claims is retried when its delay is over,
 // not at the hourly poll.
 func TestStopRetriedAtItsDelay(t *testing.T) {

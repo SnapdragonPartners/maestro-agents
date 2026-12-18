@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"os"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/SnapdragonPartners/maestro-agents/agent"
@@ -59,6 +58,9 @@ type host struct {
 	// 20 and 21); nil for ADR 0017's host.
 	requests *requestIndex
 	wake     chan struct{}
+	// stops are the runs asked to stop by Stop and not yet seen ended
+	// (ADR 0032, item 23).
+	stops pendingStops
 	// beats holds, by instance, the channel that makes its activation's
 	// heartbeat beat at once (beatNow).
 	beats sync.Map
@@ -68,10 +70,6 @@ type host struct {
 	appPrincipal string
 	owner        string
 	oneOnce      sync.Once
-	// stopNoticed tells the watch a run was asked to stop since it last
-	// looked, so a watch whose slots are full still looks (ADR 0032, item
-	// 23).
-	stopNoticed atomic.Bool
 	// maxInput bounds an input file.
 	maxInput       int64
 	appConcurrency int
