@@ -177,6 +177,7 @@ func TestRequestDeadline(t *testing.T) {
 		"default capped":           {policy: agent.RequestExpiry{Default: 72 * time.Hour, Max: 48 * time.Hour}, want: 48 * time.Hour},
 		"max only, kind asks":      {kind: 3 * time.Hour, policy: agent.RequestExpiry{Max: 48 * time.Hour}, want: 3 * time.Hour},
 		"max only, kind asks none": {policy: agent.RequestExpiry{Max: 48 * time.Hour}, want: 0},
+		"subsecond default":        {policy: agent.RequestExpiry{Default: 300 * time.Millisecond}, want: 300 * time.Millisecond},
 	}
 	planted := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
 	for name, tc := range cases {
@@ -184,7 +185,7 @@ func TestRequestDeadline(t *testing.T) {
 			s := memstore.New()
 			createRun(t, s, "r1", askTrigger(1))
 			c := agent.NewController(s, registry(t, reasonAsker(tc.kind, withReason("", func(r *agent.Request) { r.ExpiresAt = planted }))))
-			before := time.Now().Truncate(time.Second)
+			before := time.Now()
 			out, err := activateExpiry(context.Background(), c, claim(t, s), tc.policy)
 			after := time.Now()
 			if err != nil || out.Status != store.StatusSucceeded {

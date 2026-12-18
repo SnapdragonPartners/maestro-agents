@@ -321,7 +321,7 @@ func (a *activation) prepareRequests(step uint64, reqs []Request, pubs []Publica
 		r.ID, r.Run, r.Instance, r.BlocksVersion, r.OpenedAt = prefix+strconv.Itoa(n+i), a.run.ID, a.run.Instance, blocks.Version, time.Time{}
 		r.ExpiresAt = time.Time{}
 		if d := a.expiry.period(a.m.expiry[r.Kind]); d > 0 {
-			r.ExpiresAt = now.Add(d).UTC().Truncate(time.Second)
+			r.ExpiresAt = now.Add(d).UTC()
 		}
 		r.Body = slices.Clone(r.Body)
 		if r.Body == nil {
