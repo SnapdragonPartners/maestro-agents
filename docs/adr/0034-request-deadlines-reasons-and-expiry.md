@@ -233,7 +233,8 @@ types), and it is what Morris needs anyway to clear a run stuck
      an instance's non-terminal closure runs (`Reader.Runs` with the
      `runnable` filter, authorized on the instance), and
      `agent.UnfinishedClosuresAll(ctx, reader)` lists them store-wide
-     from `Reader.Claimable` (an unfinished closure is runnable with no
+     through `store.RunLister` where the store has it (every
+     non-terminal one, leased or not), else from `Reader.Claimable` (an unfinished closure is runnable with no
      live owner once its caller is gone), for a host on its own store:
      over the wire, `Claimable` is one response of every ready run,
      which a busy store can push past the client's cap. So a host that
@@ -267,7 +268,8 @@ types), and it is what Morris needs anyway to clear a run stuck
     decoding its agent data.** It takes only a `store.Store`, so a
     service with no registry (Morris's run service, on its own store)
     can call it, with the control plane's authority (item 8). A run is a
-    closure for it when its agent type is `ClosureType` and its payload
+    closure for it when its agent type and trigger kind are both
+    `ClosureType` and its payload
     decodes strictly as a `RequestClosure` with a valid cause naming the
     run's trigger ID. `EndOptions` carries the owner name for the claim,
     and an optional `Sink`, `Redactor` and `*slog.Logger` (item 11). It
@@ -341,16 +343,25 @@ types), and it is what Morris needs anyway to clear a run stuck
 
     **Rolling back runs the order backwards.** A host first stops writing
     the new shapes (no `RequestExpiry`, no types declaring reasons or
-    periods, no closing) and holds every answer to a request that carries
-    `reason` or `expires_at` (its response would embed them) until the
-    last worker is downgraded, then drains what already holds them: every
+    periods, no closing) and stops admitting answers to a request that
+    carries `reason` or `expires_at` (its response would embed them),
+    lets answer writes in flight settle, and keeps that hold until every
+    process that writes answers runs the older version too; then it
+    drains what already holds them: every
     non-terminal run whose trigger is a response whose request carries
     `reason` or `expires_at` (its handler's strict `DecodeResponse` in an
     older worker would refuse it, and a resubmission finds the same run),
     every unfinished closure (the sweep) and every `expired` cancel
     request's run, until none is left; only then does it replace workers
-    and store servers. Runs that reached a terminal state are kept as
-    they are: an older reader reads only their status. **The schema stays
+    and store servers. Whether the drain is done is checked without
+    regard to leases, since a closer that crashed after its claim leaves
+    a closure no ready-run listing shows: before replacing binaries, a
+    host lists every non-terminal run naming `maestro-agents.request-closed`
+    and every non-terminal handler run with an extended response, by
+    `Reader.Runs` per instance, `store.RunLister` where the store has
+    it, or the query the release notes give for Postgres, and goes on
+    only when both are empty. Runs that reached a terminal state are
+    kept as they are: an older reader reads only their status. **The schema stays
     at 3 unless no `expired` cancel request was ever recorded.** A
     cancel request outlives its run, so any expiry leaves one; older
     binaries run against schema 3 (a store accepts a newer schema, ADR
@@ -399,7 +410,11 @@ types), and it is what Morris needs anyway to clear a run stuck
     request's handler, the answer's run); `closed` (a closure, its run
     and, once ended, its cause); and `taken` (a run of another type was
     made under its ID, as `Submission.TriggerID` allows: not open, not
-    answerable, and never reported as answered or closed); `Workspace.Request` uses it, and so can a bundle
+    answerable, and never reported as answered or closed). A run is
+    `closed` only by item 10's test (agent type and trigger kind
+    `ClosureType`, and a strict `RequestClosure` payload naming its own
+    trigger ID); a run that names the type but fails the test, such as
+    a terminal run of a retired type with that name, is `taken`; `Workspace.Request` uses it, and so can a bundle
     renderer, which holds a reader (`RendererEnv.Store`) but not the
     workspace. **The app host's open-request index drops a closed
     request without a restart.** A closure runs no activation, so the
@@ -409,7 +424,8 @@ types), and it is what Morris needs anyway to clear a run stuck
     `RunByTrigger`, dropping those taken, answered or closed, a pending
     closure included. It refills the page: it reads on past dropped
     entries until the page is full or it has checked four times the
-    page's size, and its cursor is the last entry it checked, not the
+    page's size (a zero limit keeps its meaning, every remaining open
+    request, with no bound on the entries checked), and its cursor is the last entry it checked, not the
     last it returned, so a page may come back short, or empty, with more
     to follow; the app host's pages page by that cursor, never by the
     last request shown. `GET /api/requests` gains `next`, that cursor,
