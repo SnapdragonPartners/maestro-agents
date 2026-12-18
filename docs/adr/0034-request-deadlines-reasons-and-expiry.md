@@ -341,30 +341,35 @@ types), and it is what Morris needs anyway to clear a run stuck
     version and only when a type or the host asks for them, so a host
     that does none of these writes nothing new.
 
-    **Rolling back runs the order backwards.** A host first closes a
-    gate on every path that writes a new shape: no `RequestExpiry`, no
-    types declaring reasons or periods, no `CloseRequest` and no
-    `RequestCancel` with `expired` (direct or through a closure), and no
-    answer to a request that carries `reason` or `expires_at` (its
-    response would embed them). It lets writes in flight on those paths
-    settle, and keeps the gate closed through the replacement of
-    binaries, until every process that could write them runs the older
-    version. Then it drains what already holds them: every
-    non-terminal run whose trigger is a response whose request carries
-    `reason` or `expires_at` (its handler's strict `DecodeResponse` in an
-    older worker would refuse it, and a resubmission finds the same run),
-    every unfinished closure (the sweep) and every `expired` cancel
-    request's run, until none is left; only then does it replace workers
-    and store servers. Whether the drain is done is checked without
-    regard to leases, since a closer that crashed after its claim leaves
-    a closure no ready-run listing shows: before replacing binaries, a
-    host lists every non-terminal run naming `maestro-agents.request-closed`,
-    every non-terminal run with an `expired` cancel request (item 7
-    allows the cause on any run, and an older worker refuses it), and
-    every non-terminal handler run with an extended response, by
-    `Reader.Runs` per instance, `store.RunLister` where the store has
-    it, or the query the release notes give for Postgres, and goes on
-    only when all three are empty. Runs that reached a terminal state are
+    **Rolling back runs the order backwards,** in four steps:
+    1. *Gate.* The host closes every path that admits a new shape: no
+       `RequestExpiry`; no types declaring reasons or periods; no new
+       closure (no `CreateRun` of `ClosureType`, whichever API built the
+       run: `CloseRequest`, `NewClosureRun` or the host's own); no
+       `RequestCancel` with `expired` except the drain's (step 2); and no
+       answer to a request that carries `reason` or `expires_at` (its
+       response would embed them). It lets writes in flight on those
+       paths settle. The gate stays closed until step 4 is done.
+    2. *Drain.* It finishes what already holds a new shape: every
+       non-terminal handler run whose response embeds `reason` or
+       `expires_at` (an older worker's strict `DecodeResponse` would
+       refuse it, and a resubmission finds the same run); every
+       unfinished closure, recording its cancel request with the cause its
+       payload holds, never another (the first cause would fix it
+       forever); and every run with an `expired` cancel request. It lets
+       those writes settle.
+    3. *Check.* Without regard to leases (a closer that crashed after its
+       claim leaves a closure no ready-run listing shows), it lists every
+       non-terminal run naming `maestro-agents.request-closed`, every
+       non-terminal run with an `expired` cancel request (item 7 allows
+       the cause on any run, and an older worker refuses it), and every
+       non-terminal handler run with an extended response, by
+       `Reader.Runs` per instance, `store.RunLister` where the store has
+       it, or the queries the release notes give for Postgres, and goes
+       on only when all three are empty.
+    4. *Replace.* It replaces workers, answer writers and store servers
+       with the older version; with that, no process can write a new
+       shape, and the gate has nothing left to hold. Runs that reached a terminal state are
     kept as they are: an older reader reads only their status. **The schema stays
     at 3 unless no `expired` cancel request was ever recorded.** A
     cancel request outlives its run, so any expiry leaves one; older
