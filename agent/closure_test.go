@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -499,8 +500,64 @@ func TestEndCancelledRereadFails(t *testing.T) {
 		t.Fatalf("EndCancelled = %v", err)
 	}
 	stored := runRecord(t, s, "r1")
+	if !ended.Run.UpdatedAt.IsZero() {
+		t.Fatalf("returned UpdatedAt %v, want zero: the update's time is not known", ended.Run.UpdatedAt)
+	}
 	if ended.Run.Status != stored.Status || ended.Run.Reason != stored.Reason || ended.Run.Version != stored.Version ||
 		string(ended.Run.Consumed) != string(stored.Consumed) {
 		t.Fatalf("returned %+v, stored %+v", ended.Run, stored)
 	}
+}
+
+// EndCancelled refuses an owner no store's Claim accepts before it records
+// a closure's cancel request (ADR 0034, item 8).
+func TestEndCancelledRefusesOwner(t *testing.T) {
+	s := newBackend(t, "memstore").open()
+	ctx := context.Background()
+	ref := askRun(t, s, "ask")
+	run := createClosure(t, s, ref, store.CancelExpired, "closure-1")
+	for _, owner := range []string{"", "\xff", "a\x00b", strings.Repeat("o", agent.MaxOwnerBytes+1)} {
+		if _, err := agent.EndCancelled(ctx, s, run.ID, agent.EndOptions{Owner: owner}); !errors.Is(err, agent.ErrNotActivatable) {
+			t.Fatalf("EndCancelled with owner %q = %v, want ErrNotActivatable", owner, err)
+		}
+	}
+	if _, ok, err := s.CancelRequest(ctx, run.ID); err != nil || ok {
+		t.Fatalf("cancel request = %v, %v; want none recorded", ok, err)
+	}
+}
+
+// A run whose earlier activation crashed after activation_started, before
+// its start landed, and that EndCancelled then ends, never started: its
+// status has no step (ADR 0034, item 12).
+func TestEndCancelledAfterCrashedStart(t *testing.T) {
+	forEachBackend(t, func(t *testing.T, b backend) {
+		s := b.open()
+		defer s.Close()
+		ctx := context.Background()
+		createRun(t, s, "r1", `{"target":3}`)
+		raw, merr := json.Marshal(agent.ActivationStarted{Owner: "worker", Epoch: 1})
+		if merr != nil {
+			t.Fatal(merr)
+		}
+		f := claim(t, s)
+		if err := s.Commit(ctx, f, []store.Op{store.AppendEntryOp(store.Entry{Run: "r1", Seq: 1, Step: 1, Kind: agent.EntryActivationStarted, Payload: raw})}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Release(ctx, f); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := s.RequestCancel(ctx, "r1", store.CancelOperator); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := agent.EndCancelled(ctx, s, "r1", endOpts); err != nil {
+			t.Fatal(err)
+		}
+		if got := kinds(entries(t, s, "r1")); !slices.Equal(got, []string{"activation_started", "activation_started", "outcome"}) {
+			t.Fatalf("entries = %v", got)
+		}
+		st, err := agent.Status(ctx, s, "r1")
+		if err != nil || st.Phase != agent.PhaseCancelled || st.Step != 0 {
+			t.Fatalf("Status = %+v, %v; want cancelled with no step", st, err)
+		}
+	})
 }

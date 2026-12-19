@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -208,9 +209,13 @@ func testCloseRequestRefuses(t testing.TB, h Harness) {
 			wantNoRunFor(t, s, tc.ref)
 		}
 	}
-	// No owner: EndCancelled would refuse it, so nothing is made first.
-	if c, err := agent.ExpireRequest(ctx, s, ref, agent.EndOptions{}); !errors.Is(err, agent.ErrNotActivatable) {
-		t.Fatalf("ExpireRequest with no owner = %+v, %v; want ErrNotActivatable", c, err)
+	// An owner no store's Claim accepts: EndCancelled would refuse it, so
+	// nothing is made first.
+	for _, owner := range []string{"", "\xff", "a\x00b", strings.Repeat("o", agent.MaxOwnerBytes+1)} {
+		if c, err := agent.ExpireRequest(ctx, s, ref, agent.EndOptions{Owner: owner}); !errors.Is(err, agent.ErrNotActivatable) {
+			t.Fatalf("ExpireRequest with owner %q = %+v, %v; want ErrNotActivatable", owner, c, err)
+		}
+		wantNoRunFor(t, s, ref)
 	}
 	wantNoRunFor(t, s, ref)
 	if runs, _, err := s.Runs(ctx, "inst-2", store.RunQuery{}); err != nil || len(runs) != 0 {

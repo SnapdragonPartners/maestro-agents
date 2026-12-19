@@ -141,8 +141,8 @@ func CloseRequest(ctx context.Context, s store.Store, req RequestRef, cause stor
 	}
 	// EndCancelled's own refusal, checked before anything is written: a
 	// closure, once made, closes the request whatever follows.
-	if opts.Owner == "" {
-		return Closed{}, refuse("close request %q: no owner", req.ID)
+	if err := checkOwner(opts.Owner); err != nil {
+		return Closed{}, refuse("close request %q: %v", req.ID, err)
 	}
 	if run, ok, err := s.RunByTrigger(ctx, req.Instance, req.ID); err != nil {
 		return Closed{}, fmt.Errorf("agent: close request %q: %w", req.ID, err)

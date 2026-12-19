@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/SnapdragonPartners/maestro-agents/store"
 )
@@ -18,6 +20,28 @@ const EndLease = 30 * time.Second
 
 // endDetail is the detail of the outcome EndCancelled commits.
 const endDetail = "ended without an activation"
+
+// MaxOwnerBytes is the longest EndOptions.Owner: the Postgres store's
+// identifier limit, the tightest of the reference stores'.
+const MaxOwnerBytes = 1024
+
+// checkOwner refuses an owner no reference store's Claim accepts (ADR 0034,
+// item 8): CloseRequest checks it before it makes a closure, since a
+// closure, once made, closes the request whatever follows, and
+// EndCancelled before it records a cancel request.
+func checkOwner(owner string) error {
+	switch {
+	case owner == "":
+		return errors.New("no owner")
+	case !utf8.ValidString(owner):
+		return errors.New("owner is not valid UTF-8")
+	case strings.IndexByte(owner, 0) >= 0:
+		return errors.New("owner contains NUL")
+	case len(owner) > MaxOwnerBytes:
+		return fmt.Errorf("owner is %d bytes, limit %d", len(owner), MaxOwnerBytes)
+	}
+	return nil
+}
 
 // ErrNoCancelRequest is EndCancelled's refusal of a run that has no cancel
 // request and is not a closure (ADR 0034, item 10): there is no cause to
@@ -33,7 +57,9 @@ type EndOptions struct {
 	Redactor Redactor
 	// Logger receives the call's log lines; nil discards them.
 	Logger *slog.Logger
-	// Owner is the owner name the instance is claimed for. Required.
+	// Owner is the owner name the instance is claimed for. Required: 1 to
+	// MaxOwnerBytes bytes of UTF-8 with no NUL, what every reference
+	// store's Claim accepts, checked before anything is written.
 	Owner string
 }
 
@@ -72,8 +98,8 @@ type Ended struct {
 // which the caller reads the run again; once this call has recorded the
 // cancel request, every such exit is Ended.Pending instead, with no error.
 func EndCancelled(ctx context.Context, s store.Store, runID string, opts EndOptions) (Ended, error) {
-	if opts.Owner == "" {
-		return Ended{}, refuse("end run %q: no owner", runID)
+	if err := checkOwner(opts.Owner); err != nil {
+		return Ended{}, refuse("end run %q: %v", runID, err)
 	}
 	run, err := s.Run(ctx, runID)
 	switch {
@@ -229,10 +255,11 @@ func (e *ender) end(ctx context.Context, cause store.CancelCause) (Ended, error)
 }
 
 // committed returns the run record as the final commit's update left it:
-// its outcome, its consumption and the next version. Only the store's
-// timestamp is not known.
+// its outcome, its consumption and the next version. The store's time of
+// the update is not known, so UpdatedAt is zero, never the earlier one.
 func committed(run store.Run, out *OutcomeEntry) store.Run { //nolint:gocritic // hugeParam: a record, returned by value
 	run.Status, run.Reason, run.Version = out.Status, out.Reason, run.Version+1
+	run.UpdatedAt = time.Time{}
 	if out.Consumed != nil {
 		// Consumption is plain data; it always encodes.
 		run.Consumed, _ = json.Marshal(out.Consumed) //nolint:errchkjson // see above

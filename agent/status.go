@@ -238,6 +238,12 @@ func progress(ctx context.Context, r store.Reader, run *store.Run, st *RunStatus
 	if err := openRequests(ctx, r, run, f.requests, st); err != nil {
 		return err
 	}
+	// A terminal run whose whole record holds no run_started never
+	// started, whatever an interrupted activation's entries say: it took
+	// no step (ADR 0034, item 12).
+	if run.Status.Terminal() && !f.sawStart {
+		st.Step = 0
+	}
 	var used Consumption
 	limits := f.started
 	switch {
@@ -296,6 +302,8 @@ type statusFold struct {
 	base     Consumption
 	covered  uint64
 	refused  bool
+	// sawStart reports a run_started entry among those read.
+	sawStart bool
 }
 
 // newStatusFold starts from the run's checkpoint, which holds what the
@@ -327,6 +335,7 @@ func (f *statusFold) add(e store.Entry) error { //nolint:gocritic // hugeParam: 
 			return fmt.Errorf("entry %d: %w", e.Seq, err)
 		}
 		f.started = &budgetsAt{budgets: rs.Budgets}
+		f.sawStart = true
 	}
 	if f.cs != nil && e.Seq <= f.covered {
 		return nil
