@@ -67,6 +67,9 @@ func Run(t *testing.T, h Harness) {
 	for _, c := range cases() {
 		t.Run(c.name, func(t *testing.T) { c.fn(t, h) })
 	}
+	for _, c := range closureCases() {
+		t.Run("Closure/"+c.name, func(t *testing.T) { c.fn(t, h) })
+	}
 	t.Run("StaleOwnerBeforeCommit", func(t *testing.T) { staleOwnerBeforeCommit(t, h) })
 	t.Run("StaleOwnerInsideCommit", func(t *testing.T) { staleOwnerInsideCommit(t, h) })
 	t.Run("CrashRecovery", func(t *testing.T) { crashRecovery(t, h) })

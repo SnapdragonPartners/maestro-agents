@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/SnapdragonPartners/maestro-agents/agent"
 	"github.com/SnapdragonPartners/maestro-agents/store"
 	"github.com/SnapdragonPartners/maestro-agents/store/memstore"
 	"github.com/SnapdragonPartners/maestro-agents/store/storehttp"
@@ -80,7 +81,7 @@ func TestCallsFieldByField(t *testing.T) {
 	}
 	steps := []step{
 		{name: "CreateRun", do: func() error { _, _, err := c.CreateRun(ctx, newRun("run-a", "inst-a")); return err },
-			want: []storehttp.Call{run(storehttp.OpCreateRun, "inst-a", "run-a")}},
+			want: []storehttp.Call{{Op: storehttp.OpCreateRun, Instance: "inst-a", Run: "run-a", AgentType: "a", TriggerKind: "k"}}},
 		{name: "Claim", do: func() error {
 			own, err := c.Claim(ctx, "inst-a", "owner-a", time.Minute)
 			fence = own.Fence()
@@ -364,5 +365,31 @@ func TestAuthorizerUnavailable(t *testing.T) {
 		if !errors.Is(err, storehttp.ErrUnavailable) || store.IsDefinite(err) {
 			t.Fatalf("%s = %v, want indeterminate ErrUnavailable", name, err)
 		}
+	}
+}
+
+// An Authorizer sees a CreateRun's agent type and trigger kind, so it can
+// refuse a closure run to a credential that may not cancel (ADR 0034,
+// item 8), and the refusal creates nothing.
+func TestAuthorizerRefusesClosureRun(t *testing.T) {
+	rec := &recorder{allow: func(c storehttp.Call) error {
+		if c.Op == storehttp.OpCreateRun && (c.AgentType == agent.ClosureType || c.TriggerKind == agent.ClosureType) {
+			return errors.New("no cancel authority")
+		}
+		return nil
+	}}
+	s := memstore.New()
+	c := serve(t, s, storehttp.HandlerOptions{Authorizer: rec})
+	ctx := context.Background()
+	closure, err := agent.NewClosureRun(agent.RequestRef{Instance: "inst-a", ID: "run-a.1.1"}, store.CancelExpired, time.Now(), "closure-a")
+	must(t, err)
+	if _, _, err := c.CreateRun(ctx, closure); !errors.Is(err, storehttp.ErrForbidden) {
+		t.Fatalf("CreateRun(closure) = %v, want ErrForbidden", err)
+	}
+	if _, ok, err := s.RunByTrigger(ctx, "inst-a", "run-a.1.1"); err != nil || ok {
+		t.Fatalf("RunByTrigger after a refused closure = %v, %v; want none", ok, err)
+	}
+	if _, _, err := c.CreateRun(ctx, newRun("run-b", "inst-a")); err != nil {
+		t.Fatalf("CreateRun(ordinary) = %v", err)
 	}
 }

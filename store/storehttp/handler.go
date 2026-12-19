@@ -627,7 +627,7 @@ func (h *handler) createRun(r *http.Request) (any, error) {
 	if err := sameInstance(inst, run.Instance); err != nil {
 		return nil, err
 	}
-	if err := h.authorize(r.Context(), Call{Op: OpCreateRun, Instance: inst, Run: run.ID}); err != nil {
+	if err := h.authorize(r.Context(), Call{Op: OpCreateRun, Instance: inst, Run: run.ID, AgentType: run.AgentType, TriggerKind: run.TriggerKind}); err != nil {
 		return nil, err
 	}
 	got, created, err := h.s.CreateRun(r.Context(), run)
