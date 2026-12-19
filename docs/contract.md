@@ -222,7 +222,9 @@ run's consumption from its checkpoint and record as recovery does, and
 commits `activation_started` and an outcome (`cancelled`, the request's
 cause as the reason, detail `ended without an activation`), with no
 `run_started`. A terminal run is returned as it is. A run with neither
-a cancel request nor a closure's payload is `agent.ErrNoCancelRequest`;
+a cancel request nor a closure's payload is `agent.ErrNoCancelRequest`,
+and so is a `waiting` run, whatever its request (none exists before
+#71);
 a live lease is `store.ErrNotClaimable`, and the lease's holder ends
 the run itself at its next heartbeat. `Ended.Pending` reports a cancel
 request the call recorded for a run it could not end yet. With
@@ -328,7 +330,10 @@ Key order carries no meaning. The fields:
   activation interrupted as it entered a terminal state leaves the run
   runnable there, for the next activation to end). Only a run
   checkpointed before kinds were recorded may have no `kind`.
-- `step`: the step of the run's latest execution-record entry.
+- `step`: the step of the run's latest execution-record entry; 0 for a
+  terminal run whose record has no `run_started` (ended by
+  `agent.EndCancelled` before it started), whatever an interrupted
+  activation's entries say.
 - `budgets`: null before the run's start is committed. Each budget has
   `used` and, when one is set, `limit`; `active_time`'s are Go duration
   strings; `deadline` is a time or null. For a run that is not
@@ -770,7 +775,8 @@ c, err := agent.ExpireRequest(ctx, st, ref, agent.EndOptions{Owner: "run-service
   payload) or `taken` (another type's run under its ID). A run that
   names the reserved type without a closure's payload is `taken`.
 - A record ended this way has no `run_started`: its status has the
-  reason and no state, and every reader here accepts it.
+  reason, no state and `step` 0, whatever an interrupted activation's
+  entries say; every reader here accepts it.
 
 ### Display blocks, version 1
 

@@ -484,6 +484,33 @@ func (f *failingRun) Run(ctx context.Context, id string) (store.Run, error) {
 	return f.Store.Run(ctx, id) //nolint:wrapcheck // a pass-through
 }
 
+// waitingRun reports every run as waiting.
+type waitingRun struct{ store.Store }
+
+func (w waitingRun) Run(ctx context.Context, id string) (store.Run, error) {
+	run, err := w.Store.Run(ctx, id)
+	run.Status = store.StatusWaiting
+	return run, err //nolint:wrapcheck // a pass-through
+}
+
+// A waiting run is refused with ErrNoCancelRequest, even with a standing
+// request, and nothing is written (ADR 0034, item 10).
+func TestEndCancelledRefusesWaiting(t *testing.T) {
+	s := newBackend(t, "memstore").open()
+	ctx := context.Background()
+	createRun(t, s, "r1", `{"target":3}`)
+	if _, _, err := s.RequestCancel(ctx, "r1", store.CancelOperator); err != nil {
+		t.Fatal(err)
+	}
+	before := runRecord(t, s, "r1")
+	if _, err := agent.EndCancelled(ctx, waitingRun{s}, "r1", endOpts); !errors.Is(err, agent.ErrNoCancelRequest) {
+		t.Fatalf("EndCancelled = %v, want ErrNoCancelRequest", err)
+	}
+	if after := runRecord(t, s, "r1"); after.Version != before.Version || after.Status != before.Status {
+		t.Fatalf("run changed: %+v, was %+v", after, before)
+	}
+}
+
 // A run whose final commit landed but cannot be read back is returned as
 // the commit left it: outcome, consumption and version (ADR 0034, item
 // 10).

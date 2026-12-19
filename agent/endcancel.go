@@ -44,8 +44,8 @@ func checkOwner(owner string) error {
 }
 
 // ErrNoCancelRequest is EndCancelled's refusal of a run that has no cancel
-// request and is not a closure (ADR 0034, item 10): there is no cause to
-// end it with.
+// request and is not a closure, or is waiting (ADR 0034, item 10): there
+// is no cause to end it with.
 var ErrNoCancelRequest = errors.New("agent: run has no cancel request")
 
 // EndOptions are EndCancelled's options (ADR 0034, items 10 and 11).
@@ -84,7 +84,7 @@ type Ended struct {
 // A terminal run is returned as it is. A run with a cancel request is
 // ended with the request's cause, whatever it is; a closure (IsClosure)
 // with none gets one, with its payload's cause; any other run, and a
-// waiting one, is refused with ErrNoCancelRequest or ErrNotActivatable,
+// waiting one whatever its request, is refused with ErrNoCancelRequest,
 // with nothing written. Then it claims the instance (EndLease), reads the
 // run again under the claim (releasing it, without writing, if the run
 // ended meanwhile), folds the latest checkpoint's envelope and the entries
@@ -108,7 +108,9 @@ func EndCancelled(ctx context.Context, s store.Store, runID string, opts EndOpti
 	case run.Status.Terminal():
 		return Ended{Run: run}, nil
 	case run.Status != store.StatusRunnable:
-		return Ended{Run: run}, refuse("end run %q: it is %s", runID, run.Status)
+		// A waiting run is ADR 0034 item 10's ErrNoCancelRequest: none
+		// exists before #71, which decides how one is ended.
+		return Ended{Run: run}, fmt.Errorf("%w: end run %q: it is %s", ErrNoCancelRequest, runID, run.Status)
 	}
 	cause, recorded, err := endCause(ctx, s, &run)
 	if err != nil || cause == "" {
