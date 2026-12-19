@@ -137,7 +137,7 @@ func endCause(ctx context.Context, s store.Store, run *store.Run) (store.CancelC
 	case ok:
 		return checkedCause(run.ID, req.Cause)
 	}
-	c, isClosure := closureOf(run)
+	c, isClosure := IsClosure(run)
 	if !isClosure {
 		return "", false, fmt.Errorf("%w: run %q is not a closure", ErrNoCancelRequest, run.ID)
 	}

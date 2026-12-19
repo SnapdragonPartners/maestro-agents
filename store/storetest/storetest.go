@@ -6,10 +6,13 @@
 // 0024, item 7), artifacts read only by the instances linked to them (ADR
 // 0024, item 9), durability across a reopen,
 // TEST-6's two stale-owner interleavings through the store's pause hook,
-// and TEST-5: an agent's activation stopped at every durable boundary and
+// TEST-5: an agent's activation stopped at every durable boundary and
 // continued by a new one, with no effect duplicated and no work lost
-// (ADR 0008). A store that also implements [store.Telemetry] has it
-// checked too (ADR 0016).
+// (ADR 0008), and closures (ADR 0034, items 8 to 12): requests closed by
+// agent.CloseRequest and runs ended without an activation by
+// agent.EndCancelled, over the store's claims, commits, checkpoints and
+// entries, refusals and races included. A store that also implements
+// [store.Telemetry] has it checked too (ADR 0016).
 //
 // A host store that claims HOST-6 runs the same suite as the reference
 // stores:

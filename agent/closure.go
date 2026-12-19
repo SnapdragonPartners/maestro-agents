@@ -56,9 +56,6 @@ func IsClosure(run *store.Run) (RequestClosure, bool) {
 	return c, true
 }
 
-// closureOf is IsClosure, by its other name inside the package.
-func closureOf(run *store.Run) (RequestClosure, bool) { return IsClosure(run) }
-
 // NewClosureRun builds the closure run for a request (ADR 0034, item 8): on
 // the request's instance, with its ID as the trigger ID, ClosureType as the
 // agent type and trigger kind, and a RequestClosure payload. It checks the
@@ -202,7 +199,7 @@ func checkOpen(ctx context.Context, s store.Store, req RequestRef, asking string
 // finishClosure returns the request's run, ending it first if it is a
 // closure not yet ended.
 func finishClosure(ctx context.Context, s store.Store, run *store.Run, made bool, opts EndOptions) Closed {
-	if _, ok := closureOf(run); !ok {
+	if _, ok := IsClosure(run); !ok {
 		return Closed{Run: *run}
 	}
 	out := Closed{Run: *run, Closure: true, Made: made}
@@ -242,7 +239,7 @@ func UnfinishedClosures(ctx context.Context, r store.Reader, instance string) ([
 			return nil, fmt.Errorf("agent: unfinished closures of instance %q: %w", instance, err)
 		}
 		for i := range runs {
-			if _, ok := closureOf(&runs[i]); ok {
+			if _, ok := IsClosure(&runs[i]); ok {
 				out = append(out, runs[i])
 			}
 		}
@@ -287,7 +284,7 @@ func UnfinishedClosuresAll(ctx context.Context, r store.Reader) ([]store.Run, er
 		case err != nil:
 			return nil, fmt.Errorf("agent: unfinished closures: %w", err)
 		}
-		if _, ok := closureOf(&run); ok && !run.Status.Terminal() {
+		if _, ok := IsClosure(&run); ok && !run.Status.Terminal() {
 			out = append(out, run)
 		}
 	}
@@ -331,7 +328,7 @@ func RequestState(ctx context.Context, r store.Reader, req *Request) (RequestRun
 	case !ok:
 		return RequestRun{Disposition: RequestPending}, nil
 	}
-	if c, ok := closureOf(&run); ok {
+	if c, ok := IsClosure(&run); ok {
 		return RequestRun{Run: run, Disposition: RequestClosed, Closure: &c}, nil
 	}
 	// A run that names the reserved type but is not a closure is taken,
