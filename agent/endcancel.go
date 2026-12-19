@@ -199,11 +199,17 @@ func (e *ender) end(ctx context.Context, cause store.CancelCause) (Ended, error)
 		return e.stopped(run, err)
 	}
 	out := OutcomeEntry{Status: store.StatusCancelled, Reason: store.Reason{Code: causeReason(cause)}, Detail: endDetail}
+	// A run that never started took no step, and its entries say so (ADR
+	// 0034, item 12); a started one's are at its checkpoint's step.
+	var step uint64
+	if a.own {
+		step = a.step1()
+	}
 	b := a.entries()
-	b.add(a.step1(), EntryActivationStarted, &ActivationStarted{
+	b.add(step, EntryActivationStarted, &ActivationStarted{
 		Owner: fence.Owner, Epoch: fence.Epoch, CheckpointSeq: a.ckSeq, RecordSeq: a.nextEntry - 1,
 	})
-	b.outcome(a.step1(), &out)
+	b.outcome(step, &out)
 	if b.err != nil {
 		release()
 		return e.stopped(run, b.err)
@@ -212,20 +218,32 @@ func (e *ender) end(ctx context.Context, cause store.CancelCause) (Ended, error)
 		return e.unknown(ctx, &run, fence, cerr)
 	}
 	a.c.logger.Info("agent: run ended without an activation", "run", run.ID, "instance", run.Instance, "reason", out.Reason.Code)
-	ended, rerr := e.s.Run(ctx, run.ID)
+	ended, rerr := e.s.Run(durable(ctx), run.ID)
 	if rerr != nil {
-		// The commit landed; the run is ended even if it cannot be read
-		// back, so the read's failure is not the call's.
-		run.Status, run.Reason = out.Status, out.Reason
-		return Ended{Run: run}, nil //nolint:nilerr // see above
+		// The commit landed, so the run is ended even if it cannot be
+		// read back, and the read's failure is not the call's: the run
+		// is returned as the commit left it (ADR 0003 item 13).
+		return Ended{Run: committed(run, &out)}, nil //nolint:nilerr // see above
 	}
 	return Ended{Run: ended}, nil
+}
+
+// committed returns the run record as the final commit's update left it:
+// its outcome, its consumption and the next version. Only the store's
+// timestamp is not known.
+func committed(run store.Run, out *OutcomeEntry) store.Run { //nolint:gocritic // hugeParam: a record, returned by value
+	run.Status, run.Reason, run.Version = out.Status, out.Reason, run.Version+1
+	if out.Consumed != nil {
+		// Consumption is plain data; it always encodes.
+		run.Consumed, _ = json.Marshal(out.Consumed) //nolint:errchkjson // see above
+	}
+	return run
 }
 
 // unknown handles a commit that did not land, or may not have: the run is
 // read again, and returned if it is terminal (ADR 0034, item 10).
 func (e *ender) unknown(ctx context.Context, run *store.Run, fence store.Fence, cerr error) (Ended, error) {
-	if again, err := e.s.Run(ctx, run.ID); err == nil {
+	if again, err := e.s.Run(durable(ctx), run.ID); err == nil {
 		if again.Status.Terminal() {
 			return Ended{Run: again}, nil
 		}

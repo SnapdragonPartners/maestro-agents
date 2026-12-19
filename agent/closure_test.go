@@ -146,9 +146,11 @@ func TestMalformedClosure(t *testing.T) {
 		if _, _, serr := s.CreateRun(ctx, bad); serr != nil {
 			t.Fatal(serr)
 		}
-		req := agent.Request{ID: ref.ID, Instance: inst, Handler: "handler"}
-		if st, serr := agent.RequestState(ctx, s, &req); serr != nil || st.Disposition != agent.RequestTaken {
-			t.Fatalf("RequestState = %+v, %v; want taken", st, serr)
+		for _, handler := range []string{"handler", agent.ClosureType} {
+			req := agent.Request{ID: ref.ID, Instance: inst, Handler: handler}
+			if st, serr := agent.RequestState(ctx, s, &req); serr != nil || st.Disposition != agent.RequestTaken {
+				t.Fatalf("RequestState with handler %q = %+v, %v; want taken", handler, st, serr)
+			}
 		}
 		if _, serr := agent.EndCancelled(ctx, s, "legacy", endOpts); !errors.Is(serr, agent.ErrNoCancelRequest) {
 			t.Fatalf("EndCancelled = %v, want ErrNoCancelRequest", serr)
@@ -457,7 +459,7 @@ func TestRecordWithoutRunStarted(t *testing.T) {
 			t.Fatalf("InstanceStatus = %+v, %v; want no open request", rep, err)
 		}
 		st, err := agent.Status(ctx, s, c.Run.ID)
-		if err != nil || st.Phase != agent.PhaseCancelled || st.Reason.Code != agent.ReasonExpired || st.State != nil || st.Step != 1 {
+		if err != nil || st.Phase != agent.PhaseCancelled || st.Reason.Code != agent.ReasonExpired || st.State != nil || st.Step != 0 {
 			t.Fatalf("Status = %+v, %v", st, err)
 		}
 		page, err := agent.OpenRequests(ctx, s, inst, store.RunQuery{})
@@ -465,4 +467,40 @@ func TestRecordWithoutRunStarted(t *testing.T) {
 			t.Fatalf("OpenRequests = %+v, %v", page, err)
 		}
 	})
+}
+
+// failingRun fails every Run read after the first n.
+type failingRun struct {
+	store.Store
+	n int
+}
+
+func (f *failingRun) Run(ctx context.Context, id string) (store.Run, error) {
+	if f.n == 0 {
+		return store.Run{}, errors.New("read failed")
+	}
+	f.n--
+	return f.Store.Run(ctx, id) //nolint:wrapcheck // a pass-through
+}
+
+// A run whose final commit landed but cannot be read back is returned as
+// the commit left it: outcome, consumption and version (ADR 0034, item
+// 10).
+func TestEndCancelledRereadFails(t *testing.T) {
+	s := newBackend(t, "memstore").open()
+	ctx := context.Background()
+	createRun(t, s, "r1", `{"target":3}`)
+	if _, _, err := s.RequestCancel(ctx, "r1", store.CancelOperator); err != nil {
+		t.Fatal(err)
+	}
+	// Two reads succeed: the first look and the one under the claim.
+	ended, err := agent.EndCancelled(ctx, &failingRun{Store: s, n: 2}, "r1", endOpts)
+	if err != nil {
+		t.Fatalf("EndCancelled = %v", err)
+	}
+	stored := runRecord(t, s, "r1")
+	if ended.Run.Status != stored.Status || ended.Run.Reason != stored.Reason || ended.Run.Version != stored.Version ||
+		string(ended.Run.Consumed) != string(stored.Consumed) {
+		t.Fatalf("returned %+v, stored %+v", ended.Run, stored)
+	}
 }

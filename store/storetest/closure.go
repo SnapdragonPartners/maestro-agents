@@ -109,7 +109,7 @@ func testEndCancelled(t testing.TB, h Harness) {
 	}
 	wantEnded(t, s, runID, agent.ReasonOperator)
 	st, err := agent.Status(ctx, s, runID)
-	if err != nil || st.Phase != agent.PhaseCancelled || st.Reason.Code != agent.ReasonOperator || st.State != nil || st.Budgets != nil {
+	if err != nil || st.Phase != agent.PhaseCancelled || st.Reason.Code != agent.ReasonOperator || st.State != nil || st.Budgets != nil || st.Step != 0 {
 		t.Fatalf("Status = %+v, %v; want cancelled/operator with no state or budgets", st, err)
 	}
 	if reqs, err := agent.RunRequests(ctx, s, runID); err != nil || len(reqs) != 0 {
@@ -207,6 +207,10 @@ func testCloseRequestRefuses(t testing.TB, h Harness) {
 		if tc.ref.Instance != "" {
 			wantNoRunFor(t, s, tc.ref)
 		}
+	}
+	// No owner: EndCancelled would refuse it, so nothing is made first.
+	if c, err := agent.ExpireRequest(ctx, s, ref, agent.EndOptions{}); !errors.Is(err, agent.ErrNotActivatable) {
+		t.Fatalf("ExpireRequest with no owner = %+v, %v; want ErrNotActivatable", c, err)
 	}
 	wantNoRunFor(t, s, ref)
 	if runs, _, err := s.Runs(ctx, "inst-2", store.RunQuery{}); err != nil || len(runs) != 0 {

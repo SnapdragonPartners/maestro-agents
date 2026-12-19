@@ -139,6 +139,11 @@ func CloseRequest(ctx context.Context, s store.Store, req RequestRef, cause stor
 	if !ok || req.Instance == "" {
 		return Closed{}, fmt.Errorf("agent: close request %q: not a request ID on an instance: %w", req.ID, store.ErrInvalid)
 	}
+	// EndCancelled's own refusal, checked before anything is written: a
+	// closure, once made, closes the request whatever follows.
+	if opts.Owner == "" {
+		return Closed{}, refuse("close request %q: no owner", req.ID)
+	}
 	if run, ok, err := s.RunByTrigger(ctx, req.Instance, req.ID); err != nil {
 		return Closed{}, fmt.Errorf("agent: close request %q: %w", req.ID, err)
 	} else if ok {
@@ -329,7 +334,10 @@ func RequestState(ctx context.Context, r store.Reader, req *Request) (RequestRun
 	if c, ok := closureOf(&run); ok {
 		return RequestRun{Run: run, Disposition: RequestClosed, Closure: &c}, nil
 	}
-	if run.AgentType == req.Handler {
+	// A run that names the reserved type but is not a closure is taken,
+	// even where a request names that type as its handler (ADR 0034,
+	// item 14).
+	if run.AgentType != ClosureType && run.AgentType == req.Handler {
 		return RequestRun{Run: run, Disposition: RequestAnswered}, nil
 	}
 	return RequestRun{Run: run, Disposition: RequestTaken}, nil
