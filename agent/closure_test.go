@@ -511,6 +511,48 @@ func TestEndCancelledRefusesWaiting(t *testing.T) {
 	}
 }
 
+// waitsAfterClaim reports every run as waiting once an instance is claimed.
+type waitsAfterClaim struct {
+	store.Store
+	claimed bool
+}
+
+func (w *waitsAfterClaim) Claim(ctx context.Context, instance, owner string, lease time.Duration) (store.Ownership, error) {
+	w.claimed = true
+	return w.Store.Claim(ctx, instance, owner, lease) //nolint:wrapcheck // a pass-through
+}
+
+func (w *waitsAfterClaim) Run(ctx context.Context, id string) (store.Run, error) {
+	run, err := w.Store.Run(ctx, id)
+	if w.claimed {
+		run.Status = store.StatusWaiting
+	}
+	return run, err //nolint:wrapcheck // a pass-through
+}
+
+// A run found waiting under the claim is refused as at the first read,
+// with ErrNoCancelRequest, the claim released and nothing written (ADR
+// 0034, item 10).
+func TestEndCancelledWaitsMeanwhile(t *testing.T) {
+	s := newBackend(t, "memstore").open()
+	ctx := context.Background()
+	createRun(t, s, "r1", `{"target":3}`)
+	if _, _, err := s.RequestCancel(ctx, "r1", store.CancelOperator); err != nil {
+		t.Fatal(err)
+	}
+	before := runRecord(t, s, "r1")
+	if _, err := agent.EndCancelled(ctx, &waitsAfterClaim{Store: s}, "r1", endOpts); !errors.Is(err, agent.ErrNoCancelRequest) {
+		t.Fatalf("EndCancelled = %v, want ErrNoCancelRequest", err)
+	}
+	if after := runRecord(t, s, "r1"); after.Version != before.Version || after.Status != before.Status {
+		t.Fatalf("run changed: %+v, was %+v", after, before)
+	}
+	// The claim was released: another owner claims at once.
+	if err := s.Release(ctx, claim(t, s)); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A run whose final commit landed but cannot be read back is returned as
 // the commit left it: outcome, consumption and version (ADR 0034, item
 // 10).

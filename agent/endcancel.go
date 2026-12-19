@@ -108,9 +108,7 @@ func EndCancelled(ctx context.Context, s store.Store, runID string, opts EndOpti
 	case run.Status.Terminal():
 		return Ended{Run: run}, nil
 	case run.Status != store.StatusRunnable:
-		// A waiting run is ADR 0034 item 10's ErrNoCancelRequest: none
-		// exists before #71, which decides how one is ended.
-		return Ended{Run: run}, fmt.Errorf("%w: end run %q: it is %s", ErrNoCancelRequest, runID, run.Status)
+		return Ended{Run: run}, notRunnable(&run)
 	}
 	cause, recorded, err := endCause(ctx, s, &run)
 	if err != nil || cause == "" {
@@ -118,6 +116,14 @@ func EndCancelled(ctx context.Context, s store.Store, runID string, opts EndOpti
 	}
 	e := &ender{s: s, opts: opts, run: run, recorded: recorded}
 	return e.end(ctx, cause)
+}
+
+// notRunnable is the refusal of a run neither runnable nor terminal, at
+// the first read and under the claim alike: only a waiting run is, ADR
+// 0034 item 10's ErrNoCancelRequest (none exists before #71, which
+// decides how one is ended).
+func notRunnable(run *store.Run) error {
+	return fmt.Errorf("%w: end run %q: it is %s", ErrNoCancelRequest, run.ID, run.Status)
 }
 
 // endCause returns the cause to end the run with: its cancel request's,
@@ -219,7 +225,7 @@ func (e *ender) end(ctx context.Context, cause store.CancelCause) (Ended, error)
 		return Ended{Run: run}, nil
 	case run.Status != store.StatusRunnable:
 		release()
-		return e.stopped(run, refuse("end run %q: it is %s", run.ID, run.Status))
+		return e.stopped(run, notRunnable(&run))
 	}
 	a, err := e.activation(ctx, &run, fence)
 	if err != nil {
