@@ -413,19 +413,34 @@ func (c *Controller) activatableRun(ctx context.Context, in *ActivationInput) (s
 // folds them into a.tail, refusing a record this version cannot recover
 // before anything is written.
 func (a *activation) readTail(ctx context.Context, after uint64) error {
+	f, err := a.foldTail(ctx, after)
+	if err != nil {
+		return err
+	}
+	if err := a.checkTail(f); err != nil {
+		return refuse("run %q: %v", a.run.ID, err)
+	}
+	return nil
+}
+
+// foldTail reads the entries after the checkpoint and folds them: the
+// run's consumption, publications and requests, and its next entry. It
+// needs no agent type, so EndCancelled folds a tail with it too (ADR 0034,
+// item 10).
+func (a *activation) foldTail(ctx context.Context, after uint64) (*tailFold, error) {
 	tail, err := a.c.store.Entries(durable(ctx), a.run.ID, after)
 	if err != nil {
-		return storeFailure(err)
+		return nil, storeFailure(err)
 	}
 	next := after + 1
-	f := tailFold{used: &a.used}
+	f := &tailFold{used: &a.used}
 	for i := range tail {
 		e := &tail[i]
 		if e.Seq != next {
-			return storeFailure(fmt.Errorf("agent: run %q record has entry %d where %d belongs", a.run.ID, e.Seq, next))
+			return nil, storeFailure(fmt.Errorf("agent: run %q record has entry %d where %d belongs", a.run.ID, e.Seq, next))
 		}
 		if err := f.add(e); err != nil {
-			return refuse("run %q record entry %d (%s) past its checkpoint: %v", a.run.ID, e.Seq, e.Kind, err)
+			return nil, refuse("run %q record entry %d (%s) past its checkpoint: %v", a.run.ID, e.Seq, e.Kind, err)
 		}
 		next++
 	}
@@ -435,10 +450,7 @@ func (a *activation) readTail(ctx context.Context, after uint64) error {
 	f.interrupt()
 	a.published = append(slices.Clone(a.cs.Published), f.published...)
 	a.requests = append(slices.Clone(a.cs.Requests), f.requests...)
-	if err := a.checkTail(&f); err != nil {
-		return refuse("run %q: %v", a.run.ID, err)
-	}
-	return nil
+	return f, nil
 }
 
 // restore loads the run's checkpoint.

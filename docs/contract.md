@@ -212,6 +212,25 @@ Stopping is a request, and the run's own commit decides. If the run's
 final commit lands before the request, the run keeps that outcome, and
 its status never shows `stopping`.
 
+**Ending a run without an activation** (ADR 0034 item 10, #63). A
+control plane with no registry (Morris's run service, on its own store)
+ends a run that has a cancel request, or is a closure (below), with
+`agent.EndCancelled(ctx, st, runID, agent.EndOptions{Owner: ...})`. It
+never loads the run's type or decodes its data: it claims the instance
+(`agent.EndLease`), reads the run again under the claim, keeps the
+run's consumption from its checkpoint and record as recovery does, and
+commits `activation_started` and an outcome (`cancelled`, the request's
+cause as the reason, detail `ended without an activation`), with no
+`run_started`. A terminal run is returned as it is. A run with neither
+a cancel request nor a closure's payload is `agent.ErrNoCancelRequest`,
+and so is a `waiting` run, whatever its request (none exists before
+#71);
+a live lease is `store.ErrNotClaimable`, and the lease's holder ends
+the run itself at its next heartbeat. `Ended.Pending` reports a cancel
+request the call recorded for a run it could not end yet. With
+`EndOptions.Sink` its two entries are emitted as an activation's are;
+without, nothing is. It is safe to repeat.
+
 ### Artifacts a person downloads (exists, ADR 0029)
 
 An artifact is content-addressed and write-once (`store.Artifact`). An
@@ -311,7 +330,10 @@ Key order carries no meaning. The fields:
   activation interrupted as it entered a terminal state leaves the run
   runnable there, for the next activation to end). Only a run
   checkpointed before kinds were recorded may have no `kind`.
-- `step`: the step of the run's latest execution-record entry.
+- `step`: the step of the run's latest execution-record entry; 0 for a
+  terminal run whose record has no `run_started` (ended by
+  `agent.EndCancelled` before it started), whatever an interrupted
+  activation's entries say.
 - `budgets`: null before the run's start is committed. Each budget has
   `used` and, when one is set, `limit`; `active_time`'s are Go duration
   strings; `deadline` is a time or null. For a run that is not
@@ -523,6 +545,10 @@ against the client over the memory and file stores.
   - Run IDs are unique per store, so `CreateRun` with an ID another
     instance holds answers `ErrInvalid`. If you scope tokens to
     instances, derive run IDs under the instance and check `Call.Run`.
+  - `CreateRun` also carries the run's `Call.AgentType` and
+    `Call.TriggerKind` (ADR 0034, item 8). Refuse `agent.ClosureType`
+    in either to any credential that may not `RequestCancel` on the
+    instance: a closure closes a request with a cause a sweep records.
   - Every other call names an instance or a namespace, artifact reads
     included (above).
 
@@ -712,11 +738,45 @@ Postgres and the wire form do not:
 headless declaration: a host with nobody to answer passes a deadline
 policy, and its requests carry `expires_at`. Closing a request without
 an answer (an expiry, or an admin's cancel) is a run for its ID made by
-the host, ended without an activation (`agent.CloseRequest`, in the
-same release; the run that asked has already finished). A host passes
-`RequestExpiry` only once that is available and every store server and
-worker runs this release, and once it has, it only rolls forward
+the host, ended without an activation (the run that asked has already
+finished). A host passes `RequestExpiry` only once every store server
+and worker runs this release, and once it has, it only rolls forward
 (ADR 0034 item 13). The in-run pause is #71.
+
+```go
+ref := agent.RequestRef{Instance: req.Instance, ID: req.ID} // or req.Ref()
+c, err := agent.ExpireRequest(ctx, st, ref, agent.EndOptions{Owner: "run-service"})
+// or agent.CloseRequest(ctx, st, ref, store.CancelOperator, opts) for an admin's cancel
+// err wrapping store.ErrInvalid: not an open request; nothing written.
+// store.ErrInstanceBusy: another run is unfinished there; try again later.
+// c.Closure false: an answer (c.Run) came first and stands.
+// c.Closure true: closed; c.Run is the closure, its reason expired or operator.
+// c.Pending: closed, but the closure is not ended yet (c.Progress says why).
+```
+
+- `CloseRequest` checks first: a valid cause, and, unless a run already
+  exists for the request's ID, that the asking run's status lists it
+  open (through the store's own `Status` when it has one,
+  `agent.StatusReader`, as `storehttp.Client` does). Then it makes the
+  closure run (`agent.NewClosureRun`: agent type and trigger kind
+  `agent.ClosureType`, `maestro-agents.request-closed`, trigger ID the
+  request's, payload `agent.RequestClosure` `{"request", "cause",
+  "at"}`), records its cancel request and calls `EndCancelled`. It does
+  not look at the deadline: when to expire is the host's decision.
+- No worker activates a closure: no type may be registered under the
+  reserved prefix `maestro-agents.` (`agent.ReservedPrefix`), so a
+  worker refuses it as a run of a type it lacks, writing nothing.
+- **Sweep unfinished closures** at start-up and periodically:
+  `agent.UnfinishedClosures(ctx, st, instance)` for each instance you
+  close requests on, or, on your own store only,
+  `agent.UnfinishedClosuresAll(ctx, st)`; pass each to `EndCancelled`.
+- `agent.RequestState(ctx, st, &req)` says what became of a request:
+  `open`, `answered` (its handler's run), `closed` (a closure, with its
+  payload) or `taken` (another type's run under its ID). A run that
+  names the reserved type without a closure's payload is `taken`.
+- A record ended this way has no `run_started`: its status has the
+  reason, no state and `step` 0, whatever an interrupted activation's
+  entries say; every reader here accepts it.
 
 ### Display blocks, version 1
 
