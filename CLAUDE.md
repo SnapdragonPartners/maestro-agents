@@ -743,12 +743,13 @@ its severity, is resolved before pushing**. Severities:
 
 These follow buggrit's review prompt
 ([`internal/review/prompt.go`](https://github.com/SnapdragonPartners/buggrit/blob/v0.7.0/internal/review/prompt.go),
-as of v0.7.0, unchanged since v0.6.0), so a severity means the same from
-either reviewer, with one deliberate wording difference: buggrit's prompt
-calls a P2 "a real issue that doesn't block merge", while here a P2 is
-blocking, as defined below. A finding is handled by the severity its reviewer gave it; where a buggrit P2
-reads as a nit, say so in the reply, and defer it rather than relabel it (a
-Codex finding is never deferred unilaterally; see *buggrit findings*).
+as of v0.7.0; its severity definitions are unchanged since v0.6.0), so a
+severity means the same from either reviewer, with one deliberate wording
+difference: buggrit's prompt calls a P2 "a real issue that doesn't block
+merge", while here a P2 is blocking, as defined below. A finding is handled
+by the severity its reviewer gave it; where a buggrit P2 reads as a nit,
+say so in the reply, and defer it rather than relabel it (a Codex finding
+is never deferred unilaterally; see *buggrit findings*).
 
 For Codex every severity is resolved before pushing. For buggrit, P0–P2 are
 blocking and P3 advisory (see *buggrit findings* below), where "blocking"
