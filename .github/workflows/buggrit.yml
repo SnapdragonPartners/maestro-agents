@@ -34,5 +34,5 @@ permissions:
 
 jobs:
   buggrit:
-    uses: SnapdragonPartners/buggrit/.github/workflows/review.yml@cf26ce678b9218f23794b86506546dd00e62e32c # v0.6.0
+    uses: SnapdragonPartners/buggrit/.github/workflows/review.yml@7a1844909ccd6995a6757be7896d70b042a617bb # v0.7.0
     secrets: inherit
