@@ -1,6 +1,6 @@
 # 0024. The external contract
 
-- **Status:** Proposed; amended by ADR-0026, ADR-0027, ADR-0028, ADR-0029, ADR-0030, ADR-0031, ADR-0032
+- **Status:** Proposed; amended by ADR-0026, ADR-0027, ADR-0028, ADR-0029, ADR-0030, ADR-0031, ADR-0032, ADR-0034
 - **Date:** 2026-11-19
 
 ## Context

@@ -103,6 +103,25 @@ func testCancelRequest(t testing.TB, h Harness) {
 	}
 }
 
+// The cause expired (ADR 0034, item 7) is recorded, read and returned by
+// the owner's heartbeat like the others.
+func testCancelRequestExpired(t testing.TB, h Harness) {
+	e := setup(t, h)
+	ctx := context.Background()
+	req := requestCancel(t, e.s, runID, store.CancelExpired)
+	if req.Cause != store.CancelExpired {
+		t.Fatalf("request = %+v; want cause expired", req)
+	}
+	got, ok, err := e.s.CancelRequest(ctx, runID)
+	if err != nil || !ok || got != req {
+		t.Fatalf("CancelRequest = %+v, %v, %v; want %+v", got, ok, err, req)
+	}
+	_, beat, err := e.s.Heartbeat(ctx, e.own.Fence(), lease)
+	if err != nil || beat == nil || *beat != req {
+		t.Fatalf("Heartbeat's cancel request = %+v, %v; want %+v", beat, err, req)
+	}
+}
+
 // A run already terminal ignores a cancel request (ADR 0024, item 6).
 func testCancelRequestTerminalRun(t testing.TB, h Harness) {
 	e := setup(t, h)

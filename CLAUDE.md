@@ -48,8 +48,11 @@ and bundles and the multi-agent app host in process (`bundle`,
 (`apphost.Main`, `standalone.SetupWorkspace`, #32 PR B1), and its
 pages, `/api/` routes and bundle renderers (#32 PR B2), and stopping a
 run from its page (ADR 0032 item 23), and model errors kept out of
-records as text (ADR 0033, #65). After them, the external contract's remaining gaps are
-schedule triggers (#33), the in-run wait with headless hosts (#34) and
+records as text (ADR 0033, #65), and request reasons and deadlines
+with the `expired` cause (ADR 0034 PR 1, #34; closing requests and
+ending runs without an activation, #63, follow in PR 2, released
+together). After them, the external contract's remaining gaps are
+schedule triggers (#33), the in-run pause (#71) and
 holding a tool call for approval (TOOL-4, the policy's `pending`
 verdict). Pluggable execution environments are #56, and a small example
 agent to exercise the standalone host end to end is #39. The
@@ -236,8 +239,8 @@ Load-bearing decisions so far:
   host checks the namespace and principal itself; and cancel requests:
   `ControlPlane.RequestCancel(run, cause)` records a `store.CancelRequest`,
   a record of its own beside the run record, unfenced, first cause
-  standing (`operator`, `superseded` or `unauthorized`, the third a new
-  RUN-3 reason), ignored by a terminal run; `Heartbeat` returns the active
+  standing (`operator`, `superseded`, `unauthorized`, the third a new
+  RUN-3 reason, or `expired`, ADR 0034), ignored by a terminal run; `Heartbeat` returns the active
   run's request, and the host cancels with `agent.CancelCause`; an
   activation that finds one at its start commits `cancelled` before any
   step; and the derived status: `agent.Status(ctx, reader, run)` a
@@ -268,7 +271,8 @@ Load-bearing decisions so far:
   responses (built, ADR 0030, below); and an agent module's `Bundle` and
   the app process contract (built, ADR 0032, below); plus planned gaps,
   each its own issue: schedule triggers (MODE-4, #33); and the in-run
-  wait with headless hosts (STM-8, #34)
+  pause (STM-8, #71), with no headless declaration (ADR 0034: a host
+  with nobody to answer passes a deadline policy)
 - MCP-served tools (TOOL-6, ADR 0025, Proposed): an agent type grants a
   served tool with `agent.ServedTool[D](source, name, effect, contract)`
   beside its own (its effect and contract the type's, never the
@@ -552,6 +556,25 @@ Load-bearing decisions so far:
   `WithModelErrorLog`, not the telemetry `Redactor`, written as
   `Activate` returns so the log cannot change what is recorded; a
   host's `Observer` and `Outer` layers are outside this
+- Request deadlines, reasons and expiry (ADR 0034, Proposed, #34 and
+  #63): the wait stays ADR 0030's between-runs flow; a type declares
+  `RequestReasons` (`[a-z0-9_]{1,64}` codes with content-free
+  descriptions, in the manifest) and a request may name one, checked;
+  `RequestKind.Expiry` asks a period and the host's
+  `ActivationInput.RequestExpiry{Default, Max}` (zero: none) decides,
+  the runtime writing `Request.ExpiresAt` from the activation's clock
+  into the entry and the checkpoint summary (`RequestStatus` gains
+  `reason`, `expires_at`) and enforcing nothing; `expired` is a fourth
+  cancel cause and reason (`store.CancelExpired`, `agent.ErrExpired`,
+  `ReasonExpired`; pgstore migration 000003, `SchemaVersion` 3, its
+  down refusing while an `expired` row or an unfinished closure
+  exists); type names and trigger kinds beginning `maestro-agents.`
+  are reserved (`agent.ReservedPrefix`); an expiry or an admin's
+  cancel is a closure, a run of the reserved type
+  `maestro-agents.request-closed` for the request's ID with its cause
+  in its payload, ended without an activation by `EndCancelled` (PR
+  2); the upgrade gate is migrate, then store servers, workers and
+  agent modules, then enable; once enabled, roll forward only
 
 ### Related repositories
 

@@ -1,6 +1,6 @@
 # 0011. Manifests
 
-- **Status:** Amended by ADR-0012, ADR-0013, ADR-0016, ADR-0025, ADR-0030
+- **Status:** Amended by ADR-0012, ADR-0013, ADR-0016, ADR-0025, ADR-0030, ADR-0034
 - **Date:** 2026-11-10
 
 ## Context

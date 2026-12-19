@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/SnapdragonPartners/maestro-agents/store"
 	"github.com/SnapdragonPartners/maestro-agents/store/pgstore"
 	"github.com/SnapdragonPartners/maestro-agents/store/storehttp"
 )
@@ -156,6 +157,66 @@ func TestMigrationsRoundTrip(t *testing.T) {
 	}
 }
 
+// Migration 000003's down refuses while a cancel request has the cause
+// expired, or a request closure is unfinished, and runs once neither
+// remains (ADR 0034, item 7).
+func TestExpiredCauseDownGuard(t *testing.T) {
+	needDB(t)
+	down := ""
+	for _, f := range migrationFiles(t, "*.down.sql") {
+		if strings.Contains(f, "000003_") {
+			down = f
+		}
+	}
+	if down == "" {
+		t.Fatal("no 000003 down migration")
+	}
+	for name, setup := range map[string]func(t *testing.T, s *pgstore.Store){
+		"expired cancel request": func(t *testing.T, s *pgstore.Store) {
+			t.Helper()
+			if _, _, err := s.CreateRun(context.Background(), store.Run{ID: "r1", Instance: "i1", AgentType: "a", TriggerID: "t1", TriggerKind: "k"}); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := s.RequestCancel(context.Background(), "r1", store.CancelExpired); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"unfinished closure": func(t *testing.T, s *pgstore.Store) {
+			t.Helper()
+			if _, _, err := s.CreateRun(context.Background(), store.Run{ID: "c1", Instance: "i1", AgentType: "maestro-agents.request-closed", TriggerID: "r0.1.0", TriggerKind: "maestro-agents.request-closed"}); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			db := freshDB(t, "")
+			if err := applyMigrations(db); err != nil {
+				t.Fatal(err)
+			}
+			s, err := pgstore.New(context.Background(), db)
+			if err != nil {
+				t.Fatal(err)
+			}
+			setup(t, s)
+			if err := applyFile(db, down); err == nil || !strings.Contains(err.Error(), "cannot be reverted") {
+				t.Fatalf("down = %v; want refused", err)
+			}
+			if err := pgstore.CheckSchema(context.Background(), db); err != nil {
+				t.Fatalf("schema after the refused down: %v", err)
+			}
+		})
+	}
+	t.Run("none", func(t *testing.T) {
+		db := freshDB(t, "")
+		if err := applyMigrations(db); err != nil {
+			t.Fatal(err)
+		}
+		if err := applyFile(db, down); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
 // A database that is not UTF8 is refused, naming its encoding.
 func TestNonUTF8Database(t *testing.T) {
 	needDB(t)
@@ -206,8 +267,8 @@ func TestUpgradeFromV1(t *testing.T) {
 		t.Fatal(err)
 	}
 	var se *pgstore.SchemaError
-	if _, err := pgstore.New(ctx, db); !errors.As(err, &se) || se.Found != 1 || se.Required != 2 {
-		t.Fatalf("New on a v1 database = %v; want *SchemaError found 1, required 2", err)
+	if _, err := pgstore.New(ctx, db); !errors.As(err, &se) || se.Found != 1 || se.Required != pgstore.SchemaVersion {
+		t.Fatalf("New on a v1 database = %v; want *SchemaError found 1, required %d", err, pgstore.SchemaVersion)
 	}
 	digest := "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" // the empty content
 	if _, err := db.Exec(`INSERT INTO maestro_agents.artifacts (digest, media_type, size, content) VALUES ($1, 'text/plain', 0, '')`, digest); err != nil {
@@ -218,6 +279,17 @@ func TestUpgradeFromV1(t *testing.T) {
 	}
 	if err := applyFile(db, "000002_artifact_blobs.up.sql"); err != nil {
 		t.Fatalf("migrating a v1 database with artifacts: %v", err)
+	}
+	// A v2 database with a cancel request keeps it through 000003.
+	if _, err := db.Exec(`INSERT INTO maestro_agents.runs (id, instance, agent_type, agent_version, trigger_id, trigger_kind, status, reason_code, reason_budget, version, created_at, updated_at)
+		VALUES ('r1', 'inst-1', 'a', '', 't1', 'k', 'runnable', '', '', 1, now(), now())`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO maestro_agents.cancel_requests (run, cause, requested_at) VALUES ('r1', 'operator', now())`); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyFile(db, "000003_expired_cause.up.sql"); err != nil {
+		t.Fatalf("migrating a v2 database with a cancel request: %v", err)
 	}
 	s, err := pgstore.New(ctx, db)
 	if err != nil {

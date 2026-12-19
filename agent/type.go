@@ -6,7 +6,10 @@ import (
 	"fmt"
 	"io/fs"
 	"slices"
+	"strings"
 	"text/template"
+	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/SnapdragonPartners/maestro-agents/internal/jsonschema"
@@ -90,6 +93,14 @@ type Type[D any] struct {
 	// ReasonToolError from a tool). Whether the handler is a type the host
 	// can submit is the host's to check. Nil opens none.
 	Requests []RequestKind
+
+	// RequestReasons are the reasons the type's requests may give (ADR
+	// 0034, item 1): each code [a-z0-9_]{1,64}, declared once, with a
+	// description of 1 to 200 bytes of UTF-8 without control characters
+	// that says why a run of the type asks, never any run's content. A
+	// request may name one in Request.Reason; any other code fails the
+	// run. Nil declares none.
+	RequestReasons []RequestReason
 
 	// Config is the instance configuration's JSON Schema (MAN-1), in the
 	// subset ADR 0011 item 6 lists; nil takes any configuration. A schema
@@ -214,6 +225,11 @@ type Definition interface {
 // TypeName returns the agent type's name.
 func (t *Type[D]) TypeName() string { return t.Name }
 
+// ReservedPrefix begins the names the library keeps for the host's own
+// records: no agent type's name or trigger kind may begin with it (ADR
+// 0032; ADR 0034, item 9).
+const ReservedPrefix = "maestro-agents."
+
 // machine is an agent type with its state data erased to JSON, as the
 // controller drives it.
 type machine struct {
@@ -225,6 +241,10 @@ type machine struct {
 	// requests maps each request kind the type declares to its handler
 	// (ADR 0030).
 	requests map[string]string
+	// expiry maps each request kind to the period it asks for, and
+	// reasons holds the reason codes the type declares (ADR 0034).
+	expiry  map[string]time.Duration
+	reasons map[string]bool
 	// templates are the type's parsed prompt templates, nil if none.
 	templates *template.Template
 	// served maps each served tool the type grants, in any state, to its
@@ -283,6 +303,8 @@ func (t *Type[D]) compile() (*machine, error) {
 		states:   make(map[string]*erasedState, len(t.States)),
 		triggers: make(map[string]bool, len(t.Triggers)),
 		requests: make(map[string]string, len(t.Requests)),
+		expiry:   make(map[string]time.Duration, len(t.Requests)),
+		reasons:  make(map[string]bool, len(t.RequestReasons)),
 		name:     t.Name,
 		version:  t.Version,
 		initial:  t.Initial,
@@ -375,6 +397,10 @@ func (t *Type[D]) compileManifest(m *machine, l *loaded) error {
 	}
 	for _, rk := range t.Requests {
 		m.requests[rk.Kind] = rk.Handler
+		m.expiry[rk.Kind] = rk.Expiry
+	}
+	for _, r := range t.RequestReasons {
+		m.reasons[r.Code] = true
 	}
 	var err error
 	if t.Config != nil {
@@ -404,6 +430,9 @@ func marshalData(d any) (json.RawMessage, error) {
 func (t *Type[D]) check() error {
 	if t.Name == "" || !utf8.ValidString(t.Name) {
 		return fmt.Errorf("%w: agent type name %q is empty or not valid UTF-8", ErrInvalidType, t.Name)
+	}
+	if strings.HasPrefix(t.Name, ReservedPrefix) {
+		return fmt.Errorf("%w: agent type name %q begins %q, which is reserved (ADR 0034, item 9)", ErrInvalidType, t.Name, ReservedPrefix)
 	}
 	if !utf8.ValidString(t.Version) {
 		return t.invalid("version is not valid UTF-8")
@@ -447,6 +476,9 @@ func (t *Type[D]) checkManifest() error {
 		if k == "" || !utf8.ValidString(k) {
 			return t.invalid("trigger kind %q is empty or not valid UTF-8", k)
 		}
+		if strings.HasPrefix(k, ReservedPrefix) {
+			return t.invalid("trigger kind %q begins %q, which is reserved (ADR 0034, item 9)", k, ReservedPrefix)
+		}
 	}
 	if dup := duplicate(t.Triggers); dup != "" {
 		return t.invalid("declares trigger kind %q twice", dup)
@@ -484,10 +516,44 @@ func (t *Type[D]) checkRequestKinds() error {
 			return t.invalid("declares request kind %q twice", rk.Kind)
 		case rk.Handler == "" || !utf8.ValidString(rk.Handler):
 			return t.invalid("request kind %q has an empty or invalid handler", rk.Kind)
+		case rk.Expiry < 0 || rk.Expiry > MaxRequestExpiry || rk.Expiry%time.Second != 0:
+			return t.invalid("request kind %q has expiry %v: whole seconds from 0 to %v (ADR 0034)", rk.Kind, rk.Expiry, MaxRequestExpiry)
 		}
 		kinds[rk.Kind] = true
 	}
+	return t.checkRequestReasons()
+}
+
+// checkRequestReasons checks the reasons the type declares (ADR 0034, item
+// 1).
+func (t *Type[D]) checkRequestReasons() error {
+	codes := map[string]bool{}
+	for _, r := range t.RequestReasons {
+		switch {
+		case !validReasonCode(r.Code):
+			return t.invalid("request reason code %q is not [a-z0-9_]{1,%d} (ADR 0034)", r.Code, MaxReasonCode)
+		case codes[r.Code]:
+			return t.invalid("declares request reason %q twice", r.Code)
+		case r.Description == "" || len(r.Description) > MaxReasonDescription || !utf8.ValidString(r.Description) ||
+			strings.ContainsFunc(r.Description, unicode.IsControl):
+			return t.invalid("request reason %q needs a description of 1 to %d bytes of UTF-8 without control characters", r.Code, MaxReasonDescription)
+		}
+		codes[r.Code] = true
+	}
 	return nil
+}
+
+// validReasonCode reports whether c is [a-z0-9_]{1,MaxReasonCode}.
+func validReasonCode(c string) bool {
+	if c == "" || len(c) > MaxReasonCode {
+		return false
+	}
+	for i := 0; i < len(c); i++ {
+		if b := c[i]; (b < 'a' || b > 'z') && (b < '0' || b > '9') && b != '_' {
+			return false
+		}
+	}
+	return true
 }
 
 // checkTools checks that a tool name names one tool across the type's

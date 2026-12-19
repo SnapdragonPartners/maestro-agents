@@ -999,7 +999,7 @@ func TestWatchBacksOffAFailingCancellation(t *testing.T) {
 	<-done
 }
 
-// badCauseStore returns a cancel request with a cause outside the three
+// badCauseStore returns a cancel request with a cause outside the four
 // from every heartbeat, as a broken host store would.
 type badCauseStore struct{ store.Store }
 
@@ -1009,7 +1009,7 @@ func (b badCauseStore) Heartbeat(ctx context.Context, f store.Fence, lease time.
 }
 
 // TestHeartbeatUnknownCancelCause: a request whose cause is not one of
-// the three is the store breaking its contract: the heartbeat logs it as
+// the four is the store breaking its contract: the heartbeat logs it as
 // an error and neither cancels the activation nor stops renewing (buggrit
 // on PR #42; ADR 0024 item 6, as built).
 func TestHeartbeatUnknownCancelCause(t *testing.T) {

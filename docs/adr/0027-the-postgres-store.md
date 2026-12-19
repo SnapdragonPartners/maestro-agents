@@ -1,6 +1,6 @@
 # 0027. The Postgres store
 
-- **Status:** Proposed; amended by ADR-0028
+- **Status:** Proposed; amended by ADR-0028, ADR-0034
 - **Date:** 2026-11-28
 
 ## Context

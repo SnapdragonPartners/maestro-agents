@@ -1,6 +1,6 @@
 # 0030. Requests, responses and display blocks
 
-- **Status:** Proposed
+- **Status:** Proposed; amended by ADR-0034
 - **Date:** 2026-12-01
 
 ## Context

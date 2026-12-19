@@ -1,6 +1,6 @@
 # 0032. The app host and bundles
 
-- **Status:** Proposed
+- **Status:** Proposed; amended by ADR-0034
 - **Date:** 2026-12-08
 
 ## Context

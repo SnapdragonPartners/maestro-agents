@@ -71,6 +71,9 @@ const (
 	// ReasonUnauthorized: cancelled; the run's principal no longer holds
 	// the authority the run started under (ADR 0024, item 6).
 	ReasonUnauthorized = "unauthorized"
+	// ReasonExpired: cancelled; the run was cancelled because a request's
+	// deadline passed (ADR 0034, item 7).
+	ReasonExpired = "expired"
 )
 
 // Cancellation causes. A host cancels an activation with
@@ -81,11 +84,13 @@ var (
 	ErrSuperseded   = errors.New("agent: run superseded")
 	ErrOperator     = errors.New("agent: run cancelled by an operator")
 	ErrUnauthorized = errors.New("agent: run's principal lost its authority")
+	ErrExpired      = errors.New("agent: run cancelled because a request expired")
 )
 
 // CancelCause returns the cancellation cause for a cancel request's cause
-// (ADR 0024, item 6): ErrOperator, ErrSuperseded or ErrUnauthorized, or
-// nil for a cause that is not one of the three. A host whose heartbeat
+// (ADR 0024, item 6; ADR 0034, item 7): ErrOperator, ErrSuperseded,
+// ErrUnauthorized or ErrExpired, or nil for a cause that is not one of the
+// four. A host whose heartbeat
 // returns a cancel request cancels the activation with it.
 func CancelCause(c store.CancelCause) error {
 	switch c {
@@ -95,6 +100,8 @@ func CancelCause(c store.CancelCause) error {
 		return ErrSuperseded
 	case store.CancelUnauthorized:
 		return ErrUnauthorized
+	case store.CancelExpired:
+		return ErrExpired
 	}
 	return nil
 }
