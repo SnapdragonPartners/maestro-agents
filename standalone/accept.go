@@ -59,7 +59,12 @@ func (h *host) accept(ctx context.Context, a Answer) (Accepted, error) {
 		return Accepted{}, h.closedRun(&st.Run)
 	}
 	if !h.submitted[req.Handler] {
-		return Accepted{}, fmt.Errorf("%w: request %q's handler %q is not one the program submits", ErrInvalid, req.ID, req.Handler)
+		err = fmt.Errorf("%w: request %q's handler %q is not one the program submits", ErrInvalid, req.ID, req.Handler)
+		if st.Disposition == agent.RequestPending {
+			// A closure made since the look is still the answer.
+			err = h.closedInstead(ctx, &req, err)
+		}
+		return Accepted{}, err
 	}
 	if st.Disposition != agent.RequestPending {
 		// What the look found decides: the answer's run, whose existence

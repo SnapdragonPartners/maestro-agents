@@ -62,7 +62,17 @@ func (h *host) respond(ctx context.Context, a Answer) (Report, error) {
 		return h.reportClosedRun(ctx, &st.Run)
 	}
 	if !h.submitted[req.Handler] {
+		if st.Disposition == agent.RequestPending {
+			// A closure made since the look is still the answer.
+			if crep, ok, cerr := h.closedReport(context.WithoutCancel(ctx), &req); ok {
+				return crep, cerr
+			}
+		}
 		return Report{}, fmt.Errorf("%w: request %q's handler %q is not one the program submits", ErrInvalid, req.ID, req.Handler)
+	}
+	if st.Disposition == agent.RequestTaken {
+		// What the look found decides: another type's run has the ID.
+		return Report{}, fmt.Errorf("%w: trigger %q already has run %s of agent type %q", ErrInvalid, req.ID, st.Run.ID, st.Run.AgentType)
 	}
 	if st.Disposition == agent.RequestAnswered && st.Run.Status.Terminal() {
 		// What the look found decides: the answer's run, ended. One still
