@@ -35,7 +35,9 @@ type Answer struct {
 //
 // A request is answered once: if its handler's run already exists, no
 // run is made and the report is that run's (Activated false), whatever the
-// answer. A request closed without an answer (ADR 0034, item 14) is
+// answer, while the program still submits the handler; the handler is
+// checked first (ADR 0030, item 14), so one no longer submitted is
+// ErrInvalid even then. A request closed without an answer (ADR 0034, item 14) is
 // ErrRequestClosed with its closure's report, whether the closure came
 // first or won the race to the request's run: nothing is made or
 // activated. When Respond's first look found the request open and the

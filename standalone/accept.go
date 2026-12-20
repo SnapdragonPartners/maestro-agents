@@ -33,7 +33,8 @@ type Accepted struct {
 // that a request of a run the workspace does not serve is ErrNoRequest;
 // an instance in use or with an unfinished run is ErrBusy at once, and the
 // request stays open. A request already answered returns the run that
-// answered it, also while that run is executing. A request closed without
+// answered it, also while that run is executing, while the program still
+// submits its handler (else ErrInvalid, as for Respond). A request closed without
 // an answer (ADR 0034, item 14) is ErrRequestClosed, whether its closure
 // came first or won the race to the request's run, never an Accepted
 // answer; so is any other exit after a first look that found the request
