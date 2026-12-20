@@ -708,9 +708,12 @@ for an instance with an unfinished run, `ErrRequestClosed` with the
 closure's report for a request closed without an answer (below), and
 otherwise the handler run's report (`activated` false when the request
 was already answered). A closure made while the answer was on its way,
-whatever it met (the busy instance, the race to the run), is
-`ErrRequestClosed` too, never `ErrBusy`: the host reads the request's
-trigger again before telling anyone to retry.
+whatever it met (the busy instance, the race to the run, a handler no
+longer submitted), is `ErrRequestClosed` too, never `ErrBusy` or
+`ErrInvalid`: the host reads the request's trigger again before telling
+anyone to retry or that the request cannot be answered: for a handler
+no longer submitted, `ErrInvalid` comes only once that reread has found
+no closure.
 `Submission.TriggerID` gives any submission that identity.
 
 **Finding open requests.** A run's status lists its own, and an

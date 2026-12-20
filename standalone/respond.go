@@ -38,11 +38,16 @@ type Answer struct {
 // answer. A request closed without an answer (ADR 0034, item 14) is
 // ErrRequestClosed with its closure's report, whether the closure came
 // first or won the race to the request's run: nothing is made or
-// activated. ErrBusy reports an instance with an unfinished run: the
-// request stays open, and the responder tries again. ErrNoRequest reports
-// an ID that names no request; ErrInvalid wraps agent.ErrInvalidResponse
-// for an answer the schema refuses, or reports a request whose handler
-// the program does not submit.
+// activated. A closure made after Respond's first look is ErrRequestClosed
+// too, whatever exit the answer took meanwhile (ErrBusy, a lost race to
+// the run, an outcome the store could not say, or a handler no longer
+// submitted): the trigger is read again first. ErrBusy reports an
+// instance with an unfinished run: the request stays open, and the
+// responder tries again. ErrNoRequest reports an ID that names no
+// request; ErrInvalid wraps agent.ErrInvalidResponse for an answer the
+// schema refuses, or reports a request whose handler the program does not
+// submit (unless a closure was made since the first look, as above) or
+// whose ID another type's run took.
 func (h *Host) Respond(ctx context.Context, a Answer) (Report, error) {
 	return h.h.respond(ctx, a)
 }
