@@ -49,9 +49,10 @@ and bundles and the multi-agent app host in process (`bundle`,
 pages, `/api/` routes and bundle renderers (#32 PR B2), and stopping a
 run from its page (ADR 0032 item 23), and model errors kept out of
 records as text (ADR 0033, #65), and request reasons and deadlines
-with the `expired` cause (ADR 0034 PR 1, #34; closing requests and
-ending runs without an activation, #63, follow in PR 2, released
-together). After them, the external contract's remaining gaps are
+with the `expired` cause (ADR 0034 PR 1, #34), and closing requests
+and ending runs without an activation in `agent` (ADR 0034 items 8 to
+12, #63, PR 2a; the standalone and app hosts' handling of a closed
+request follows in PR 2b, released together). After them, the external contract's remaining gaps are
 schedule triggers (#33), the in-run pause (#71) and
 holding a tool call for approval (TOOL-4, the policy's `pending`
 verdict). Pluggable execution environments are #56, and a small example
@@ -572,9 +573,22 @@ Load-bearing decisions so far:
   are reserved (`agent.ReservedPrefix`); an expiry or an admin's
   cancel is a closure, a run of the reserved type
   `maestro-agents.request-closed` for the request's ID with its cause
-  in its payload, ended without an activation by `EndCancelled` (PR
-  2); the upgrade gate is migrate, then store servers, workers and
-  agent modules, then enable; once enabled, roll forward only
+  in its payload (`agent.ClosureType`, `RequestClosure`,
+  `NewClosureRun`, `IsClosure`), made by `agent.CloseRequest` /
+  `ExpireRequest` (checks the cause, then the request open through its
+  asking run's status, `agent.StatusReader` when the store computes
+  it, rereading the trigger before refusing; `Closed.Pending` once the
+  closure exists but is not ended) and ended by `agent.EndCancelled`
+  (no registry: claims with `EndLease`, rereads under the claim, folds
+  the checkpoint envelope and tail with `foldTail`, commits
+  activation_started and the outcome, no run_started;
+  `ErrNoCancelRequest`; `Ended.Pending`; telemetry only through
+  `EndOptions.Sink`); `UnfinishedClosures`/`UnfinishedClosuresAll`
+  sweep; `agent.RequestState` classifies open, answered, closed or
+  taken; the wire `Call` carries `AgentType` and `TriggerKind` for
+  `CreateRun`; `storetest` runs the closure cases over every store;
+  the upgrade gate is migrate, then store servers, workers and agent
+  modules, then enable; once enabled, roll forward only
 
 ### Related repositories
 

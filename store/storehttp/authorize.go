@@ -81,6 +81,11 @@ type Call struct {
 	// Owner is the owner a Claim asks for, so a host can bind an owner
 	// identity to a credential.
 	Owner string
+	// AgentType and TriggerKind are a CreateRun's run's, so a host can
+	// refuse a closure run (agent.ClosureType) to a credential that may
+	// not cancel on the instance (ADR 0034, item 8).
+	AgentType   string
+	TriggerKind string
 	// Namespaces are the namespaces the call reads or writes: the one of
 	// Object or ListObjects, and every namespace a commit's operations
 	// touch, each once, in first-use order.
