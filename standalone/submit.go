@@ -158,7 +158,7 @@ func (h *host) existingRun(ctx context.Context, s *Submission) (Report, bool, er
 		return Report{}, false, nil
 	}
 	h.requests.answered(s.Instance, s.TriggerID)
-	if err = closureFor(&run, s.TriggerID); err != nil {
+	if err = h.closureFor(&run, s.TriggerID); err != nil {
 		// A request closed without an answer (ADR 0034, item 14).
 		return Report{}, false, err
 	}
@@ -193,7 +193,7 @@ func (h *host) drain(ctx context.Context, instance, trigger string) error {
 	case !ok:
 		return nil
 	}
-	if err = closureFor(&run, trigger); err != nil {
+	if err = h.closureFor(&run, trigger); err != nil {
 		h.requests.answered(instance, trigger)
 		return err
 	}

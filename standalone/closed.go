@@ -34,6 +34,11 @@ func (h *host) requestRun(ctx context.Context, req *agent.Request) (agent.Reques
 // caller that met the closure reports it from this, never from another
 // read that may fail (ADR 0034, item 14).
 type requestClosed struct {
+	// by is the host that met the closure in its own store: one met
+	// anywhere else (another host's error, passed along as a context's
+	// cancellation cause, may name the same request and instance) is no
+	// evidence here.
+	by      *host
 	request string
 	run     store.Run
 }
@@ -44,20 +49,21 @@ func (e *requestClosed) Error() string {
 
 func (e *requestClosed) Unwrap() error { return ErrRequestClosed }
 
-// closedRun is ErrRequestClosed for a closure's run, the request its
-// trigger ID.
-func closedRun(run *store.Run) error {
-	return &requestClosed{run: *run, request: run.TriggerID}
+// closedRun is ErrRequestClosed for a closure's run this host read, the
+// request its trigger ID.
+func (h *host) closedRun(run *store.Run) error {
+	return &requestClosed{by: h, run: *run, request: run.TriggerID}
 }
 
-// closureFor is ErrRequestClosed when run is the closure of the request
-// whose trigger ID is trigger, on the run's instance; nil otherwise.
-func closureFor(run *store.Run, trigger string) error {
+// closureFor is ErrRequestClosed when run, read by this host, is the
+// closure of the request whose trigger ID is trigger, on the run's
+// instance; nil otherwise.
+func (h *host) closureFor(run *store.Run, trigger string) error {
 	if trigger == "" || run.TriggerID != trigger {
 		return nil
 	}
 	if _, ok := agent.IsClosure(run); ok {
-		return closedRun(run)
+		return h.closedRun(run)
 	}
 	return nil
 }
@@ -70,7 +76,7 @@ func (h *host) closure(ctx context.Context, req *agent.Request) error {
 	case err != nil:
 		return err
 	case st.Disposition == agent.RequestClosed:
-		return closedRun(&st.Run)
+		return h.closedRun(&st.Run)
 	}
 	return nil
 }
@@ -81,7 +87,7 @@ func (h *host) closure(ctx context.Context, req *agent.Request) error {
 // the outcome is unknown, for a request already closed. Otherwise, and if
 // the read fails, it is the answer's own error.
 func (h *host) closedInstead(ctx context.Context, req *agent.Request, err error) error {
-	rc, err := ownClosure(req, err)
+	rc, err := h.ownClosure(req, err)
 	if rc != nil {
 		return err
 	}
@@ -100,19 +106,20 @@ func (h *host) closedReport(ctx context.Context, req *agent.Request) (rep Report
 	if err != nil || st.Disposition != agent.RequestClosed {
 		return Report{}, false, err
 	}
-	return h.reportClosed(ctx, req, closedRun(&st.Run))
+	return h.reportClosed(ctx, req, h.closedRun(&st.Run))
 }
 
-// ownClosure sorts an answer's error by the closure it carries: one of
-// req is returned with the error; one of another request (a closure's
-// error passed along as a context's cancellation cause) never classes
-// this answer, so the error loses that class, keeping its text.
-func ownClosure(req *agent.Request, err error) (*requestClosed, error) {
+// ownClosure sorts an answer's error by the closure it carries: one this
+// host read for req is returned with the error; any other (another
+// request's, or another host's, passed along as a context's cancellation
+// cause) never classes this answer, so the error loses that class,
+// keeping its text, and the caller's own reread decides.
+func (h *host) ownClosure(req *agent.Request, err error) (*requestClosed, error) {
 	var rc *requestClosed
 	switch {
 	case !errors.As(err, &rc):
 		return nil, err
-	case rc.request == req.ID && rc.run.Instance == req.Instance:
+	case rc.by == h && rc.request == req.ID && rc.run.Instance == req.Instance:
 		return rc, err
 	}
 	return nil, fmt.Errorf("standalone: answer to request %q stopped: %s", req.ID, err.Error()) //nolint:err113 // its cause belongs to another request
@@ -122,7 +129,7 @@ func ownClosure(req *agent.Request, err error) (*requestClosed, error) {
 // error; ok is false when it carries none, and err is then the error,
 // without another request's closure's class.
 func (h *host) reportClosed(ctx context.Context, req *agent.Request, err error) (rep Report, ok bool, _ error) {
-	rc, err := ownClosure(req, err)
+	rc, err := h.ownClosure(req, err)
 	if rc == nil {
 		return Report{}, false, err
 	}

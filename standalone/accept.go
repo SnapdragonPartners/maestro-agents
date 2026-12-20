@@ -90,7 +90,7 @@ func (h *host) acceptOpen(ctx context.Context, req *agent.Request, a *Answer) (A
 	} else if ok {
 		// The request's own pending closure is no busy instance (ADR
 		// 0034, item 14).
-		if cerr := closureFor(&active, req.ID); cerr != nil {
+		if cerr := h.closureFor(&active, req.ID); cerr != nil {
 			h.requests.answered(req.Instance, req.ID)
 			return Accepted{}, cerr
 		}
@@ -160,7 +160,7 @@ func (h *host) acceptedRun(ctx context.Context, req *agent.Request) (Accepted, b
 // type's run under the request's ID, which Submit can make, is ErrInvalid.
 func (h *host) accepted(req *agent.Request, run *store.Run) (Accepted, error) {
 	if _, ok := agent.IsClosure(run); ok {
-		return Accepted{}, closedRun(run)
+		return Accepted{}, h.closedRun(run)
 	}
 	if run.AgentType == agent.ClosureType || run.AgentType != req.Handler {
 		return Accepted{}, fmt.Errorf("%w: request %q's trigger has run %s of agent type %q", ErrInvalid, req.ID, run.ID, run.AgentType)

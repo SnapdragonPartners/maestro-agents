@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"strconv"
 	"testing"
 	"time"
 
@@ -313,6 +315,13 @@ func TestOpenRequestsRefill(t *testing.T) {
 	if err != nil || len(page.Requests) != 2 || page.More || page.Next != "a.r5.1.0" {
 		t.Fatalf("unbounded = %+v, %v", page, err)
 	}
+	// A limit whose bound would overflow checks them all.
+	for _, limit := range []int{math.MaxInt, math.MaxInt/maxChecked + 1, 1 << (strconv.IntSize - 2)} {
+		page, err = ws.OpenRequests(ctx, "", limit)
+		if err != nil || len(page.Requests) != 2 || page.More || page.Next != "a.r5.1.0" {
+			t.Fatalf("limit %d = %+v, %v", limit, page, err)
+		}
+	}
 }
 
 // A closure an error carries classes only the answer to its own request:
@@ -325,7 +334,7 @@ func TestForeignClosureIsNotThisRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 	other := store.Run{ID: "closure-x", Instance: req.Instance, TriggerID: "elsewhere.1.0"}
-	carried := fmt.Errorf("waiting for instance: %w", closedRun(&other))
+	carried := fmt.Errorf("waiting for instance: %w", h.h.closedRun(&other))
 	rep, ok, rerr := h.h.reportClosed(context.Background(), &req, carried)
 	if ok || rep.Run != "" || errors.Is(rerr, ErrRequestClosed) || rerr == nil {
 		t.Fatalf("reportClosed = %+v, %v, %v; want no closure and an unclassed error", rep, ok, rerr)
@@ -333,7 +342,17 @@ func TestForeignClosureIsNotThisRequests(t *testing.T) {
 	if cerr := h.h.closedInstead(context.Background(), &req, carried); errors.Is(cerr, ErrRequestClosed) {
 		t.Fatalf("closedInstead = %v; want no closure", cerr)
 	}
-	own := closedRun(&store.Run{ID: "closure-y", Instance: req.Instance, TriggerID: req.ID})
+	// Another host's closure of the same request and instance, as another
+	// workspace over identical files would name it, is no evidence here.
+	h2, _, _ := askedRequest(t)
+	twin := h2.h.closedRun(&store.Run{ID: "closure-z", Instance: req.Instance, TriggerID: req.ID})
+	if _, ok, rerr = h.h.reportClosed(context.Background(), &req, twin); ok || errors.Is(rerr, ErrRequestClosed) {
+		t.Fatalf("another host's closure = %v, %v; want none", ok, rerr)
+	}
+	if cerr := h.h.closedInstead(context.Background(), &req, twin); errors.Is(cerr, ErrRequestClosed) {
+		t.Fatalf("closedInstead with another host's closure = %v; want the request still open", cerr)
+	}
+	own := h.h.closedRun(&store.Run{ID: "closure-y", Instance: req.Instance, TriggerID: req.ID})
 	if _, ok, rerr = h.h.reportClosed(context.Background(), &req, own); !ok || !errors.Is(rerr, ErrRequestClosed) {
 		t.Fatalf("its own closure = %v, %v", ok, rerr)
 	}

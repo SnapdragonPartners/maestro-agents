@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -338,8 +339,12 @@ func (ws *Workspace) OpenRequests(ctx context.Context, after string, limit int) 
 		all = all[i:]
 	}
 	page.Requests = []OpenRequest{}
+	bound := math.MaxInt // a limit too large to multiply checks them all
+	if limit > 0 && limit <= math.MaxInt/maxChecked {
+		bound = maxChecked * limit
+	}
 	for i := range all {
-		if limit > 0 && (len(page.Requests) == limit || i == maxChecked*limit) {
+		if limit > 0 && (len(page.Requests) == limit || i == bound) {
 			page.More = true
 			break
 		}
