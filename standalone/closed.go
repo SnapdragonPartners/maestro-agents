@@ -106,7 +106,18 @@ func (h *host) closedReport(ctx context.Context, req *agent.Request) (rep Report
 	if err != nil || st.Disposition != agent.RequestClosed {
 		return Report{}, false, err
 	}
-	return h.reportClosed(ctx, req, h.closedRun(&st.Run))
+	rep, err = h.reportClosedRun(ctx, &st.Run)
+	return rep, true, err
+}
+
+// reportClosedRun is Respond's report of a closure this host read, with
+// ErrRequestClosed.
+func (h *host) reportClosedRun(ctx context.Context, run *store.Run) (Report, error) {
+	rep := Report{Run: run.ID, Status: run.Status, Reason: run.Reason}
+	if run.Status.Terminal() {
+		h.recordedOutcome(context.WithoutCancel(ctx), &rep)
+	}
+	return rep, h.closedRun(run)
 }
 
 // ownClosure sorts an answer's error by the closure it carries: one this
@@ -117,11 +128,13 @@ func (h *host) closedReport(ctx context.Context, req *agent.Request) (rep Report
 func (h *host) ownClosure(req *agent.Request, err error) (*requestClosed, error) {
 	var rc *requestClosed
 	switch {
-	case !errors.As(err, &rc):
-		return nil, err
-	case rc.by == h && rc.request == req.ID && rc.run.Instance == req.Instance:
+	case errors.As(err, &rc) && rc.by == h && rc.request == req.ID && rc.run.Instance == req.Instance:
 		return rc, err
+	case !errors.Is(err, ErrRequestClosed):
+		return nil, err
 	}
+	// Closed with no evidence of this host's for req: a bare or wrapped
+	// sentinel, or another's closure.
 	return nil, fmt.Errorf("standalone: answer to request %q stopped: %s", req.ID, err.Error()) //nolint:err113 // its cause belongs to another request
 }
 
@@ -133,9 +146,6 @@ func (h *host) reportClosed(ctx context.Context, req *agent.Request, err error) 
 	if rc == nil {
 		return Report{}, false, err
 	}
-	rep = Report{Run: rc.run.ID, Status: rc.run.Status, Reason: rc.run.Reason}
-	if rc.run.Status.Terminal() {
-		h.recordedOutcome(context.WithoutCancel(ctx), &rep)
-	}
+	rep, err = h.reportClosedRun(ctx, &rc.run)
 	return rep, true, err
 }

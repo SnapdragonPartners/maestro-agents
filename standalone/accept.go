@@ -51,11 +51,20 @@ func (h *host) accept(ctx context.Context, a Answer) (Accepted, error) {
 	}
 	// A closure is looked for before the handler is: a closed request
 	// whose handler was since removed is closed, not unanswerable.
-	if err = h.closure(ctx, &req); err != nil {
+	st, err := h.requestRun(ctx, &req)
+	if err != nil {
 		return Accepted{}, err
+	}
+	if st.Disposition == agent.RequestClosed {
+		return Accepted{}, h.closedRun(&st.Run)
 	}
 	if !h.submitted[req.Handler] {
 		return Accepted{}, fmt.Errorf("%w: request %q's handler %q is not one the program submits", ErrInvalid, req.ID, req.Handler)
+	}
+	if st.Disposition != agent.RequestPending {
+		// What the look found decides: the answer's run, whose existence
+		// is the acceptance, or another type's.
+		return h.accepted(&req, &st.Run)
 	}
 	acc, err := h.acceptOpen(ctx, &req, &a)
 	if err != nil {

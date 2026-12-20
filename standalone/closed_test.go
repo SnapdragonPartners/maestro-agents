@@ -357,3 +357,52 @@ func TestForeignClosureIsNotThisRequests(t *testing.T) {
 		t.Fatalf("its own closure = %v, %v", ok, rerr)
 	}
 }
+
+// A repeated answer is decided by the first look at the request's run: no
+// later read that fails can lose a confirmed answer (ADR 0032 item 19,
+// ADR 0034 item 14).
+func TestRepeatAnswerUsesTheFirstLook(t *testing.T) {
+	ctx := context.Background()
+	h, _, id := askedRequest(t)
+	first, err := h.Respond(ctx, Answer{Request: id, Value: json.RawMessage(`{"ok":true}`)})
+	if err != nil || first.Status != store.StatusSucceeded {
+		t.Fatalf("Respond = %+v, %v", first, err)
+	}
+	// Every lookup by trigger after the first fails.
+	h.h.st = &raceStore{Store: h.h.st, method: "RunByTrigger", n: 1, fire: func() {}, blind: true}
+	again, err := h.Respond(ctx, Answer{Request: id, Value: json.RawMessage(`{"ok":true}`)})
+	if err != nil || again.Run != first.Run || again.Activated || again.Status != store.StatusSucceeded {
+		t.Fatalf("a repeat = %+v, %v; want the first answer's run", again, err)
+	}
+
+	p := wsProgram(newWSAgent())
+	dir, ids := askedWS(t, p, "a/Inbox/1.txt")
+	ws := openWS(t, p, dir)
+	acc, err := ws.Accept(ctx, Answer{Request: ids[0], Value: yes})
+	if err != nil || !acc.Created {
+		t.Fatalf("Accept = %+v, %v", acc, err)
+	}
+	ws.h.st = &raceStore{Store: ws.h.st, method: "RunByTrigger", n: 1, fire: func() {}, blind: true}
+	if rep, rerr := ws.Accept(ctx, Answer{Request: ids[0], Value: yes}); rerr != nil || rep.Run != acc.Run || rep.Created {
+		t.Fatalf("a repeat = %+v, %v; want the first answer's run", rep, rerr)
+	}
+}
+
+// The closed class alone, a bare or wrapped sentinel passed along as a
+// cancellation cause, is no evidence: the local reread decides (ADR 0034,
+// item 14).
+func TestClosedSentinelIsNoEvidence(t *testing.T) {
+	h, _, id := askedRequest(t)
+	req, err := agent.FindRequest(context.Background(), h.h.st, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, carried := range []error{ErrRequestClosed, fmt.Errorf("waiting for instance: %w", ErrRequestClosed)} {
+		if _, ok, rerr := h.h.reportClosed(context.Background(), &req, carried); ok || errors.Is(rerr, ErrRequestClosed) {
+			t.Fatalf("reportClosed(%v) = %v, %v; want no closure", carried, ok, rerr)
+		}
+		if cerr := h.h.closedInstead(context.Background(), &req, carried); errors.Is(cerr, ErrRequestClosed) {
+			t.Fatalf("closedInstead(%v) = %v; want the request still open", carried, cerr)
+		}
+	}
+}

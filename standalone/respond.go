@@ -54,11 +54,22 @@ func (h *host) respond(ctx context.Context, a Answer) (Report, error) {
 	}
 	// A closure is looked for before the handler is: a closed request
 	// whose handler was since removed is closed, not unanswerable.
-	if rep, ok, cerr := h.closedReport(ctx, &req); cerr != nil || ok {
-		return rep, cerr
+	st, err := h.requestRun(ctx, &req)
+	if err != nil {
+		return Report{}, err
+	}
+	if st.Disposition == agent.RequestClosed {
+		return h.reportClosedRun(ctx, &st.Run)
 	}
 	if !h.submitted[req.Handler] {
 		return Report{}, fmt.Errorf("%w: request %q's handler %q is not one the program submits", ErrInvalid, req.ID, req.Handler)
+	}
+	if st.Disposition == agent.RequestAnswered && st.Run.Status.Terminal() {
+		// What the look found decides: the answer's run, ended. One still
+		// unfinished is finished first, below, as before.
+		rep := Report{Run: st.Run.ID, Status: st.Run.Status, Reason: st.Run.Reason}
+		h.recordedOutcome(context.WithoutCancel(ctx), &rep)
+		return rep, nil
 	}
 	rep, err := h.respondOpen(ctx, &req, &a)
 	if err != nil {
