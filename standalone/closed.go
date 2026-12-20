@@ -81,7 +81,8 @@ func (h *host) closure(ctx context.Context, req *agent.Request) error {
 // the outcome is unknown, for a request already closed. Otherwise, and if
 // the read fails, it is the answer's own error.
 func (h *host) closedInstead(ctx context.Context, req *agent.Request, err error) error {
-	if errors.Is(err, ErrRequestClosed) {
+	rc, err := ownClosure(req, err)
+	if rc != nil {
 		return err
 	}
 	if cerr := h.closure(context.WithoutCancel(ctx), req); errors.Is(cerr, ErrRequestClosed) {
@@ -99,15 +100,31 @@ func (h *host) closedReport(ctx context.Context, req *agent.Request) (rep Report
 	if err != nil || st.Disposition != agent.RequestClosed {
 		return Report{}, false, err
 	}
-	return h.reportClosed(ctx, closedRun(&st.Run))
+	return h.reportClosed(ctx, req, closedRun(&st.Run))
 }
 
-// reportClosed is the report of the closure an error found, with the
-// error; ok is false when err found none.
-func (h *host) reportClosed(ctx context.Context, err error) (rep Report, ok bool, _ error) {
+// ownClosure sorts an answer's error by the closure it carries: one of
+// req is returned with the error; one of another request (a closure's
+// error passed along as a context's cancellation cause) never classes
+// this answer, so the error loses that class, keeping its text.
+func ownClosure(req *agent.Request, err error) (*requestClosed, error) {
 	var rc *requestClosed
-	if !errors.As(err, &rc) {
-		return Report{}, false, nil
+	switch {
+	case !errors.As(err, &rc):
+		return nil, err
+	case rc.request == req.ID && rc.run.Instance == req.Instance:
+		return rc, err
+	}
+	return nil, fmt.Errorf("standalone: answer to request %q stopped: %s", req.ID, err.Error()) //nolint:err113 // its cause belongs to another request
+}
+
+// reportClosed is the report of req's closure an error carries, with the
+// error; ok is false when it carries none, and err is then the error,
+// without another request's closure's class.
+func (h *host) reportClosed(ctx context.Context, req *agent.Request, err error) (rep Report, ok bool, _ error) {
+	rc, err := ownClosure(req, err)
+	if rc == nil {
+		return Report{}, false, err
 	}
 	rep = Report{Run: rc.run.ID, Status: rc.run.Status, Reason: rc.run.Reason}
 	if rc.run.Status.Terminal() {

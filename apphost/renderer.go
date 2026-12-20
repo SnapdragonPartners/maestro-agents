@@ -119,6 +119,10 @@ func (s *server) respondFor(r *http.Request, of *renderer, ws *standalone.Worksp
 	if !slices.ContainsFunc(of.agents, func(c bundle.ConfiguredAgent) bool { return c.Name == req.Agent }) {
 		return "", bundle.ErrNoRequest
 	}
+	if req.ClosedBy != "" {
+		// Known closed: no other read decides it (ADR 0034, item 14).
+		return "", fmt.Errorf("%w: closed by run %s", bundle.ErrRequestClosed, req.ClosedBy)
+	}
 	acc, err := s.h.answer(r.Context(), rd.sess, standalone.Answer{Request: a.Request, Operator: a.Operator, Value: a.Value})
 	if err != nil {
 		return "", s.forRenderer(err)

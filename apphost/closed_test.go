@@ -10,6 +10,7 @@ import (
 
 	"github.com/SnapdragonPartners/maestro-agents/agent"
 	"github.com/SnapdragonPartners/maestro-agents/bundle"
+	"github.com/SnapdragonPartners/maestro-agents/standalone"
 	"github.com/SnapdragonPartners/maestro-agents/store"
 )
 
@@ -64,6 +65,12 @@ func TestClosedRequest(t *testing.T) {
 		if !errors.Is(rerr, bundle.ErrRequestClosed) {
 			t.Fatalf("the renderer's answer %.40s = %v, want bundle.ErrRequestClosed", a.Value, rerr)
 		}
+	}
+	// The fallback's read outlives the answer's context.
+	gone, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := l.s.h.answer(gone, l.s.sessions.m[l.c.Value], standalone.Answer{Request: req.ID, Value: []byte(`"x"`)}); !errors.Is(err, standalone.ErrRequestClosed) {
+		t.Fatalf("a nameless answer, its context ended = %v", err)
 	}
 	w = ask(l.s, "POST", "/api/requests/"+req.ID+"/response", `{"value":"x"}`, header("Content-Type", "application/json"),
 		cookie(l.c), header("X-Csrf-Token", l.csrf))

@@ -46,7 +46,7 @@ func (h *process) answer(ctx context.Context, sess *session, a standalone.Answer
 		// No one is asked to fix an answer that could never be taken: a
 		// closed request says so first (ADR 0034, item 14).
 		if ws := h.ws.Load(); ws != nil {
-			if req, rerr := ws.Request(ctx, a.Request); rerr == nil && req.ClosedBy != "" {
+			if req, rerr := ws.Request(context.WithoutCancel(ctx), a.Request); rerr == nil && req.ClosedBy != "" {
 				return standalone.Accepted{}, fmt.Errorf("%w: request %q, by run %s", standalone.ErrRequestClosed, a.Request, req.ClosedBy)
 			}
 		}

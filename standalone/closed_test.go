@@ -59,6 +59,15 @@ type raceStore struct {
 	n      int
 	fired  bool
 	blind  bool
+	// unremovable fails every RemoveTrigger once fire has run.
+	unremovable bool
+}
+
+func (s *raceStore) RemoveTrigger(ctx context.Context, instance, id string) error {
+	if s.fired && s.unremovable {
+		return store.ErrUnusable
+	}
+	return s.Store.RemoveTrigger(ctx, instance, id) //nolint:wrapcheck // the fake's
 }
 
 func (s *raceStore) at(method string) {
@@ -149,7 +158,9 @@ func TestRespondClosureWins(t *testing.T) {
 			ctx := context.Background()
 			h, a, id := askedRequest(t)
 			var closure store.Run
-			rs := &raceStore{Store: h.h.st, method: c.method, n: c.n, blind: c.blind}
+			// Blind, the trigger's cleanup fails too: what CreateRun
+			// returned still decides.
+			rs := &raceStore{Store: h.h.st, method: c.method, n: c.n, blind: c.blind, unremovable: c.blind}
 			rs.fire = func() { closure = closeUnended(t, rs.Store, id) }
 			h.h.st = rs
 			rep, err := h.Respond(ctx, Answer{Request: id, Value: json.RawMessage(`{"ok":true}`)})
@@ -165,7 +176,7 @@ func TestRespondClosureWins(t *testing.T) {
 			if len(a.responses) != 0 {
 				t.Fatalf("the handler ran: %+v", a.responses)
 			}
-			if q, qerr := rs.Store.Triggers(ctx, "asked"); qerr != nil || len(q) != 0 {
+			if q, qerr := rs.Store.Triggers(ctx, "asked"); qerr != nil || len(q) != 0 && !c.blind {
 				t.Fatalf("triggers left queued: %v %v", q, qerr)
 			}
 		})
@@ -301,5 +312,29 @@ func TestOpenRequestsRefill(t *testing.T) {
 	page, err = ws.OpenRequests(ctx, "", 0)
 	if err != nil || len(page.Requests) != 2 || page.More || page.Next != "a.r5.1.0" {
 		t.Fatalf("unbounded = %+v, %v", page, err)
+	}
+}
+
+// A closure an error carries classes only the answer to its own request:
+// another request's, passed along as a context's cancellation cause, is
+// neither reported nor kept as ErrRequestClosed (ADR 0034, item 14).
+func TestForeignClosureIsNotThisRequests(t *testing.T) {
+	h, _, id := askedRequest(t)
+	req, err := agent.FindRequest(context.Background(), h.h.st, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := store.Run{ID: "closure-x", Instance: req.Instance, TriggerID: "elsewhere.1.0"}
+	carried := fmt.Errorf("waiting for instance: %w", closedRun(&other))
+	rep, ok, rerr := h.h.reportClosed(context.Background(), &req, carried)
+	if ok || rep.Run != "" || errors.Is(rerr, ErrRequestClosed) || rerr == nil {
+		t.Fatalf("reportClosed = %+v, %v, %v; want no closure and an unclassed error", rep, ok, rerr)
+	}
+	if cerr := h.h.closedInstead(context.Background(), &req, carried); errors.Is(cerr, ErrRequestClosed) {
+		t.Fatalf("closedInstead = %v; want no closure", cerr)
+	}
+	own := closedRun(&store.Run{ID: "closure-y", Instance: req.Instance, TriggerID: req.ID})
+	if _, ok, rerr = h.h.reportClosed(context.Background(), &req, own); !ok || !errors.Is(rerr, ErrRequestClosed) {
+		t.Fatalf("its own closure = %v, %v", ok, rerr)
 	}
 }
