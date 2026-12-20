@@ -49,12 +49,16 @@ func closeUnended(t *testing.T, s store.Store, id string) store.Run {
 }
 
 // raceStore calls fire just before the nth call of one of its methods.
+// With blind set, every later lookup by trigger fails: a host must report
+// a closure it met from what it met.
 type raceStore struct {
 	store.Store
 	fire   func()
-	method string
 	calls  map[string]int
+	method string
 	n      int
+	fired  bool
+	blind  bool
 }
 
 func (s *raceStore) at(method string) {
@@ -64,11 +68,16 @@ func (s *raceStore) at(method string) {
 	s.calls[method]++
 	if method == s.method && s.calls[method] == s.n {
 		s.fire()
+		s.fired = true
 	}
 }
 
 func (s *raceStore) RunByTrigger(ctx context.Context, instance, id string) (store.Run, bool, error) {
+	after := s.fired
 	s.at("RunByTrigger")
+	if after && s.blind {
+		return store.Run{}, false, store.ErrUnusable
+	}
 	return s.Store.RunByTrigger(ctx, instance, id) //nolint:wrapcheck // the fake's
 }
 
@@ -121,21 +130,26 @@ func TestRespondClosed(t *testing.T) {
 
 // A closure made after Respond's first look, wherever it lands, is
 // ErrRequestClosed: nothing runs, the closure is not activated, and no
-// responder is told to retry (ADR 0034, item 14).
+// responder is told to retry, also when no later lookup works (ADR 0034,
+// item 14).
 func TestRespondClosureWins(t *testing.T) {
 	for _, c := range []struct {
 		method string
 		n      int
+		blind  bool
 	}{
-		{"RunByTrigger", 2},   // before the answered look: a type mismatch
-		{"ActiveRun", 1},      // before the drain: ErrBusy
-		{"EnqueueTrigger", 1}, // before the create: the closure has the ID
+		{"RunByTrigger", 2, false},   // before the answered look: a type mismatch
+		{"ActiveRun", 1, false},      // before the drain: ErrBusy
+		{"EnqueueTrigger", 1, false}, // before the create: the closure has the ID
+		{"RunByTrigger", 2, true},
+		{"ActiveRun", 1, true},
+		{"EnqueueTrigger", 1, true},
 	} {
-		t.Run(c.method, func(t *testing.T) {
+		t.Run(fmt.Sprintf("%s/blind=%v", c.method, c.blind), func(t *testing.T) {
 			ctx := context.Background()
 			h, a, id := askedRequest(t)
 			var closure store.Run
-			rs := &raceStore{Store: h.h.st, method: c.method, n: c.n}
+			rs := &raceStore{Store: h.h.st, method: c.method, n: c.n, blind: c.blind}
 			rs.fire = func() { closure = closeUnended(t, rs.Store, id) }
 			h.h.st = rs
 			rep, err := h.Respond(ctx, Answer{Request: id, Value: json.RawMessage(`{"ok":true}`)})
@@ -192,24 +206,47 @@ func TestAcceptClosed(t *testing.T) {
 	})
 }
 
+// A closed request's reason is its closure's cause's, whichever it was.
+func TestClosedReasonIsTheCause(t *testing.T) {
+	ctx := context.Background()
+	p := wsProgram(newWSAgent())
+	dir, ids := askedWS(t, p, "a/Inbox/1.txt")
+	ws := openWS(t, p, dir)
+	req, err := agent.FindRequest(ctx, ws.h.st, ids[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c, cerr := agent.CloseRequest(ctx, ws.h.st, req.Ref(), store.CancelSuperseded, closeOpts); cerr != nil || c.Pending {
+		t.Fatalf("CloseRequest = %+v, %v", c, cerr)
+	}
+	if st, serr := ws.Request(ctx, ids[0]); serr != nil || st.ClosedReason != agent.ReasonSuperseded {
+		t.Fatalf("Request = %+v, %v; want closed_reason superseded", st, serr)
+	}
+}
+
 // A closure made after Accept's first look is ErrRequestClosed, never an
-// Accepted answer (ADR 0034, item 14).
+// Accepted answer or ErrBusy, also when no later lookup works (ADR 0034,
+// item 14).
 func TestAcceptClosureWins(t *testing.T) {
 	for _, c := range []struct {
 		method string
 		n      int
+		blind  bool
 	}{
-		{"RunByTrigger", 2}, // before the look under the lock
-		{"ActiveRun", 1},    // before the busy check: ErrBusy
-		{"CreateRun", 1},    // before the create: the closure has the ID
+		{"RunByTrigger", 2, false}, // before the look under the lock
+		{"ActiveRun", 1, false},    // before the busy check: ErrBusy
+		{"CreateRun", 1, false},    // before the create: the closure has the ID
+		{"RunByTrigger", 2, true},
+		{"ActiveRun", 1, true},
+		{"CreateRun", 1, true},
 	} {
-		t.Run(c.method, func(t *testing.T) {
+		t.Run(fmt.Sprintf("%s/blind=%v", c.method, c.blind), func(t *testing.T) {
 			ctx := context.Background()
 			p := wsProgram(newWSAgent())
 			dir, ids := askedWS(t, p, "a/Inbox/1.txt") //nolint:contextcheck // a test's fixture
 			ws := openWS(t, p, dir)                    //nolint:contextcheck // a test's fixture
 			var closure store.Run
-			rs := &raceStore{Store: ws.h.st, method: c.method, n: c.n}
+			rs := &raceStore{Store: ws.h.st, method: c.method, n: c.n, blind: c.blind}
 			rs.fire = func() { closure = closeUnended(t, rs.Store, ids[0]) }
 			ws.h.st = rs
 			acc, err := ws.Accept(ctx, Answer{Request: ids[0], Value: yes})

@@ -62,8 +62,12 @@ func (h *host) respond(ctx context.Context, a Answer) (Report, error) {
 	}
 	rep, err := h.respondOpen(ctx, &req, &a)
 	if err != nil {
-		// A closure made since the look above may be why: ErrBusy, a
-		// lost race to the run, or an outcome the store could not say.
+		// A closure met on the way is reported as met; one made since the
+		// look above that nothing met may still be why: ErrBusy, a lost
+		// race to the run, or an outcome the store could not say.
+		if crep, ok, cerr := h.reportClosed(ctx, err); ok {
+			return crep, cerr
+		}
 		if crep, ok, cerr := h.closedReport(context.WithoutCancel(ctx), &req); ok {
 			return crep, cerr
 		}

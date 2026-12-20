@@ -134,6 +134,9 @@ func (h *host) makeRun(ctx context.Context, t *store.Trigger, runID, agentType s
 	if err := h.st.RemoveTrigger(ctx, t.Instance, t.ID); err != nil {
 		return store.Run{}, fmt.Errorf("remove trigger: %w", err)
 	}
+	if err := closureFor(&run, t.ID); err != nil {
+		return store.Run{}, err // a request closed without an answer (ADR 0034, item 14)
+	}
 	if run.AgentType != agentType {
 		return store.Run{}, fmt.Errorf("%w: run %s is agent type %q's, not %q's", errAnotherConfiguration, run.ID, run.AgentType, agentType)
 	}

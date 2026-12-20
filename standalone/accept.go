@@ -85,9 +85,15 @@ func (h *host) acceptOpen(ctx context.Context, req *agent.Request, a *Answer) (A
 	if acc, ok, aerr := h.acceptedRun(ctx, req); aerr != nil || ok {
 		return acc, aerr
 	}
-	if _, ok, aerr := h.st.ActiveRun(ctx, req.Instance); aerr != nil {
+	if active, ok, aerr := h.st.ActiveRun(ctx, req.Instance); aerr != nil {
 		return Accepted{}, fmt.Errorf("standalone: read instance %s: %w", req.Instance, aerr)
 	} else if ok {
+		// The request's own pending closure is no busy instance (ADR
+		// 0034, item 14).
+		if cerr := closureFor(&active, req.ID); cerr != nil {
+			h.requests.answered(req.Instance, req.ID)
+			return Accepted{}, cerr
+		}
 		return Accepted{}, fmt.Errorf("%w: %s", ErrBusy, req.Instance)
 	}
 	return h.acceptNew(context.WithoutCancel(ctx), req, payload)
@@ -154,7 +160,7 @@ func (h *host) acceptedRun(ctx context.Context, req *agent.Request) (Accepted, b
 // type's run under the request's ID, which Submit can make, is ErrInvalid.
 func (h *host) accepted(req *agent.Request, run *store.Run) (Accepted, error) {
 	if _, ok := agent.IsClosure(run); ok {
-		return Accepted{}, closedBy(req, run)
+		return Accepted{}, closedRun(run)
 	}
 	if run.AgentType == agent.ClosureType || run.AgentType != req.Handler {
 		return Accepted{}, fmt.Errorf("%w: request %q's trigger has run %s of agent type %q", ErrInvalid, req.ID, run.ID, run.AgentType)

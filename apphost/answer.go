@@ -42,14 +42,15 @@ func (h *process) answer(ctx context.Context, sess *session, a standalone.Answer
 	if a.Operator == "" {
 		a.Operator = h.srv.sessions.operator(sess)
 	}
-	switch {
-	case a.Operator == "" && sess != nil:
-		return standalone.Accepted{}, errNoOperator
-	case len(a.Operator) > maxOperator || !utf8.ValidString(a.Operator) ||
-		strings.ContainsFunc(a.Operator, func(r rune) bool { return !unicode.IsPrint(r) }):
-		return standalone.Accepted{}, errOperator
-	case len(a.Value) > maxValue:
-		return standalone.Accepted{}, errValueSize
+	if err := checkAnswer(sess, &a); err != nil {
+		// No one is asked to fix an answer that could never be taken: a
+		// closed request says so first (ADR 0034, item 14).
+		if ws := h.ws.Load(); ws != nil {
+			if req, rerr := ws.Request(ctx, a.Request); rerr == nil && req.ClosedBy != "" {
+				return standalone.Accepted{}, fmt.Errorf("%w: request %q, by run %s", standalone.ErrRequestClosed, a.Request, req.ClosedBy)
+			}
+		}
+		return standalone.Accepted{}, err
 	}
 	ws := h.admit()
 	if ws == nil {
@@ -61,6 +62,21 @@ func (h *process) answer(ctx context.Context, sess *session, a standalone.Answer
 		h.srv.sessions.setOperator(sess, a.Operator)
 	}
 	return acc, err //nolint:wrapcheck // failure maps it
+}
+
+// checkAnswer refuses what no answer may hold: no operator's name under a
+// session, one that cannot be recorded, or too large a value.
+func checkAnswer(sess *session, a *standalone.Answer) error {
+	switch {
+	case a.Operator == "" && sess != nil:
+		return errNoOperator
+	case len(a.Operator) > maxOperator || !utf8.ValidString(a.Operator) ||
+		strings.ContainsFunc(a.Operator, func(r rune) bool { return !unicode.IsPrint(r) }):
+		return errOperator
+	case len(a.Value) > maxValue:
+		return errValueSize
+	}
+	return nil
 }
 
 // cancelRun asks a run to stop, for a page or the API, admitted as an answer

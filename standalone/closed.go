@@ -30,9 +30,36 @@ func (h *host) requestRun(ctx context.Context, req *agent.Request) (agent.Reques
 	return st, nil
 }
 
-// closedBy is ErrRequestClosed for a request and its closure's run.
-func closedBy(req *agent.Request, run *store.Run) error {
-	return fmt.Errorf("%w: request %q, by run %s", ErrRequestClosed, req.ID, run.ID)
+// requestClosed is ErrRequestClosed with the closure's run, as found: a
+// caller that met the closure reports it from this, never from another
+// read that may fail (ADR 0034, item 14).
+type requestClosed struct {
+	request string
+	run     store.Run
+}
+
+func (e *requestClosed) Error() string {
+	return fmt.Sprintf("%v: request %q, by run %s", ErrRequestClosed, e.request, e.run.ID)
+}
+
+func (e *requestClosed) Unwrap() error { return ErrRequestClosed }
+
+// closedRun is ErrRequestClosed for a closure's run, the request its
+// trigger ID.
+func closedRun(run *store.Run) error {
+	return &requestClosed{run: *run, request: run.TriggerID}
+}
+
+// closureFor is ErrRequestClosed when run is the closure of the request
+// whose trigger ID is trigger, on the run's instance; nil otherwise.
+func closureFor(run *store.Run, trigger string) error {
+	if trigger == "" || run.TriggerID != trigger {
+		return nil
+	}
+	if _, ok := agent.IsClosure(run); ok {
+		return closedRun(run)
+	}
+	return nil
 }
 
 // closure is ErrRequestClosed when a closure holds the request's ID, nil
@@ -43,7 +70,7 @@ func (h *host) closure(ctx context.Context, req *agent.Request) error {
 	case err != nil:
 		return err
 	case st.Disposition == agent.RequestClosed:
-		return closedBy(req, &st.Run)
+		return closedRun(&st.Run)
 	}
 	return nil
 }
@@ -72,9 +99,19 @@ func (h *host) closedReport(ctx context.Context, req *agent.Request) (rep Report
 	if err != nil || st.Disposition != agent.RequestClosed {
 		return Report{}, false, err
 	}
-	rep = Report{Run: st.Run.ID, Status: st.Run.Status, Reason: st.Run.Reason}
-	if st.Run.Status.Terminal() {
+	return h.reportClosed(ctx, closedRun(&st.Run))
+}
+
+// reportClosed is the report of the closure an error found, with the
+// error; ok is false when err found none.
+func (h *host) reportClosed(ctx context.Context, err error) (rep Report, ok bool, _ error) {
+	var rc *requestClosed
+	if !errors.As(err, &rc) {
+		return Report{}, false, nil
+	}
+	rep = Report{Run: rc.run.ID, Status: rc.run.Status, Reason: rc.run.Reason}
+	if rc.run.Status.Terminal() {
 		h.recordedOutcome(context.WithoutCancel(ctx), &rep)
 	}
-	return rep, true, closedBy(req, &st.Run)
+	return rep, true, err
 }

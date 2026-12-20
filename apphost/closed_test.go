@@ -52,10 +52,23 @@ func TestClosedRequest(t *testing.T) {
 	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/requests/"+req.ID {
 		t.Fatalf("the form's answer = %d, %q", w.Code, w.Header().Get("Location"))
 	}
-	answer = bundle.Answer{Request: req.ID, Operator: "Ann", Value: []byte(`"x"`)}
-	l.send("POST", "/agents/asks/", "", header("X-Csrf-Token", l.csrf))
-	if !errors.Is(rerr, bundle.ErrRequestClosed) {
-		t.Fatalf("the renderer's answer = %v, want bundle.ErrRequestClosed", rerr)
+	// Closed comes first: nobody is asked for a name, or a smaller value,
+	// for an answer that could never be taken.
+	for _, a := range []bundle.Answer{
+		{Request: req.ID, Operator: "Ann", Value: []byte(`"x"`)},
+		{Request: req.ID, Value: []byte(`"x"`)},
+		{Request: req.ID, Operator: "Ann", Value: []byte(`"` + strings.Repeat("x", maxValue) + `"`)},
+	} {
+		answer, rerr = a, nil
+		l.send("POST", "/agents/asks/", "", header("X-Csrf-Token", l.csrf))
+		if !errors.Is(rerr, bundle.ErrRequestClosed) {
+			t.Fatalf("the renderer's answer %.40s = %v, want bundle.ErrRequestClosed", a.Value, rerr)
+		}
+	}
+	w = ask(l.s, "POST", "/api/requests/"+req.ID+"/response", `{"value":"x"}`, header("Content-Type", "application/json"),
+		cookie(l.c), header("X-Csrf-Token", l.csrf))
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), `"class":"request_closed"`) {
+		t.Fatalf("a session's nameless answer = %d: %s", w.Code, w.Body)
 	}
 	w = l.get("/api/requests")
 	if page := l.open(t); len(page.Requests) != 0 || !strings.Contains(w.Body.String(), `"next":`) {

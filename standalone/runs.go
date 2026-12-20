@@ -36,8 +36,10 @@ type RequestStatus struct {
 	// 0034, item 14), an expiry's or an operator's cancel; empty unless it
 	// is closed.
 	ClosedBy string `json:"closed_by,omitempty"`
-	// ClosedReason is the closure's reason (expired, operator), once it
-	// has ended; empty before, and unless it is closed.
+	// ClosedReason is the closure's reason, its cause's, once it has
+	// ended: expired for an expiry, operator for an admin's cancel, or
+	// superseded or unauthorized, the other causes CloseRequest takes;
+	// empty before, and unless it is closed.
 	ClosedReason string `json:"closed_reason,omitempty"`
 	agent.Request
 	// Answerable is false when nothing here can act on an answer: the

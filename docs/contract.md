@@ -786,7 +786,10 @@ c, err := agent.ExpireRequest(ctx, st, ref, agent.EndOptions{Owner: "run-service
 - The hosts here refuse an answer to a closed request with
   `standalone.ErrRequestClosed` (`Host.Respond`, `Workspace.Accept`),
   and read it as closed (`Workspace.Request`: `closed_by`, the closure
-  run, and `closed_reason`, `expired` or `operator` once it has ended;
+  run, and `closed_reason`, its cause's reason once it has ended:
+  `expired` for an expiry, `operator` for an admin's cancel, or any other
+  cancellation cause `CloseRequest` was given, `superseded` or
+  `unauthorized`;
   `answered_by` empty, `answerable` false). The app host's API answers
   409 with `"class": "request_closed"`, its request page says the
   request is closed, and a renderer's `Respond` returns
@@ -950,7 +953,7 @@ unknown one is.
 | `POST /api/runs/{run}/stop` | Asks the run to stop, for the operator (section 1's cancel request); no body is read. 202 `{"run", "ended": false}` once the request is recorded, which is not yet a run stopped: it usually ends `cancelled` within moments, but one already committing its end keeps that outcome, so follow its status. 200 with `ended` true: it had already ended, stopped or not. Asking again is safe. 503: the app is closing, or cannot say whether it was recorded. |
 | `GET /api/runs/{run}/artifacts/{digest}` | A file the run published, as a download: `application/octet-stream` whatever type the agent gave it. Optional `name`, which of the names the run published that content under (the first by default); one it did not is not found, and any other query is 400. A connection that ends before `Content-Length` bytes means the file could not be read whole. A `HEAD` answers from the run's record, without reading the content, so only a `GET` says it can be read. |
 | `GET /api/requests` | `{"requests", "next", "total", "more", "complete"}`, the open requests of every agent, oldest first, without their bodies. Optional `limit` (50, at most 100) and `after` (the last page's `next`). Each is checked before it is returned, and one closed or answered meanwhile is skipped, so a page may be short, or empty, with `more` true: page by `next`, never by the last request returned. `total` is an estimate, which may count requests closed since. `complete` is false while the host is still reading the runs there were when it started, or cannot read one. |
-| `GET /api/requests/{request}` | The request (section 4), with `agent`, `answered_by` (the run that acts on its answer, empty while it is open or once closed), `closed_by` and `closed_reason` (the closure run and, once it has ended, `expired` or `operator`, for a request closed without an answer; absent otherwise) and `answerable` (false when the program no longer has its handler, a run of another type took the request's ID, or it is closed). |
+| `GET /api/requests/{request}` | The request (section 4), with `agent`, `answered_by` (the run that acts on its answer, empty while it is open or once closed), `closed_by` and `closed_reason` (the closure run and, once it has ended, its cause's reason: `expired`, `operator`, `superseded` or `unauthorized`, for a request closed without an answer; absent otherwise) and `answerable` (false when the program no longer has its handler, a run of another type took the request's ID, or it is closed). |
 | `POST /api/requests/{request}/response` | Takes `{"value", "operator"}` as `application/json`, `operator` optional with a bearer token. 202 `{"run", "created"}` once the answer is recorded: `run` will act on it, and `created` is false if the request was answered before. 409: the agent is still at work on the item, so try again; or, with `"class": "request_closed"`, the request was closed without an answer, so do not. 413: the value is over 1 MiB. 422: the schema refuses it. 503: the app is closing, or cannot say whether the answer was recorded, so read the request again first. |
 
 An answer is recorded, not yet acted on, when the response arrives:
