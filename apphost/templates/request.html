@@ -2,6 +2,7 @@
 {{$csrf := .CSRF}}{{with .Data}}<p class="note">From {{.Agent}}, {{stamp .OpenedAt}}. <a href="/runs/{{.Run}}">See the run</a></p>
 {{with .Errors}}<p class="error" role="alert">{{.}}</p>
 {{end}}{{if .AnsweredBy}}<p>This has been answered. <a href="/runs/{{.AnsweredBy}}">See what came of it</a></p>
+{{else if .ClosedBy}}<p class="error">This request is closed{{if eq .ClosedReason "expired"}}: the time to answer it ran out{{else if .ClosedReason}}: it was cancelled{{end}}. It can no longer be answered.</p>
 {{else if .Newer}}<p class="error">The details of this request need a newer version of this app, so it cannot be answered here.</p>
 {{else if not .Answerable}}<p class="error">This request can no longer be answered in this app.</p>
 {{end}}<p class="text">{{.Prompt}}</p>

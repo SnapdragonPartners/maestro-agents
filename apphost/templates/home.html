@@ -1,8 +1,8 @@
 {{define "home"}}{{template "head" .}}{{template "nav"}}
 <section>
 <h2>Waiting for you</h2>
-{{with .Data.Requests}}{{template "requestlist" .Requests}}
-{{if .More}}<p><a href="/requests">All {{.Total}} waiting</a></p>
+{{with .Data.Requests}}{{template "requestpage" .}}
+{{if .More}}<p><a href="/requests">All of them, about {{.Total}} waiting</a></p>
 {{end}}{{template "incomplete" .Complete}}{{end}}</section>
 {{range .Data.Agents}}<section>
 <h2>{{.DisplayName}}</h2>
@@ -25,6 +25,9 @@
 {{end}}{{end}}
 
 {{define "requests"}}{{template "head" .}}{{template "nav"}}
-{{with .Data}}{{template "requestlist" .Requests}}
-{{template "incomplete" .Complete}}{{with .Next}}<p><a href="/requests?after={{.}}">More</a></p>
+{{with .Data}}{{template "requestpage" .}}
+{{template "incomplete" .Complete}}{{if .More}}<p><a href="/requests?after={{.Next}}">More</a></p>
 {{end}}{{end}}{{template "foot" .}}{{end}}
+
+{{define "requestpage"}}{{if or .Requests (not .More)}}{{template "requestlist" .Requests}}{{else}}<p>None of these are still waiting; there are more to look through.</p>
+{{end}}{{end}}

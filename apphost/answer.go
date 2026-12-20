@@ -110,6 +110,8 @@ func (s *server) failure(err error) (int, string) {
 		return http.StatusServiceUnavailable, "it may or may not have been recorded: open the app again to see"
 	case errors.Is(err, standalone.ErrUnknownOutcome):
 		return http.StatusServiceUnavailable, "it may or may not have been recorded: reload the page to see"
+	case errors.Is(err, standalone.ErrRequestClosed):
+		return http.StatusConflict, "this request was closed without an answer, so it can no longer be answered"
 	case errors.Is(err, standalone.ErrBusy):
 		return http.StatusConflict, "the agent is still working on this item: try again in a moment"
 	case errors.Is(err, agent.ErrInvalidResponse):
@@ -146,8 +148,21 @@ func clip(msg string) string {
 // fail answers an API request with an error.
 func (s *server) fail(w http.ResponseWriter, err error) {
 	status, msg := s.failure(err)
-	s.json(w, status, apiError{msg})
+	s.json(w, status, apiError{Error: msg, Class: classOf(err)})
 }
+
+// classOf is an API error's class, for a client to tell apart refusals
+// that share a status: empty unless one is defined.
+func classOf(err error) string {
+	if errors.Is(err, standalone.ErrRequestClosed) {
+		return classRequestClosed
+	}
+	return ""
+}
+
+// classRequestClosed is the API's class for an answer to a closed request
+// (ADR 0034, item 14), a 409 like a busy agent's, but never worth a retry.
+const classRequestClosed = "request_closed"
 
 // failPage answers a page's request with an error.
 func (s *server) failPage(w http.ResponseWriter, err error) {
@@ -163,7 +178,7 @@ func (s *server) workspace(w http.ResponseWriter, r *request) *standalone.Worksp
 		return ws
 	}
 	if strings.HasPrefix(r.URL.Path, "/api/") {
-		s.json(w, http.StatusServiceUnavailable, apiError{"setup is not finished"})
+		s.json(w, http.StatusServiceUnavailable, apiError{Error: "setup is not finished"})
 	} else {
 		redirect(w, "/setup")
 	}

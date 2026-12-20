@@ -133,7 +133,8 @@ func (s *server) forRenderer(err error) error {
 	for _, e := range []struct{ is, as error }{
 		{errNoOperator, bundle.ErrNoOperator}, {errOperator, bundle.ErrNoOperator}, {errStopping, bundle.ErrStopping},
 		{errValueSize, bundle.ErrInvalidAnswer}, {standalone.ErrNoRequest, bundle.ErrNoRequest},
-		{standalone.ErrUnknownOutcome, bundle.ErrUnknownOutcome}, {standalone.ErrBusy, bundle.ErrBusy},
+		{standalone.ErrUnknownOutcome, bundle.ErrUnknownOutcome}, {standalone.ErrRequestClosed, bundle.ErrRequestClosed},
+		{standalone.ErrBusy, bundle.ErrBusy},
 		{agent.ErrInvalidResponse, bundle.ErrInvalidAnswer}, {standalone.ErrInvalid, bundle.ErrInvalidAnswer},
 	} {
 		if errors.Is(err, e.is) {

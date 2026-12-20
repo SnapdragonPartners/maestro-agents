@@ -23,6 +23,10 @@ var (
 	// ErrBusy: the request's agent is still at work on the item. The
 	// request stays open: try again in a moment.
 	ErrBusy = errors.New("bundle: the agent is busy with this item")
+	// ErrRequestClosed: the request was closed without an answer, by an
+	// expiry or an operator's cancel (ADR 0034, item 14). It can no longer
+	// be answered: do not retry.
+	ErrRequestClosed = errors.New("bundle: the request is closed")
 	// ErrInvalidAnswer: the request's response schema, or the host, does
 	// not accept the answer.
 	ErrInvalidAnswer = errors.New("bundle: the answer is not accepted")

@@ -462,6 +462,9 @@ types), and it is what Morris needs anyway to clear a run stuck
 - **ADR 0016, items 1 to 3:** `EndCancelled`'s entries are emitted only
   through the sink its caller passes (item 11).
 - **ADR 0024, item 6:** a fourth cancellation cause, `expired` (item 7).
+  **Item 7:** a run's status reports `step` 0 for a terminal run whose
+  record has no `run_started`, whatever an interrupted activation's
+  entries say (item 12).
   **Item 11:** headless is a deadline policy, not a declaration, and a
   run in such a host does not end in a special way; the in-run wait is
   #71 (item 15). **Item 18:** #34 is built as decided here.

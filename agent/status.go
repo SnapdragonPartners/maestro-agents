@@ -66,7 +66,10 @@ type RunStatus struct {
 	// Artifacts are the run's published artifacts (ADR 0024 item 10, ADR
 	// 0029), in publication order.
 	Artifacts []ArtifactStatus `json:"artifacts"`
-	// Step is the step of the run's latest execution-record entry.
+	// Step is the step of the run's latest execution-record entry; 0 for a
+	// terminal run whose record has no run_started (ended by EndCancelled
+	// before it started, ADR 0034 item 12), whatever an interrupted
+	// activation's entries say.
 	Step uint64 `json:"step"`
 }
 

@@ -31,10 +31,16 @@ type OpenRequest struct {
 
 // OpenRequestPage is a page of the open requests, oldest first.
 type OpenRequestPage struct {
+	// Next is the cursor for the page after this one, to pass as after: the
+	// last request checked, which may not be the last returned (ADR 0034,
+	// item 14). Empty when none was checked.
+	Next     string        `json:"next"`
 	Requests []OpenRequest `json:"requests"`
-	// Total counts every open request known.
+	// Total is an estimate: every open request known, those closed since
+	// and not yet checked included.
 	Total int `json:"total"`
-	// More says whether others follow this page's last.
+	// More says whether others follow the request Next names. A page may
+	// be short, or empty, with more to follow.
 	More bool `json:"more"`
 	// Complete is false while there may be requests not known yet: until
 	// Run has read the runs there were at its start, and while one cannot
@@ -291,11 +297,24 @@ func (h *host) walkRuns(ctx context.Context) {
 	h.requests.walked = true
 }
 
+// maxChecked bounds the requests a page checks, in pages' sizes: a page
+// reads on past requests found closed or answered until it is full or it
+// has checked this many times its size (ADR 0034, item 14).
+const maxChecked = 4
+
 // OpenRequests returns a page of the workspace's open requests, oldest
 // first: at most limit (all for zero) of those after the request after
-// names, empty for the first page. That request may have been answered
-// since; one that names no request of a run the workspace serves
+// names, empty for the first page. That request may have been answered or
+// closed since; one that names no request of a run the workspace serves
 // is ErrNoRequest, as Request has it.
+//
+// Each request is checked for a run under its ID before it is returned
+// (ADR 0034, item 14): one answered, taken or closed, a closure not yet
+// ended included, is dropped, here and from the index, since a closure
+// runs no activation that would drop it. A page reads on past those
+// until it has limit requests or has checked maxChecked times limit (no
+// bound for zero), so it may be short, or empty, with More set: page by
+// Next, never by the last request returned.
 func (ws *Workspace) OpenRequests(ctx context.Context, after string, limit int) (OpenRequestPage, error) {
 	if limit < 0 {
 		return OpenRequestPage{}, fmt.Errorf("%w: negative limit", ErrInvalid)
@@ -318,10 +337,24 @@ func (ws *Workspace) OpenRequests(ctx context.Context, after string, limit int) 
 		}
 		all = all[i:]
 	}
-	if limit > 0 && len(all) > limit {
-		all, page.More = all[:limit], true
+	page.Requests = []OpenRequest{}
+	for i := range all {
+		if limit > 0 && (len(page.Requests) == limit || i == maxChecked*limit) {
+			page.More = true
+			break
+		}
+		r := &all[i]
+		_, taken, err := ws.h.st.RunByTrigger(ctx, r.Instance, r.ID)
+		if err != nil {
+			return OpenRequestPage{}, fmt.Errorf("standalone: read request %q: %w", r.ID, err)
+		}
+		page.Next = r.ID
+		if taken {
+			ws.h.requests.answered(r.Instance, r.ID)
+			continue
+		}
+		page.Requests = append(page.Requests, *r)
 	}
-	page.Requests = append([]OpenRequest{}, all...)
 	return page, nil
 }
 
