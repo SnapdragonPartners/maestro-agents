@@ -406,3 +406,47 @@ func TestClosedSentinelIsNoEvidence(t *testing.T) {
 		}
 	}
 }
+
+// A closure made after the first look is the answer also when the handler
+// has since gone, and a request another type's run took is refused from
+// that look, whatever later reads meet (ADR 0034, item 14).
+func TestFirstLookEdges(t *testing.T) {
+	ctx := context.Background()
+	h, a, id := askedRequest(t)
+	delete(h.h.submitted, "answer")
+	var closure store.Run
+	rs := &raceStore{Store: h.h.st, method: "RunByTrigger", n: 2}
+	rs.fire = func() { closure = closeUnended(t, rs.Store, id) }
+	h.h.st = rs
+	if rep, err := h.Respond(ctx, Answer{Request: id, Value: json.RawMessage(`{"ok":true}`)}); !errors.Is(err, ErrRequestClosed) || rep.Run != closure.ID {
+		t.Fatalf("Respond, handler gone = %+v, %v; want the closure", rep, err)
+	}
+	if len(a.responses) != 0 {
+		t.Fatalf("the handler ran: %+v", a.responses)
+	}
+
+	p := wsProgram(newWSAgent())
+	dir, ids := askedWS(t, p, "a/Inbox/1.txt", "a/Inbox/2.txt")
+	ws := openWS(t, p, dir)
+	ws.h.submitted = map[string]bool{}
+	rs = &raceStore{Store: ws.h.st, method: "RunByTrigger", n: 2}
+	rs.fire = func() { closure = closeUnended(t, rs.Store, ids[0]) }
+	ws.h.st = rs
+	if acc, err := ws.Accept(ctx, Answer{Request: ids[0], Value: yes}); !errors.Is(err, ErrRequestClosed) {
+		t.Fatalf("Accept, handler gone = %+v, %v; want ErrRequestClosed", acc, err)
+	}
+
+	// Taken, and every later lookup fails: still ErrInvalid.
+	h2, _, id2 := askedRequest(t)
+	req, err := agent.FindRequest(ctx, h2.h.st, id2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = h2.h.st.CreateRun(ctx, store.Run{ID: "asked.taken", Instance: req.Instance, AgentType: "ask", TriggerID: id2, TriggerKind: SubmittedKind}); err != nil {
+		t.Fatal(err)
+	}
+	h2.h.st = &raceStore{Store: h2.h.st, method: "RunByTrigger", n: 1, fire: func() {}, blind: true}
+	if rep, rerr := h2.Respond(ctx, Answer{Request: id2, Value: json.RawMessage(`{"ok":true}`)}); !errors.Is(rerr, ErrInvalid) || rep.Run != "" {
+		t.Fatalf("Respond, taken = %+v, %v; want ErrInvalid", rep, rerr)
+	}
+}
