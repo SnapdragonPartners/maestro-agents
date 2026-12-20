@@ -29,12 +29,22 @@ type RunStatus struct {
 type RequestStatus struct {
 	// Agent is the configured agent whose run opened it.
 	Agent string `json:"agent"`
-	// AnsweredBy is the run that acts on its answer, empty while it is open.
+	// AnsweredBy is the run that acts on its answer, empty while it is
+	// open, and for a closed request.
 	AnsweredBy string `json:"answered_by"`
+	// ClosedBy is the closure run that closed it without an answer (ADR
+	// 0034, item 14), an expiry's or an operator's cancel; empty unless it
+	// is closed.
+	ClosedBy string `json:"closed_by,omitempty"`
+	// ClosedReason is the closure's reason, its cause's, once it has
+	// ended: expired for an expiry, operator for an admin's cancel, or
+	// superseded or unauthorized, the other causes CloseRequest takes;
+	// empty before, and unless it is closed.
+	ClosedReason string `json:"closed_reason,omitempty"`
 	agent.Request
 	// Answerable is false when nothing here can act on an answer: the
-	// program no longer submits the handler, or another type's run was
-	// submitted under the request's ID.
+	// program no longer submits the handler, another type's run was
+	// submitted under the request's ID, or it is closed.
 	Answerable bool `json:"answerable"`
 }
 
@@ -99,18 +109,31 @@ func (ws *Workspace) Status(ctx context.Context, id string) (RunStatus, error) {
 	return out, nil
 }
 
-// Request reads a request, open or answered. One of no configured agent's
-// run is ErrNoRequest, as one never opened is.
+// Request reads a request, open, answered or closed (ADR 0034, item 14):
+// a closed request is no error, and is never reported as answered. One of
+// no configured agent's run is ErrNoRequest, as one never opened is.
 func (ws *Workspace) Request(ctx context.Context, id string) (RequestStatus, error) {
 	req, err := ws.h.request(ctx, id)
 	if err != nil {
 		return RequestStatus{}, err
 	}
-	by, _, err := ws.h.acceptedRun(ctx, &req)
-	taken := errors.Is(err, ErrInvalid)
-	if err != nil && !taken {
+	st, err := ws.h.requestRun(ctx, &req)
+	if err != nil {
 		return RequestStatus{}, err
 	}
 	a, _ := ws.h.agentOf(req.Instance)
-	return RequestStatus{Request: req, Agent: a.name, AnsweredBy: by.Run, Answerable: ws.h.submitted[req.Handler] && !taken}, nil
+	out := RequestStatus{Request: req, Agent: a.name}
+	switch st.Disposition {
+	case agent.RequestPending:
+		out.Answerable = ws.h.submitted[req.Handler]
+	case agent.RequestAnswered:
+		out.AnsweredBy, out.Answerable = st.Run.ID, ws.h.submitted[req.Handler]
+	case agent.RequestClosed:
+		out.ClosedBy = st.Run.ID
+		if st.Run.Status.Terminal() {
+			out.ClosedReason = st.Run.Reason.Code
+		}
+	case agent.RequestTaken:
+	}
+	return out, nil
 }

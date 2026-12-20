@@ -51,8 +51,8 @@ run from its page (ADR 0032 item 23), and model errors kept out of
 records as text (ADR 0033, #65), and request reasons and deadlines
 with the `expired` cause (ADR 0034 PR 1, #34), and closing requests
 and ending runs without an activation in `agent` (ADR 0034 items 8 to
-12, #63, PR 2a; the standalone and app hosts' handling of a closed
-request follows in PR 2b, released together). After them, the external contract's remaining gaps are
+12, #63, PR 2a), and the standalone and app hosts' handling of a
+closed request (ADR 0034 item 14, PR 2b). After them, the external contract's remaining gaps are
 schedule triggers (#33), the in-run pause (#71) and
 holding a tool call for approval (TOOL-4, the policy's `pending`
 verdict). Pluggable execution environments are #56, and a small example
@@ -588,7 +588,15 @@ Load-bearing decisions so far:
   taken; the wire `Call` carries `AgentType` and `TriggerKind` for
   `CreateRun`; `storetest` runs the closure cases over every store;
   the upgrade gate is migrate, then store servers, workers and agent
-  modules, then enable; once enabled, roll forward only
+  modules, then enable; once enabled, roll forward only; the hosts
+  refuse an answer to a closed request with
+  `standalone.ErrRequestClosed` (`Respond`, `Workspace.Accept`, a
+  closure found first or after any failed answer, before the handler
+  check), `Workspace.Request` reads it as closed (`ClosedBy`,
+  `ClosedReason`), the app host maps it to a 409 of class
+  `request_closed`, its page and `bundle.ErrRequestClosed`, and
+  `Workspace.OpenRequests` checks each entry, drops those with a run
+  and refills up to four times the page (`next`, `total` an estimate)
 
 ### Related repositories
 

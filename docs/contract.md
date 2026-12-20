@@ -704,8 +704,13 @@ The standalone host does all of step 3 with
 `Host.Respond(ctx, standalone.Answer{Request, Value, Operator})`:
 `ErrNoRequest` for an unknown ID, `ErrInvalid` (wrapping
 `agent.ErrInvalidResponse`) for a value the schema refuses, `ErrBusy`
-for an instance with an unfinished run, and otherwise the handler run's
-report (`activated` false when the request was already answered).
+for an instance with an unfinished run, `ErrRequestClosed` with the
+closure's report for a request closed without an answer (below), and
+otherwise the handler run's report (`activated` false when the request
+was already answered). A closure made while the answer was on its way,
+whatever it met (the busy instance, the race to the run), is
+`ErrRequestClosed` too, never `ErrBusy`: the host reads the request's
+trigger again before telling anyone to retry.
 `Submission.TriggerID` gives any submission that identity.
 
 **Finding open requests.** A run's status lists its own, and an
@@ -749,7 +754,8 @@ c, err := agent.ExpireRequest(ctx, st, ref, agent.EndOptions{Owner: "run-service
 // or agent.CloseRequest(ctx, st, ref, store.CancelOperator, opts) for an admin's cancel
 // err wrapping store.ErrInvalid: not an open request; nothing written.
 // store.ErrInstanceBusy: another run is unfinished there; try again later.
-// c.Closure false: an answer (c.Run) came first and stands.
+// c.Closure false: a run already had the request's ID (c.Run), an
+//   answer's or another type's; agent.RequestState tells them apart.
 // c.Closure true: closed; c.Run is the closure, its reason expired or operator.
 // c.Pending: closed, but the closure is not ended yet (c.Progress says why).
 ```
@@ -777,6 +783,18 @@ c, err := agent.ExpireRequest(ctx, st, ref, agent.EndOptions{Owner: "run-service
 - A record ended this way has no `run_started`: its status has the
   reason, no state and `step` 0, whatever an interrupted activation's
   entries say; every reader here accepts it.
+- The hosts here refuse an answer to a closed request with
+  `standalone.ErrRequestClosed` (`Host.Respond`, `Workspace.Accept`),
+  and read it as closed (`Workspace.Request`: `closed_by`, the closure
+  run, and `closed_reason`, its cause's reason once it has ended:
+  `expired` for an expiry, `operator` for an admin's cancel, or any other
+  cancellation cause `CloseRequest` was given, `superseded` or
+  `unauthorized`;
+  `answered_by` empty, `answerable` false). The app host's API answers
+  409 with `"class": "request_closed"`, its request page says the
+  request is closed, and a renderer's `Respond` returns
+  `bundle.ErrRequestClosed`. Neither host sets a deadline (ADR 0034
+  item 15).
 
 ### Display blocks, version 1
 
@@ -877,7 +895,8 @@ bundle.Bundle{
   - `Respond` works only while the renderer handles `r`, and only for a
     method other than GET and HEAD, whose requests carry the CSRF token
     (a urlencoded form's field `csrf`, or the `X-CSRF-Token` header) in a
-    body of at most 4 MiB. Its errors are the `bundle.Err...` values.
+    body of at most 4 MiB. Its errors are the `bundle.Err...` values,
+    `bundle.ErrRequestClosed` for a request closed without an answer.
   - A request keeps its whole path, has no `Cookie` or `Authorization`
     header, and never has an empty or dot segment or an escaped
     separator in its path.
@@ -921,7 +940,8 @@ page (after a page that asks first, since a stop cannot be undone), a page
 for each request with a form drawn from its response schema, and each
 bundle's renderer.
 
-**The `/api/` routes.** Errors are `{"error"}`; every route but health is
+**The `/api/` routes.** Errors are `{"error"}`, with a `class` where the
+status alone cannot tell a refusal apart (`request_closed`); every route but health is
 503 before setup. A run or request of no configured agent is 404, as an
 unknown one is.
 
@@ -932,9 +952,9 @@ unknown one is.
 | `GET /api/runs/{run}` | The run's status (section 2), with `agent` and `input`, its file's name. A host that knows the run's ID, from an answer or as `<agent>.sha256-<hex>` of a file, needs no list. |
 | `POST /api/runs/{run}/stop` | Asks the run to stop, for the operator (section 1's cancel request); no body is read. 202 `{"run", "ended": false}` once the request is recorded, which is not yet a run stopped: it usually ends `cancelled` within moments, but one already committing its end keeps that outcome, so follow its status. 200 with `ended` true: it had already ended, stopped or not. Asking again is safe. 503: the app is closing, or cannot say whether it was recorded. |
 | `GET /api/runs/{run}/artifacts/{digest}` | A file the run published, as a download: `application/octet-stream` whatever type the agent gave it. Optional `name`, which of the names the run published that content under (the first by default); one it did not is not found, and any other query is 400. A connection that ends before `Content-Length` bytes means the file could not be read whole. A `HEAD` answers from the run's record, without reading the content, so only a `GET` says it can be read. |
-| `GET /api/requests` | `{"requests", "total", "more", "complete"}`, the open requests of every agent, oldest first, without their bodies. Optional `limit` (50, at most 100) and `after` (a request ID). `complete` is false while the host is still reading the runs there were when it started, or cannot read one. |
-| `GET /api/requests/{request}` | The request (section 4), with `agent`, `answered_by` (the run that acts on its answer, empty while it is open) and `answerable` (false when the program no longer has its handler, or a run of another type took the request's ID). |
-| `POST /api/requests/{request}/response` | Takes `{"value", "operator"}` as `application/json`, `operator` optional with a bearer token. 202 `{"run", "created"}` once the answer is recorded: `run` will act on it, and `created` is false if the request was answered before. 409: the agent is still at work on the item, so try again. 413: the value is over 1 MiB. 422: the schema refuses it. 503: the app is closing, or cannot say whether the answer was recorded, so read the request again first. |
+| `GET /api/requests` | `{"requests", "next", "total", "more", "complete"}`, the open requests of every agent, oldest first, without their bodies. Optional `limit` (50, at most 100) and `after` (the last page's `next`). Each is checked before it is returned, and one closed or answered meanwhile is skipped, so a page may be short, or empty, with `more` true: page by `next`, never by the last request returned. `total` is an estimate, which may count requests closed since. `complete` is false while the host is still reading the runs there were when it started, or cannot read one. |
+| `GET /api/requests/{request}` | The request (section 4), with `agent`, `answered_by` (the run that acts on its answer, empty while it is open or once closed), `closed_by` and `closed_reason` (the closure run and, once it has ended, its cause's reason: `expired`, `operator`, `superseded` or `unauthorized`, for a request closed without an answer; absent otherwise) and `answerable` (false when the program no longer has its handler, a run of another type took the request's ID, or it is closed). |
+| `POST /api/requests/{request}/response` | Takes `{"value", "operator"}` as `application/json`, `operator` optional with a bearer token. 202 `{"run", "created"}` once the answer is recorded: `run` will act on it, and `created` is false if the request was answered before. 409: the agent is still at work on the item, so try again; or, with `"class": "request_closed"`, the request was closed without an answer, so do not. 413: the value is over 1 MiB. 422: the schema refuses it. 503: the app is closing, or cannot say whether the answer was recorded, so read the request again first. |
 
 An answer is recorded, not yet acted on, when the response arrives:
 follow its `run`. Nothing is lost if the host stops then.

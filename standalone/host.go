@@ -131,8 +131,18 @@ func (h *host) makeRun(ctx context.Context, t *store.Trigger, runID, agentType s
 		return store.Run{}, fmt.Errorf("create run: %w", err)
 	}
 	h.requests.answered(t.Instance, t.ID)
+	// A request closed without an answer (ADR 0034, item 14) is known from
+	// here, whatever the cleanup meets.
+	closed := h.closureFor(&run, t.ID)
 	if err := h.st.RemoveTrigger(ctx, t.Instance, t.ID); err != nil {
+		if closed != nil {
+			h.logger.Warn("standalone: cannot remove an answer's trigger after its request closed", "instance", t.Instance, "error_class", errorClass(err))
+			return store.Run{}, closed
+		}
 		return store.Run{}, fmt.Errorf("remove trigger: %w", err)
+	}
+	if closed != nil {
+		return store.Run{}, closed
 	}
 	if run.AgentType != agentType {
 		return store.Run{}, fmt.Errorf("%w: run %s is agent type %q's, not %q's", errAnotherConfiguration, run.ID, run.AgentType, agentType)

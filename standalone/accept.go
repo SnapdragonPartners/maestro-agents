@@ -33,7 +33,11 @@ type Accepted struct {
 // that a request of a run the workspace does not serve is ErrNoRequest;
 // an instance in use or with an unfinished run is ErrBusy at once, and the
 // request stays open. A request already answered returns the run that
-// answered it, also while that run is executing.
+// answered it, also while that run is executing. A request closed without
+// an answer (ADR 0034, item 14) is ErrRequestClosed, whether its closure
+// came first or won the race to the request's run, never an Accepted
+// answer; so is an ErrBusy or ErrUnknownOutcome exit when a reread finds
+// a closure.
 //
 // ctx ends the reads before the run is made, never its making.
 func (ws *Workspace) Accept(ctx context.Context, a Answer) (Accepted, error) {
@@ -45,14 +49,38 @@ func (h *host) accept(ctx context.Context, a Answer) (Accepted, error) {
 	if err != nil {
 		return Accepted{}, err
 	}
+	// A closure is looked for before the handler is: a closed request
+	// whose handler was since removed is closed, not unanswerable.
+	st, err := h.requestRun(ctx, &req)
+	if err != nil {
+		return Accepted{}, err
+	}
+	if st.Disposition == agent.RequestClosed {
+		return Accepted{}, h.closedRun(&st.Run)
+	}
 	if !h.submitted[req.Handler] {
 		return Accepted{}, fmt.Errorf("%w: request %q's handler %q is not one the program submits", ErrInvalid, req.ID, req.Handler)
 	}
+	if st.Disposition != agent.RequestPending {
+		// What the look found decides: the answer's run, whose existence
+		// is the acceptance, or another type's.
+		return h.accepted(&req, &st.Run)
+	}
+	acc, err := h.acceptOpen(ctx, &req, &a)
+	if err != nil {
+		// A closure made since the look above may be why.
+		return Accepted{}, h.closedInstead(ctx, &req, err)
+	}
+	return acc, nil
+}
+
+// acceptOpen accepts an answer to a request found open.
+func (h *host) acceptOpen(ctx context.Context, req *agent.Request, a *Answer) (Accepted, error) {
 	// Before the lock, which the handler holds while it runs.
-	if acc, ok, aerr := h.acceptedRun(ctx, &req); aerr != nil || ok {
+	if acc, ok, aerr := h.acceptedRun(ctx, req); aerr != nil || ok {
 		return acc, aerr
 	}
-	payload, err := h.response(&req, &a)
+	payload, err := h.response(req, a)
 	if err != nil {
 		return Accepted{}, err
 	}
@@ -63,15 +91,21 @@ func (h *host) accept(ctx context.Context, a Answer) (Accepted, error) {
 		return Accepted{}, fmt.Errorf("%w: %s", ErrBusy, req.Instance)
 	}
 	defer h.unlock(req.Instance)
-	if acc, ok, aerr := h.acceptedRun(ctx, &req); aerr != nil || ok {
+	if acc, ok, aerr := h.acceptedRun(ctx, req); aerr != nil || ok {
 		return acc, aerr
 	}
-	if _, ok, aerr := h.st.ActiveRun(ctx, req.Instance); aerr != nil {
+	if active, ok, aerr := h.st.ActiveRun(ctx, req.Instance); aerr != nil {
 		return Accepted{}, fmt.Errorf("standalone: read instance %s: %w", req.Instance, aerr)
 	} else if ok {
+		// The request's own pending closure is no busy instance (ADR
+		// 0034, item 14).
+		if cerr := h.closureFor(&active, req.ID); cerr != nil {
+			h.requests.answered(req.Instance, req.ID)
+			return Accepted{}, cerr
+		}
 		return Accepted{}, fmt.Errorf("%w: %s", ErrBusy, req.Instance)
 	}
-	return h.acceptNew(context.WithoutCancel(ctx), &req, payload)
+	return h.acceptNew(context.WithoutCancel(ctx), req, payload)
 }
 
 // acceptNew makes the handler's run, under the instance's lock. It queues
@@ -93,8 +127,8 @@ func (h *host) acceptNew(ctx context.Context, req *agent.Request, payload json.R
 	if err != nil {
 		acc, ok, aerr := h.acceptedRun(ctx, req)
 		switch {
-		case errors.Is(aerr, ErrInvalid):
-			return Accepted{}, aerr // another type's run has the ID
+		case errors.Is(aerr, ErrInvalid), errors.Is(aerr, ErrRequestClosed):
+			return Accepted{}, aerr // a closure, or another type's run, has the ID
 		case aerr != nil:
 			h.requests.unsure(req.ID)
 			h.logger.Error("standalone: an answer's run has no confirmed outcome", "run", id, "error_class", errorClass(err))
@@ -112,25 +146,35 @@ func (h *host) acceptNew(ctx context.Context, req *agent.Request, payload json.R
 		return acc, nil
 	}
 	h.requests.answered(req.Instance, req.ID)
-	if created {
-		h.logger.Info("standalone: run created", "run", run.ID, "agent_type", req.Handler, "trigger_kind", SubmittedKind)
+	if !created {
+		// Another run had the ID first: a closure, or another type's.
+		return h.accepted(req, &run)
 	}
-	return Accepted{Run: run.ID, Created: created}, nil
+	h.logger.Info("standalone: run created", "run", run.ID, "agent_type", req.Handler, "trigger_kind", SubmittedKind)
+	return Accepted{Run: run.ID, Created: true}, nil
 }
 
-// acceptedRun is the run that answered a request, if one has. Another
-// type's run under the request's ID, which Submit can make, is ErrInvalid.
+// acceptedRun is the run that answered a request, if one has.
 func (h *host) acceptedRun(ctx context.Context, req *agent.Request) (Accepted, bool, error) {
-	run, ok, err := h.st.RunByTrigger(ctx, req.Instance, req.ID)
-	switch {
-	case err != nil:
-		return Accepted{}, false, fmt.Errorf("standalone: read request %q: %w", req.ID, err)
-	case !ok:
-		return Accepted{}, false, nil
-	case run.AgentType != req.Handler:
-		return Accepted{}, false, fmt.Errorf("%w: request %q's trigger has run %s of agent type %q", ErrInvalid, req.ID, run.ID, run.AgentType)
+	st, err := h.requestRun(ctx, req)
+	if err != nil || st.Disposition == agent.RequestPending {
+		return Accepted{}, false, err
 	}
-	return Accepted{Run: run.ID}, true, nil
+	acc, err := h.accepted(req, &st.Run)
+	return acc, err == nil, err
+}
+
+// accepted is the answer a request's run records: its handler's run, the
+// answer's; a closure is ErrRequestClosed (ADR 0034, item 14); another
+// type's run under the request's ID, which Submit can make, is ErrInvalid.
+func (h *host) accepted(req *agent.Request, run *store.Run) (Accepted, error) {
+	if _, ok := agent.IsClosure(run); ok {
+		return Accepted{}, h.closedRun(run)
+	}
+	if run.AgentType == agent.ClosureType || run.AgentType != req.Handler {
+		return Accepted{}, fmt.Errorf("%w: request %q's trigger has run %s of agent type %q", ErrInvalid, req.ID, run.ID, run.AgentType)
+	}
+	return Accepted{Run: run.ID}, nil
 }
 
 // unlock releases an instance's lock and wakes the app host's watch, for

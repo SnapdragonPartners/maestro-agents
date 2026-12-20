@@ -35,11 +35,14 @@ type Answer struct {
 //
 // A request is answered once: if its handler's run already exists, no
 // run is made and the report is that run's (Activated false), whatever the
-// answer. ErrBusy reports an instance with an unfinished run: the request
-// stays open, and the responder tries again. ErrNoRequest reports an ID
-// that names no request; ErrInvalid wraps agent.ErrInvalidResponse for an
-// answer the schema refuses, or reports a request whose handler the
-// program does not submit.
+// answer. A request closed without an answer (ADR 0034, item 14) is
+// ErrRequestClosed with its closure's report, whether the closure came
+// first or won the race to the request's run: nothing is made or
+// activated. ErrBusy reports an instance with an unfinished run: the
+// request stays open, and the responder tries again. ErrNoRequest reports
+// an ID that names no request; ErrInvalid wraps agent.ErrInvalidResponse
+// for an answer the schema refuses, or reports a request whose handler
+// the program does not submit.
 func (h *Host) Respond(ctx context.Context, a Answer) (Report, error) {
 	return h.h.respond(ctx, a)
 }
@@ -49,12 +52,50 @@ func (h *host) respond(ctx context.Context, a Answer) (Report, error) {
 	if err != nil {
 		return Report{}, err
 	}
+	// A closure is looked for before the handler is: a closed request
+	// whose handler was since removed is closed, not unanswerable.
+	st, err := h.requestRun(ctx, &req)
+	if err != nil {
+		return Report{}, err
+	}
+	if st.Disposition == agent.RequestClosed {
+		return h.reportClosedRun(ctx, &st.Run)
+	}
+	if !h.submitted[req.Handler] {
+		return Report{}, fmt.Errorf("%w: request %q's handler %q is not one the program submits", ErrInvalid, req.ID, req.Handler)
+	}
+	if st.Disposition == agent.RequestAnswered && st.Run.Status.Terminal() {
+		// What the look found decides: the answer's run, ended. One still
+		// unfinished is finished first, below, as before.
+		rep := Report{Run: st.Run.ID, Status: st.Run.Status, Reason: st.Run.Reason}
+		h.recordedOutcome(context.WithoutCancel(ctx), &rep)
+		return rep, nil
+	}
+	rep, err := h.respondOpen(ctx, &req, &a)
+	if err != nil {
+		// A closure met on the way is reported as met; one made since the
+		// look above that nothing met may still be why: ErrBusy, a lost
+		// race to the run, or an outcome the store could not say.
+		var crep Report
+		var ok bool
+		if crep, ok, err = h.reportClosed(ctx, &req, err); ok {
+			return crep, err
+		}
+		if crep, ok, cerr := h.closedReport(context.WithoutCancel(ctx), &req); ok {
+			return crep, cerr
+		}
+	}
+	return rep, err
+}
+
+// respondOpen answers a request found open.
+func (h *host) respondOpen(ctx context.Context, req *agent.Request, a *Answer) (Report, error) {
 	// A request already answered reports its handler's run, whatever this
 	// answer holds (submit checks again under the lock before making one).
-	if rep, ok, aerr := h.answered(ctx, &req); aerr != nil || ok {
+	if rep, ok, aerr := h.answered(ctx, req); aerr != nil || ok {
 		return rep, aerr
 	}
-	payload, err := h.response(&req, &a)
+	payload, err := h.response(req, a)
 	if err != nil {
 		return Report{}, err
 	}
@@ -78,8 +119,9 @@ func (h *host) request(ctx context.Context, id string) (agent.Request, error) {
 	return req, err
 }
 
-// answerable reads a request and checks that this host can act on its
-// answer.
+// answerable reads a request and checks that this host serves its run.
+// Whether its handler is still submitted is the caller's to check, after
+// looking for a closure (ADR 0034, item 14).
 func (h *host) answerable(ctx context.Context, id string) (agent.Request, error) {
 	req, err := agent.FindRequest(ctx, h.st, id)
 	switch {
@@ -87,8 +129,6 @@ func (h *host) answerable(ctx context.Context, id string) (agent.Request, error)
 		return agent.Request{}, fmt.Errorf("%w: %q", ErrNoRequest, id)
 	case err != nil:
 		return agent.Request{}, fmt.Errorf("standalone: read request %q: %w", id, err)
-	case !h.submitted[req.Handler]:
-		return agent.Request{}, fmt.Errorf("%w: request %q's handler %q is not one the program submits", ErrInvalid, req.ID, req.Handler)
 	}
 	// The app host never answers a request left open by a run it does not
 	// serve (another configuration's, or a removed agent's) (ADR 0032,

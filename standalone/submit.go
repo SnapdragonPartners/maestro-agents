@@ -91,7 +91,7 @@ func (h *host) submit(ctx context.Context, s Submission) (Report, error) {
 			return rep, err
 		}
 	}
-	if err := h.drain(ctx, s.Instance); err != nil {
+	if err := h.drain(ctx, s.Instance, s.TriggerID); err != nil {
 		return Report{}, err
 	}
 	var b [runIDRandomBytes]byte
@@ -156,11 +156,17 @@ func (h *host) existingRun(ctx context.Context, s *Submission) (Report, bool, er
 		return Report{}, false, fmt.Errorf("standalone: read instance %s: %w", s.Instance, err)
 	case !ok:
 		return Report{}, false, nil
-	case run.AgentType != s.AgentType:
+	}
+	h.requests.answered(s.Instance, s.TriggerID)
+	if err = h.closureFor(&run, s.TriggerID); err != nil {
+		// A request closed without an answer (ADR 0034, item 14).
+		return Report{}, false, err
+	}
+	if run.AgentType != s.AgentType {
 		return Report{}, false, fmt.Errorf("%w: trigger %q already has run %s of agent type %q", ErrInvalid, s.TriggerID, run.ID, run.AgentType)
 	}
 	if !run.Status.Terminal() {
-		if err = h.drain(ctx, s.Instance); err != nil {
+		if err = h.drain(ctx, s.Instance, ""); err != nil {
 			return Report{}, false, err
 		}
 		if run, err = h.st.Run(ctx, run.ID); err != nil {
@@ -176,15 +182,22 @@ func (h *host) existingRun(ctx context.Context, s *Submission) (Report, bool, er
 
 // drain activates the instance's runnable run, if it has one of a type the
 // host serves, under the caller's instance lock. A run still unfinished
-// afterwards, or one this host cannot activate, is ErrBusy.
-func (h *host) drain(ctx context.Context, instance string) error {
+// afterwards, or one this host cannot activate, is ErrBusy; but the
+// pending closure of the request whose ID is trigger, if one is given, is
+// ErrRequestClosed (ADR 0034, item 14).
+func (h *host) drain(ctx context.Context, instance, trigger string) error {
 	run, ok, err := h.st.ActiveRun(ctx, instance)
 	switch {
 	case err != nil:
 		return fmt.Errorf("standalone: read instance %s: %w", instance, err)
 	case !ok:
 		return nil
-	case run.Status != store.StatusRunnable || !h.serves(run.Instance, run.AgentType) || ctx.Err() != nil:
+	}
+	if err = h.closureFor(&run, trigger); err != nil {
+		h.requests.answered(instance, trigger)
+		return err
+	}
+	if run.Status != store.StatusRunnable || !h.serves(run.Instance, run.AgentType) || ctx.Err() != nil {
 		return fmt.Errorf("%w: %s", ErrBusy, instance)
 	}
 	if r := h.activate(ctx, &run); r.interrupted() {

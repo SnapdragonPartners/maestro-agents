@@ -368,7 +368,7 @@ func (s *server) refuse(w http.ResponseWriter, p policy, err error) {
 	}
 	switch {
 	case p == policyAPI:
-		s.json(w, status, apiError{err.Error()})
+		s.json(w, status, apiError{Error: err.Error()})
 	case status == http.StatusUnauthorized:
 		s.render(w, status, "signin", &view{Title: "Sign in"})
 	default:
@@ -488,6 +488,9 @@ func (b *pageBuffer) Write(p []byte) (int, error) {
 
 type apiError struct {
 	Error string `json:"error"`
+	// Class names the refusal when its status is not enough to tell it
+	// apart: request_closed.
+	Class string `json:"class,omitempty"`
 }
 
 func (s *server) json(w http.ResponseWriter, status int, v any) {

@@ -119,6 +119,10 @@ func (s *server) respondFor(r *http.Request, of *renderer, ws *standalone.Worksp
 	if !slices.ContainsFunc(of.agents, func(c bundle.ConfiguredAgent) bool { return c.Name == req.Agent }) {
 		return "", bundle.ErrNoRequest
 	}
+	if req.ClosedBy != "" {
+		// Known closed: no other read decides it (ADR 0034, item 14).
+		return "", fmt.Errorf("%w: closed by run %s", bundle.ErrRequestClosed, req.ClosedBy)
+	}
 	acc, err := s.h.answer(r.Context(), rd.sess, standalone.Answer{Request: a.Request, Operator: a.Operator, Value: a.Value})
 	if err != nil {
 		return "", s.forRenderer(err)
@@ -133,7 +137,8 @@ func (s *server) forRenderer(err error) error {
 	for _, e := range []struct{ is, as error }{
 		{errNoOperator, bundle.ErrNoOperator}, {errOperator, bundle.ErrNoOperator}, {errStopping, bundle.ErrStopping},
 		{errValueSize, bundle.ErrInvalidAnswer}, {standalone.ErrNoRequest, bundle.ErrNoRequest},
-		{standalone.ErrUnknownOutcome, bundle.ErrUnknownOutcome}, {standalone.ErrBusy, bundle.ErrBusy},
+		{standalone.ErrUnknownOutcome, bundle.ErrUnknownOutcome}, {standalone.ErrRequestClosed, bundle.ErrRequestClosed},
+		{standalone.ErrBusy, bundle.ErrBusy},
 		{agent.ErrInvalidResponse, bundle.ErrInvalidAnswer}, {standalone.ErrInvalid, bundle.ErrInvalidAnswer},
 	} {
 		if errors.Is(err, e.is) {

@@ -58,7 +58,6 @@ func (s *server) home(w http.ResponseWriter, r *request) {
 
 // requestsView is a page of the open requests.
 type requestsView struct {
-	Next string
 	standalone.OpenRequestPage
 }
 
@@ -76,9 +75,6 @@ func (s *server) requestsPage(w http.ResponseWriter, r *request) {
 	if v.OpenRequestPage, err = ws.OpenRequests(r.Context(), q.Get("after"), requestsPerPage); err != nil {
 		s.failPage(w, err)
 		return
-	}
-	if v.More {
-		v.Next = v.Requests[len(v.Requests)-1].ID
 	}
 	s.render(w, http.StatusOK, "requests", &view{Title: "Waiting for you", Data: v})
 }
@@ -243,7 +239,7 @@ func (s *server) requestPage(w http.ResponseWriter, r *request) {
 
 // formOf is a request's form, nil when it cannot be answered here.
 func formOf(req *standalone.RequestStatus, raw bool) *answerForm {
-	if req.AnsweredBy != "" || !req.Answerable || req.BlocksVersion != blocks.Version {
+	if req.AnsweredBy != "" || req.ClosedBy != "" || !req.Answerable || req.BlocksVersion != blocks.Version {
 		return nil
 	}
 	return newAnswerForm(req.ResponseSchema, req.Body, raw)
@@ -261,7 +257,7 @@ func (s *server) requestSubmit(w http.ResponseWriter, r *request) {
 		s.failPage(w, err)
 		return
 	}
-	if req.AnsweredBy != "" {
+	if req.AnsweredBy != "" || req.ClosedBy != "" {
 		redirect(w, "/requests/"+req.ID) // which says so
 		return
 	}
@@ -282,6 +278,10 @@ func (s *server) requestSubmit(w http.ResponseWriter, r *request) {
 		return
 	}
 	acc, err := s.h.answer(r.Context(), r.sess, standalone.Answer{Request: req.ID, Operator: v.Operator, Value: value})
+	if errors.Is(err, standalone.ErrRequestClosed) {
+		redirect(w, "/requests/"+req.ID) // closed meanwhile, which it now says
+		return
+	}
 	if err != nil {
 		var status int
 		status, v.Errors = s.failure(err)
