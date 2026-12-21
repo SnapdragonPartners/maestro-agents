@@ -705,7 +705,9 @@ The standalone host does all of step 3 with
 `ErrNoRequest` for an unknown ID; `ErrInvalid` (wrapping
 `agent.ErrInvalidResponse`) for a value the schema refuses, and
 `ErrInvalid` for a request whose handler the program does not submit
-(checked first, so also for one already answered) or whose ID another
+(checked before an existing run is reported, so also for one already
+answered, but after a closure: a closed request whose handler is gone
+is `ErrRequestClosed`, ADR 0034 item 14) or whose ID another
 type's run took; `ErrBusy` for an instance with an unfinished run;
 `ErrRequestClosed` with the closure's report for a request closed
 without an answer (below); and otherwise the handler run's report
