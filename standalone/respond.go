@@ -41,17 +41,18 @@ type Answer struct {
 // before either: a request closed without an answer (ADR 0034, item 14),
 // its handler submitted or not, is ErrRequestClosed with its closure's
 // report, whether the closure came first or won the race to the
-// request's run: nothing is made or activated. When Respond's first look found the request open and the
-// answer then fails (ErrBusy, a lost race to the run, an outcome the store
-// could not say, or a handler no longer submitted), it reads the trigger
-// again, and a closure it finds there is ErrRequestClosed too; if that
-// read fails, the answer's own error stands. ErrBusy reports an
-// instance with an unfinished run: the request stays open, and the
-// responder tries again. ErrNoRequest reports an ID that names no
-// request; ErrInvalid wraps agent.ErrInvalidResponse for an answer the
-// schema refuses, or reports a request whose handler the program does not
-// submit (unless the reread above finds a closure) or whose ID another
-// type's run took.
+// request's run: nothing is made or activated.
+//
+// When Respond's first look found the request open and the answer then
+// fails (ErrBusy, a lost race to the run, a handler no longer submitted, or
+// any other error), it reads the trigger again, and a closure it finds
+// there is ErrRequestClosed too; if that read fails, the answer's own error
+// stands. ErrBusy reports an instance with an unfinished run: the request
+// stays open, and the responder tries again. ErrNoRequest reports an ID
+// that names no request; ErrInvalid wraps agent.ErrInvalidResponse for an
+// answer the schema refuses, or reports a request whose handler the program
+// does not submit (unless the reread above finds a closure) or whose ID
+// another type's run took.
 func (h *Host) Respond(ctx context.Context, a Answer) (Report, error) {
 	return h.h.respond(ctx, a)
 }
@@ -94,7 +95,7 @@ func (h *host) respond(ctx context.Context, a Answer) (Report, error) {
 	if err != nil {
 		// A closure met on the way is reported as met; one made since the
 		// look above that nothing met may still be why: ErrBusy, a lost
-		// race to the run, or an outcome the store could not say.
+		// race to the run, or a store error.
 		var crep Report
 		var ok bool
 		if crep, ok, err = h.reportClosed(ctx, &req, err); ok {
