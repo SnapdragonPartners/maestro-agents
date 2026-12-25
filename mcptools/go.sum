@@ -1,7 +1,7 @@
 github.com/SnapdragonPartners/maestro-agents v0.5.0 h1:YfgNrQFHm2yq50KAkUtLiNxUWfi0Ku0Rk8hgutaOCfA=
 github.com/SnapdragonPartners/maestro-agents v0.5.0/go.mod h1:EkHBf2RKTmkoZLtBMMzSF56BZkRqs0E1f02GR33Ikwg=
-github.com/SnapdragonPartners/maestro-llms v1.8.0 h1:0npqhGNgV4epNQsO661kD1qqmEqbBxdJbGQuOfokSCg=
-github.com/SnapdragonPartners/maestro-llms v1.8.0/go.mod h1:sQYaWXcw/QZl2na/UEiZ/VFViTdb7IrY02nTnLMxKKM=
+github.com/SnapdragonPartners/maestro-llms v1.8.1 h1:c/aN2/M7UJO1E3HCkFnYB7o/9/aYYJGUCp0am7eTTN0=
+github.com/SnapdragonPartners/maestro-llms v1.8.1/go.mod h1:f53S7nnaPl/47Teev/XCP5/KbC8WsaXPqKGn538Kef4=
 github.com/SnapdragonPartners/maestro-llms/mcp v0.3.0 h1:cqhjrfJVB7dqnWSy9LgaoM5rMrcgRGx5R667envKY3s=
 github.com/SnapdragonPartners/maestro-llms/mcp v0.3.0/go.mod h1:CyvkOPj8fXJwjp+khBWLpo7CgO0OlC9D6QQjy2wUx0U=
 github.com/golang-jwt/jwt/v5 v5.3.1 h1:kYf81DTWFe7t+1VvL7eS+jKFVWaUnK9cB1qbwn63YCY=
@@ -18,12 +18,12 @@ github.com/segmentio/encoding v0.5.4 h1:OW1VRern8Nw6ITAtwSZ7Idrl3MXCFwXHPgqESYfv
 github.com/segmentio/encoding v0.5.4/go.mod h1:HS1ZKa3kSN32ZHVZ7ZLPLXWvOVIiZtyJnO1gPH1sKt0=
 github.com/yosida95/uritemplate/v3 v3.0.2 h1:Ed3Oyj9yrmi9087+NczuL5BwkIc4wvTb5zIM+UJPGz4=
 github.com/yosida95/uritemplate/v3 v3.0.2/go.mod h1:ILOh0sOhIJR3+L/8afwt/kE++YT040gmv5BQTMR2HP4=
-golang.org/x/oauth2 v0.37.0 h1:JUlcxA8oAtauLfiH8FX2/FkAWHAdi0QtGCGc+hofE98=
-golang.org/x/oauth2 v0.37.0/go.mod h1:IxwZNxUULJmpBFf9K/9NTMSIfZZuvuTy1gGxhigP/58=
+golang.org/x/oauth2 v0.38.0 h1:uW7XQbcu1eoiQS7uMJvLOjPMl04bTbmY1VeRPxvbspI=
+golang.org/x/oauth2 v0.38.0/go.mod h1:IxwZNxUULJmpBFf9K/9NTMSIfZZuvuTy1gGxhigP/58=
 golang.org/x/sync v0.25.0 h1:dJnifr0nMV8/SBnBvdo4eSGGnrc3O4FFx6IqvtLcmRs=
 golang.org/x/sync v0.25.0/go.mod h1:sUUOizhqBxiL6pEWpqNLUiaJn1ShEbZ6BBqskPbjZm0=
-golang.org/x/sys v0.50.0 h1:dkKZEFTEKaLr1sjhs0WiKqoi8Jj5nHbS3Njmx1UoMJs=
-golang.org/x/sys v0.50.0/go.mod h1:hNLxWAXmnKAxqDtdwIYC4bM9oQPEecfsnNMuSxOs3og=
+golang.org/x/sys v0.51.0 h1:GiQbI5SIsPK6ijvHbEJTccHfVpu1NeUOzk2I0ojkU/s=
+golang.org/x/sys v0.51.0/go.mod h1:hNLxWAXmnKAxqDtdwIYC4bM9oQPEecfsnNMuSxOs3og=
 golang.org/x/time v0.16.0 h1:vMb6ptszcQMkcwiRTAuNNU50gom6++Q/6gY2hDM6VDE=
 golang.org/x/time v0.16.0/go.mod h1:rVKOqvZeKvrDKTQiAHJ7wmwP0RzleSphoEA9RcdLA0s=
 golang.org/x/tools v0.42.0 h1:uNgphsn75Tdz5Ji2q36v/nsFSfR/9BRFvqhGBaJGd5k=
