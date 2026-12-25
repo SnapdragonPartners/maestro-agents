@@ -5,7 +5,7 @@ go 1.26.6
 toolchain go1.26.12
 
 require (
-	github.com/SnapdragonPartners/maestro-agents v0.5.0
+	github.com/SnapdragonPartners/maestro-agents v0.6.0
 	github.com/SnapdragonPartners/maestro-llms v1.8.0
 	github.com/SnapdragonPartners/maestro-llms/mcp v0.3.0
 )

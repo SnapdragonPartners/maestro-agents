@@ -1,5 +1,5 @@
-github.com/SnapdragonPartners/maestro-agents v0.5.0 h1:YfgNrQFHm2yq50KAkUtLiNxUWfi0Ku0Rk8hgutaOCfA=
-github.com/SnapdragonPartners/maestro-agents v0.5.0/go.mod h1:EkHBf2RKTmkoZLtBMMzSF56BZkRqs0E1f02GR33Ikwg=
+github.com/SnapdragonPartners/maestro-agents v0.6.0 h1:binZ+dvon4xQN452EJLRqF6+MRmedNu94zZ7KS8uEG0=
+github.com/SnapdragonPartners/maestro-agents v0.6.0/go.mod h1:Fh7GGUfdUn1VRI7WD6DyXOQnIJnGgZHwEQMGrMjatsA=
 github.com/SnapdragonPartners/maestro-llms v1.8.0 h1:0npqhGNgV4epNQsO661kD1qqmEqbBxdJbGQuOfokSCg=
 github.com/SnapdragonPartners/maestro-llms v1.8.0/go.mod h1:sQYaWXcw/QZl2na/UEiZ/VFViTdb7IrY02nTnLMxKKM=
 github.com/SnapdragonPartners/maestro-llms/mcp v0.3.0 h1:cqhjrfJVB7dqnWSy9LgaoM5rMrcgRGx5R667envKY3s=
