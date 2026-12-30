@@ -35,14 +35,24 @@ type Answer struct {
 //
 // A request is answered once: if its handler's run already exists, no
 // run is made and the report is that run's (Activated false), whatever the
-// answer. A request closed without an answer (ADR 0034, item 14) is
-// ErrRequestClosed with its closure's report, whether the closure came
-// first or won the race to the request's run: nothing is made or
-// activated. ErrBusy reports an instance with an unfinished run: the
-// request stays open, and the responder tries again. ErrNoRequest reports
-// an ID that names no request; ErrInvalid wraps agent.ErrInvalidResponse
-// for an answer the schema refuses, or reports a request whose handler
-// the program does not submit.
+// answer, while the program still submits the handler; the handler is
+// checked before an existing run is reported (ADR 0030, item 14), so one
+// no longer submitted is ErrInvalid even then. A closure is looked for
+// before either: a request closed without an answer (ADR 0034, item 14),
+// its handler submitted or not, is ErrRequestClosed with its closure's
+// report, whether the closure came first or won the race to the
+// request's run: nothing is made or activated.
+//
+// When Respond's first look found the request open and the answer then
+// fails (ErrBusy, a lost race to the run, a handler no longer submitted, or
+// any other error), it reads the trigger again, and a closure it finds
+// there is ErrRequestClosed too; if that read fails, the answer's own error
+// stands. ErrBusy reports an instance with an unfinished run: the request
+// stays open, and the responder tries again. ErrNoRequest reports an ID
+// that names no request; ErrInvalid wraps agent.ErrInvalidResponse for an
+// answer the schema refuses, or reports a request whose handler the program
+// does not submit (unless the reread above finds a closure) or whose ID
+// another type's run took.
 func (h *Host) Respond(ctx context.Context, a Answer) (Report, error) {
 	return h.h.respond(ctx, a)
 }
@@ -85,7 +95,7 @@ func (h *host) respond(ctx context.Context, a Answer) (Report, error) {
 	if err != nil {
 		// A closure met on the way is reported as met; one made since the
 		// look above that nothing met may still be why: ErrBusy, a lost
-		// race to the run, or an outcome the store could not say.
+		// race to the run, or a store error.
 		var crep Report
 		var ok bool
 		if crep, ok, err = h.reportClosed(ctx, &req, err); ok {

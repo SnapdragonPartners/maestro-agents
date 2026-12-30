@@ -43,12 +43,14 @@ type RendererEnv struct {
 	// Store reads what the runs wrote: every agent's, not this bundle's
 	// alone.
 	Store store.Reader
-	// Respond answers a request of this bundle's agents, for r, the request
-	// the renderer is handling, and returns the run that acts on the answer,
-	// which has yet to. A request answered before returns the run that
-	// answered it. It works only while the handler given r runs, and only if
-	// r's method is neither GET nor HEAD: otherwise ErrNotAllowed, and
-	// nothing is recorded.
+	// Respond answers a request of this bundle's agents, for r, the request the
+	// renderer is handling, and returns the run that acts on the answer, which
+	// has yet to. A request answered before returns the run that answered it,
+	// while the program still has its handler; one whose handler it no longer
+	// has, or whose ID a run of another type took, is ErrInvalidAnswer,
+	// answered or not. A request closed without an answer is ErrRequestClosed.
+	// It works only while the handler given r runs, and only if r's method is
+	// neither GET nor HEAD: otherwise ErrNotAllowed, and nothing is recorded.
 	Respond func(r *http.Request, a Answer) (run string, err error)
 	// Operator is the name the session of a request's context last answered
 	// under, empty if none.
